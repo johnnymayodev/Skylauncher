@@ -1,13 +1,12 @@
 import type { ReactNode } from "react";
-import { Portal } from "@/components/portal";
+import { SetupPanel } from "@/components/setup-panel";
 import { Button } from "@/components/ui/button";
 import type { Dolphin } from "@/lib/dolphin";
-import { cn } from "@/lib/utils";
 
 /** Shows where Dolphin is and lets the user fix it. Used for first-run setup and in Settings. */
 export function DolphinSetup({
   dolphin,
-  heading: Heading,
+  heading,
 }: {
   dolphin: Dolphin;
   heading: "h1" | "h2";
@@ -130,35 +129,16 @@ export function DolphinSetup({
   const lit = status?.state === "ready" || status?.state === "detected";
 
   return (
-    <div
-      className={cn(
-        "grid items-center gap-x-16 gap-y-10 md:grid-cols-[minmax(0,1fr)_minmax(0,24rem)]",
-        !status && !error && "animate-appear-late",
-      )}
-    >
-      <div className="max-w-xl">
-        <div role="status">
-          <Heading className="font-display text-4xl font-semibold tracking-tight text-balance">
-            {title}
-          </Heading>
-          <div className="mt-4 space-y-3 leading-relaxed text-muted-foreground">
-            {body}
-          </div>
-        </div>
-        {actions && <div className="mt-8 flex flex-wrap gap-3">{actions}</div>}
-        {error && (
-          <p role="alert" className="mt-5 leading-relaxed text-destructive">
-            {error}
-          </p>
-        )}
-        {opened && (
-          <p role="status" className="mt-5 text-muted-foreground">
-            Dolphin opened.
-          </p>
-        )}
-      </div>
-      <Portal lit={lit} className="w-full max-w-sm max-md:-order-1 max-md:max-w-48" />
-    </div>
+    <SetupPanel
+      heading={heading}
+      title={title}
+      body={body}
+      actions={actions}
+      error={error}
+      note={opened ? "Dolphin opened." : null}
+      lit={lit}
+      className={!status && !error ? "animate-appear-late" : undefined}
+    />
   );
 }
 

@@ -1,0 +1,304 @@
+use std::cell::{Cell, RefCell};
+
+use super::*;
+use crate::test_support::TempDir;
+
+const VERSION: &str = "0.9.8.1";
+
+/// A pretend computer whose programs do what the test says.
+struct Pretend {
+    dir: TempDir,
+    supported: bool,
+    installed: Cell<bool>,
+    responds: bool,
+    started_at: Cell<u64>,
+    download: Result<(), String>,
+    genuine: bool,
+    /// What running a program as administrator comes to.
+    elevated: Result<u32, ElevationError>,
+    /// Whether a program that succeeds really does its job.
+    effective: bool,
+    ran: RefCell<Vec<(PathBuf, String)>>,
+}
+
+impl Pretend {
+    fn new() -> Self {
+        Self {
+            dir: TempDir::new(),
+            supported: true,
+            installed: Cell::new(false),
+            responds: true,
+            started_at: Cell::new(1_000),
+            download: Ok(()),
+            genuine: true,
+            elevated: Ok(0),
+            effective: true,
+            ran: RefCell::default(),
+        }
+    }
+
+    fn with_driver() -> Self {
+        let computer = Self::new();
+        computer.installed.set(true);
+        computer
+    }
+
+    /// Runs setup or removal, and returns its result with the steps it reported.
+    fn change(&self, change: Change) -> (Result<PendingRestart, String>, Vec<Step>) {
+        let steps = RefCell::new(Vec::new());
+        let report = |step| steps.borrow_mut().push(step);
+        let result = match change {
+            Change::Install => install(self, &report),
+            Change::Remove => remove(self, &report),
+        };
+        (result, steps.into_inner())
+    }
+}
+
+impl Computer for Pretend {
+    fn is_supported(&self) -> bool {
+        self.supported
+    }
+
+    fn installed(&self) -> Option<Installed> {
+        self.installed.get().then(|| Installed {
+            version: VERSION.into(),
+            uninstaller: "unins000.exe".into(),
+        })
+    }
+
+    fn responds(&self) -> bool {
+        self.responds
+    }
+
+    fn started_at(&self) -> u64 {
+        self.started_at.get()
+    }
+
+    fn now(&self) -> u64 {
+        self.started_at.get() + 60
+    }
+
+    fn download_installer(&self) -> Result<PathBuf, String> {
+        self.download.clone()?;
+        let path = self.dir.path().join("installer.exe");
+        fs::write(&path, "").unwrap();
+        Ok(path)
+    }
+
+    fn verify_installer(&self, installer: &Path) -> Result<File, String> {
+        if self.genuine {
+            Ok(File::open(installer).unwrap())
+        } else {
+            Err("not genuine".into())
+        }
+    }
+
+    fn run_elevated(
+        &self,
+        program: &Path,
+        arguments: &str,
+        started: &dyn Fn(),
+    ) -> Result<u32, ElevationError> {
+        self.ran
+            .borrow_mut()
+            .push((program.into(), arguments.into()));
+        match &self.elevated {
+            Ok(code) => {
+                started();
+                if *code == 0 && self.effective {
+                    self.installed.set(!self.installed.get());
+                }
+                Ok(*code)
+            }
+            Err(ElevationError::Refused) => Err(ElevationError::Refused),
+            Err(ElevationError::Failed(error)) => Err(ElevationError::Failed(error.clone())),
+        }
+    }
+
+    fn wait_until_removed(&self) -> bool {
+        !self.installed.get()
+    }
+}
+
+fn ready() -> DriverStatus {
+    DriverStatus::Ready {
+        version: VERSION.into(),
+    }
+}
+
+#[test]
+fn status_without_a_change_under_way() {
+    assert_eq!(status(&Pretend::new(), None), DriverStatus::NotInstalled);
+    assert_eq!(status(&Pretend::with_driver(), None), ready());
+    let broken = Pretend {
+        responds: false,
+        ..Pretend::with_driver()
+    };
+    assert_eq!(
+        status(&broken, None),
+        DriverStatus::NotResponding {
+            version: VERSION.into()
+        }
+    );
+    let elsewhere = Pretend {
+        supported: false,
+        ..Pretend::new()
+    };
+    assert_eq!(status(&elsewhere, None), DriverStatus::Unsupported);
+}
+
+#[test]
+fn setup_goes_from_nothing_to_ready_with_one_restart() {
+    let computer = Pretend::new();
+    let (result, steps) = computer.change(Change::Install);
+    let pending = result.unwrap();
+    assert_eq!(
+        steps,
+        [
+            Step::Downloading,
+            Step::Checking,
+            Step::Approval,
+            Step::Working
+        ]
+    );
+    let installer = computer.dir.path().join("installer.exe");
+    assert!(!installer.exists(), "the installer is cleaned up");
+    assert_eq!(
+        *computer.ran.borrow(),
+        [(installer, installer::ARGUMENTS.into())]
+    );
+
+    let waiting = DriverStatus::RestartNeeded {
+        change: Change::Install,
+    };
+    assert_eq!(status(&computer, Some(&pending)), waiting);
+    // Even a restart right after setup counts.
+    computer.started_at.set(computer.now() + 15);
+    assert_eq!(status(&computer, Some(&pending)), ready());
+}
+
+#[test]
+fn removal_goes_from_ready_to_nothing_with_one_restart() {
+    let computer = Pretend::with_driver();
+    let (result, steps) = computer.change(Change::Remove);
+    let pending = result.unwrap();
+    assert_eq!(steps, [Step::Approval, Step::Working]);
+    assert_eq!(computer.ran.borrow()[0].0, Path::new("unins000.exe"));
+    assert_eq!(
+        status(&computer, Some(&pending)),
+        DriverStatus::RestartNeeded {
+            change: Change::Remove
+        }
+    );
+    computer.started_at.set(5_000);
+    assert_eq!(
+        status(&computer, Some(&pending)),
+        DriverStatus::NotInstalled
+    );
+}
+
+#[test]
+fn saying_no_to_the_permission_prompt_changes_nothing() {
+    for (change, installed, message) in [
+        (Change::Install, false, "Setup was cancelled"),
+        (Change::Remove, true, "Removal was cancelled"),
+    ] {
+        let computer = Pretend {
+            elevated: Err(ElevationError::Refused),
+            installed: Cell::new(installed),
+            ..Pretend::new()
+        };
+        let (result, steps) = computer.change(change);
+        assert!(result.unwrap_err().starts_with(message));
+        assert_eq!(steps.last(), Some(&Step::Approval));
+        assert_eq!(computer.installed.get(), installed);
+    }
+}
+
+#[test]
+fn an_installer_that_fails_its_checks_never_runs() {
+    let offline = Pretend {
+        download: Err("offline".into()),
+        ..Pretend::new()
+    };
+    assert_eq!(offline.change(Change::Install).0, Err("offline".into()));
+    let fake = Pretend {
+        genuine: false,
+        ..Pretend::new()
+    };
+    let (result, steps) = fake.change(Change::Install);
+    assert_eq!(result, Err("not genuine".into()));
+    assert_eq!(steps, [Step::Downloading, Step::Checking]);
+    for computer in [offline, fake] {
+        assert!(computer.ran.borrow().is_empty());
+    }
+}
+
+#[test]
+fn programs_that_fail_or_do_nothing_are_reported() {
+    let outcomes = [
+        (Ok(4), true),
+        (Ok(0), false),
+        (Err(ElevationError::Failed("blocked".into())), true),
+    ];
+    for (elevated, effective) in outcomes {
+        let computer = Pretend {
+            elevated,
+            effective,
+            ..Pretend::new()
+        };
+        assert!(computer.change(Change::Install).0.is_err());
+        computer.installed.set(true);
+        assert!(computer.change(Change::Remove).0.is_err());
+    }
+}
+
+#[test]
+fn nothing_runs_when_there_is_nothing_to_change() {
+    let installed = Pretend::with_driver();
+    assert!(installed.change(Change::Install).0.is_err());
+    let absent = Pretend::new();
+    assert!(absent.change(Change::Remove).0.is_err());
+    for computer in [installed, absent] {
+        assert!(computer.ran.borrow().is_empty());
+    }
+}
+
+#[test]
+fn only_one_change_runs_at_a_time_and_its_steps_are_visible() {
+    let changing = DriverChange::default();
+    let seen = RefCell::new(Vec::new());
+    let notify = || seen.borrow_mut().push(changing.status());
+    let result = changing.run(Change::Install, Step::Downloading, notify, |report| {
+        let second = changing.run(Change::Remove, Step::Approval, || {}, |_| Ok(()));
+        assert!(second.is_err());
+        report(Step::Working);
+        Err::<(), _>("failed".into())
+    });
+    assert_eq!(result, Err("failed".into()));
+    let at = |step| {
+        Some(DriverStatus::Changing {
+            change: Change::Install,
+            step,
+        })
+    };
+    assert_eq!(*seen.borrow(), [at(Step::Downloading), at(Step::Working)]);
+    assert_eq!(changing.status(), None);
+}
+
+#[test]
+fn status_matches_the_shape_the_frontend_expects() {
+    let changing = DriverStatus::Changing {
+        change: Change::Install,
+        step: Step::Approval,
+    };
+    assert_eq!(
+        serde_json::to_value(changing).unwrap(),
+        serde_json::json!({ "state": "changing", "change": "install", "step": "approval" })
+    );
+    assert_eq!(
+        serde_json::to_value(DriverStatus::NotInstalled).unwrap(),
+        serde_json::json!({ "state": "notInstalled" })
+    );
+}

@@ -1,13 +1,18 @@
 import { useState } from "react";
 import { DolphinSetup } from "@/components/dolphin-setup";
 import { Portal } from "@/components/portal";
+import { PortalScreen } from "@/components/portal-screen";
+import { PortalSetup } from "@/components/portal-setup";
 import { Button } from "@/components/ui/button";
 import { useDolphin, type Dolphin } from "@/lib/dolphin";
+import { useDriver, useSkylauncherPortal } from "@/lib/portal";
 
-type View = "library" | "settings";
+type View = "library" | "portal" | "settings";
 
 export function App() {
   const dolphin = useDolphin();
+  const driver = useDriver();
+  const portal = useSkylauncherPortal();
   const [view, setView] = useState<View>("library");
 
   // Nothing else works without Dolphin, so setup takes over until it's ready.
@@ -19,6 +24,10 @@ export function App() {
     );
   }
 
+  // Hidden until it's known, so that it never shows up only to go away.
+  const portalSupported =
+    driver.error !== null || (driver.status && driver.status.state !== "unsupported");
+
   return (
     <div className="mx-auto flex min-h-screen max-w-5xl flex-col px-8">
       <header className="flex items-center justify-between py-5">
@@ -27,18 +36,35 @@ export function App() {
           <NavButton current={view === "library"} onClick={() => setView("library")}>
             Library
           </NavButton>
+          {portalSupported && (
+            <NavButton current={view === "portal"} onClick={() => setView("portal")}>
+              Portal
+            </NavButton>
+          )}
           <NavButton current={view === "settings"} onClick={() => setView("settings")}>
             Settings
           </NavButton>
         </nav>
       </header>
       <main className="flex flex-1 flex-col pt-6 pb-12">
-        {view === "library" ? (
-          <Library dolphin={dolphin} />
-        ) : (
+        {view === "library" && <Library dolphin={dolphin} />}
+        {view === "portal" &&
+          (driver.status?.state === "ready" ? (
+            <PortalScreen portal={portal} />
+          ) : (
+            <div className="my-auto">
+              <PortalSetup driver={driver} heading="h1" />
+            </div>
+          ))}
+        {view === "settings" && (
           <>
             <h1 className="sr-only">Settings</h1>
             <DolphinSetup dolphin={dolphin} heading="h2" />
+            {portalSupported && (
+              <div className="mt-16 border-t pt-16">
+                <PortalSetup driver={driver} heading="h2" />
+              </div>
+            )}
           </>
         )}
       </main>
