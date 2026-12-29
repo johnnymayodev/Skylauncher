@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+/* `color-scheme` is set in index.html, so light-dark() follows the system setting. */
+:root {
+  --background: light-dark(#ffffff, #000000);
+  --foreground: light-dark(#000000, #ffffff);
+  --muted: light-dark(#eef1f6, #1b2029);
+  --muted-foreground: light-dark(#515b6b, #a3aec0);
+  --border: light-dark(#cdd4e0, #343c4a);
+  --primary: light-dark(#000000, #ffffff);
+  --primary-foreground: light-dark(#ffffff, #000000);
+  --ring: light-dark(#0067d6, #58c4ff);
+  --destructive: light-dark(#b42318, #ff8a75);
+
+  --portal-stone: light-dark(#c3cbd8, #262d39);
+  --portal-stone-side: light-dark(#97a2b4, #151a22);
+  --portal-well: light-dark(#7f8b9f, #0b0e13);
+  --portal-light: light-dark(#1487ff, #45b8ff);
+  --portal-core: light-dark(#d6f0ff, #e4f7ff);
+}
+
+@theme inline {
+  --font-sans: system-ui, sans-serif;
+  /* The DIN-style face that ships with Windows, and its closest match on macOS. */
+  --font-display: Bahnschrift, "DIN Alternate", system-ui, sans-serif;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+
+  /* Detection is usually instant; only show that it's happening if it isn't. */
+  --animate-appear-late: appear 150ms 300ms both;
+
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background font-sans text-foreground;
+  }
+}
