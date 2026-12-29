@@ -297,14 +297,18 @@ fn is_executable(_path: &Path) -> bool {
 
 /// Starts Dolphin and leaves it running. Fails if it can't start, or if it exits with
 /// an error straight away, which is how a missing system library shows up.
-pub fn launch(path: &Path, platform: Platform) -> Result<(), String> {
+pub fn launch(path: &Path, platform: Platform, arguments: &[&str]) -> Result<(), String> {
     let mut command = if platform == Platform::MacOs {
         let mut open = Command::new("open");
         open.arg(path);
+        if !arguments.is_empty() {
+            open.arg("--args");
+        }
         open
     } else {
         Command::new(path)
     };
+    command.args(arguments);
     if let (Platform::Windows, Some(folder)) = (platform, path.parent()) {
         command.current_dir(folder);
     }
@@ -556,7 +560,7 @@ mod tests {
     #[test]
     fn a_program_that_cannot_start_is_reported() {
         let dir = TempDir::new();
-        let error = launch(&dir.path().join("Dolphin.exe"), Platform::Windows).unwrap_err();
+        let error = launch(&dir.path().join("Dolphin.exe"), Platform::Windows, &[]).unwrap_err();
         assert!(error.starts_with("Dolphin couldn't be opened"), "{error}");
     }
 }

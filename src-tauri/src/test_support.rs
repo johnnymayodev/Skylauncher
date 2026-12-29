@@ -5,6 +5,15 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
+/// Writes a made-up figure file with every block different, and returns its path.
+pub fn write_figure(folder: &Path, name: &str, character: u16) -> PathBuf {
+    let mut data: Vec<u8> = (0..1024u32).map(|at| (at / 16 * 7 + at) as u8).collect();
+    data[16..18].copy_from_slice(&character.to_le_bytes());
+    let path = folder.join(format!("{name}.sky"));
+    fs::write(&path, data).unwrap();
+    path
+}
+
 /// A folder that is deleted when the test ends.
 pub struct TempDir(PathBuf);
 

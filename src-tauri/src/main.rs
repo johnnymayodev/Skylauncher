@@ -3,20 +3,59 @@
 
 mod commands;
 mod dolphin;
+mod driver;
+mod figures;
+mod portal;
 mod settings;
 #[cfg(test)]
 mod test_support;
 
+use std::sync::{Mutex, MutexGuard};
+
+use tauri::{Manager, RunEvent};
+
+/// Locks a mutex even if another thread panicked while holding it. Everything the app
+/// locks is still usable then, and the portal should keep working.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(portal::PortalService::default())
+        .manage(driver::DriverChange::default())
+        .manage(figures::KnownFigures::default())
         .invoke_handler(tauri::generate_handler![
             commands::dolphin_status,
             commands::use_detected_dolphin,
             commands::choose_dolphin,
             commands::launch_dolphin,
             commands::open_dolphin_download_page,
+            commands::driver_status,
+            commands::install_driver,
+            commands::remove_driver,
+            commands::restart_computer,
+            commands::portal_state,
+            commands::plug_in_portal,
+            commands::unplug_portal,
+            commands::figure_library,
+            commands::choose_figures_folder,
+            commands::place_figure,
+            commands::swap_figure,
+            commands::remove_figure,
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Skylauncher");
+        .setup(|app| {
+            commands::start_portal(app.handle());
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("failed to run Skylauncher")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<portal::PortalService>().disconnect();
+            }
+        });
 }

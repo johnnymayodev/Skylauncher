@@ -2,14 +2,19 @@
 //!
 //! None of them take a path: the frontend can only ask for the copy Skylauncher found
 //! or the one the user picks in the system dialog, never for an arbitrary program.
+//! Figures work the same way: they come from the folder the user picked, and the
+//! frontend only knows them by an ID.
 
-use std::{path::PathBuf, process::Command};
+use std::{path::PathBuf, process::Command, thread};
 
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
     dolphin::{self, DolphinStatus, Platform, SearchLocations},
+    driver::{self, Change, DriverChange, DriverStatus, Step, ThisComputer},
+    figures::{FigureLibrary, KnownFigures},
+    portal::{self, PortalService, PortalState},
     settings::Settings,
 };
 
@@ -40,12 +45,9 @@ fn current_status(app: &AppHandle) -> Result<DolphinStatus, String> {
 }
 
 fn save_dolphin(app: &AppHandle, path: PathBuf) -> Result<DolphinStatus, String> {
-    let config_dir = config_dir(app)?;
-    let mut settings = Settings::load(&config_dir);
-    settings.dolphin_path = Some(path.clone());
-    settings
-        .save(&config_dir)
-        .map_err(|error| format!("Your choice couldn't be saved: {error}"))?;
+    Settings::update(&config_dir(app)?, |settings| {
+        settings.dolphin_path = Some(path.clone());
+    })?;
     Ok(DolphinStatus::Ready { path })
 }
 
@@ -94,12 +96,17 @@ pub fn choose_dolphin(
 }
 
 #[tauri::command(async)]
-pub fn launch_dolphin(app: AppHandle) -> Result<(), String> {
+pub fn launch_dolphin(app: AppHandle, portal: State<PortalService>) -> Result<(), String> {
     let status = current_status(&app)?;
     let path = status
         .usable_path()
         .ok_or("Dolphin couldn't be found. Choose where it is first.")?;
-    dolphin::launch(path, Platform::current())
+    let arguments: &[&str] = if portal.is_connected() {
+        &portal::DOLPHIN_ARGUMENTS
+    } else {
+        &[]
+    };
+    dolphin::launch(path, Platform::current(), arguments)
 }
 
 #[tauri::command(async)]
@@ -119,4 +126,177 @@ pub fn open_dolphin_download_page() -> Result<(), String> {
             "Your browser couldn't be opened. Go to {DOWNLOAD_PAGE} to get Dolphin."
         )),
     }
+}
+
+/// Keeps the frontend up to date on the portal, and plugs it in if it's set up.
+pub fn start_portal(app: &AppHandle) {
+    let watched = app.clone();
+    thread::spawn(move || {
+        watched.state::<PortalService>().watch(|state| {
+            let _ = watched.emit("portal-changed", state);
+        });
+    });
+    let app = app.clone();
+    thread::spawn(move || {
+        let wanted = config_dir(&app).is_ok_and(|dir| !Settings::load(&dir).portal_unplugged);
+        if wanted && matches!(driver_status(app.clone()), Ok(DriverStatus::Ready { .. })) {
+            app.state::<PortalService>().connect();
+        }
+    });
+}
+
+fn this_computer(app: &AppHandle, window: isize) -> Result<ThisComputer, String> {
+    let downloads = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| format!("The downloads folder couldn't be found: {error}"))?
+        .join("driver");
+    Ok(ThisComputer { downloads, window })
+}
+
+#[tauri::command(async)]
+pub fn driver_status(app: AppHandle) -> Result<DriverStatus, String> {
+    if let Some(changing) = app.state::<DriverChange>().status() {
+        return Ok(changing);
+    }
+    let pending = Settings::load(&config_dir(&app)?).driver_restart;
+    Ok(driver::status(&this_computer(&app, 0)?, pending.as_ref()))
+}
+
+/// Downloads and installs the driver. Progress is sent as `driver-changed` events.
+#[tauri::command(async)]
+pub fn install_driver(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    change_driver(&app, &window, Change::Install)
+}
+
+#[tauri::command(async)]
+pub fn remove_driver(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    let portal = app.state::<PortalService>();
+    let was_connected = portal.is_connected();
+    portal.disconnect();
+    let result = change_driver(&app, &window, Change::Remove);
+    if result.is_err() && was_connected {
+        portal.connect();
+    }
+    result
+}
+
+fn change_driver(app: &AppHandle, window: &WebviewWindow, change: Change) -> Result<(), String> {
+    #[cfg(windows)]
+    let handle = window.hwnd().map_or(0, |window| window.0 as isize);
+    #[cfg(not(windows))]
+    let handle = {
+        let _ = window;
+        0
+    };
+    let computer = this_computer(app, handle)?;
+    let notify = || {
+        if let Ok(status) = driver_status(app.clone()) {
+            let _ = app.emit("driver-changed", status);
+        }
+    };
+    let first_step = match change {
+        Change::Install => Step::Downloading,
+        Change::Remove => Step::Approval,
+    };
+    let result = app
+        .state::<DriverChange>()
+        .run(change, first_step, notify, |report| {
+            let pending = match change {
+                Change::Install => driver::install(&computer, report),
+                Change::Remove => driver::remove(&computer, report),
+            }?;
+            Settings::update(&config_dir(app)?, |settings| {
+                settings.driver_restart = Some(pending);
+            })
+        });
+    notify();
+    result
+}
+
+#[tauri::command(async)]
+pub fn restart_computer(app: AppHandle) -> Result<(), String> {
+    match driver_status(app)? {
+        DriverStatus::RestartNeeded { .. } => driver::restart(),
+        _ => Err("Your PC doesn't need a restart.".into()),
+    }
+}
+
+#[tauri::command]
+pub fn portal_state(portal: State<PortalService>) -> PortalState {
+    portal.state()
+}
+
+#[tauri::command(async)]
+pub fn plug_in_portal(app: AppHandle, portal: State<PortalService>) -> Result<(), String> {
+    set_portal_unplugged(&app, false)?;
+    portal.connect();
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn unplug_portal(app: AppHandle, portal: State<PortalService>) -> Result<(), String> {
+    portal.disconnect();
+    set_portal_unplugged(&app, true)
+}
+
+/// Remembers the user's choice for the next start.
+fn set_portal_unplugged(app: &AppHandle, unplugged: bool) -> Result<(), String> {
+    Settings::update(&config_dir(app)?, |settings| {
+        settings.portal_unplugged = unplugged;
+    })
+}
+
+#[tauri::command(async)]
+pub fn figure_library(app: AppHandle, known: State<KnownFigures>) -> Result<FigureLibrary, String> {
+    Ok(known.look(Settings::load(&config_dir(&app)?).figures_folder))
+}
+
+/// Lets the user pick their figures folder. Returns `None` if they close the dialog.
+#[tauri::command(async)]
+pub fn choose_figures_folder(
+    app: AppHandle,
+    window: WebviewWindow,
+    known: State<KnownFigures>,
+) -> Result<Option<FigureLibrary>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Choose your figures folder")
+        .set_parent(&window)
+        .blocking_pick_folder();
+    let Some(folder) = picked else {
+        return Ok(None);
+    };
+    let folder = folder
+        .into_path()
+        .map_err(|error| format!("That folder can't be used: {error}"))?;
+    Settings::update(&config_dir(&app)?, |settings| {
+        settings.figures_folder = Some(folder.clone());
+    })?;
+    Ok(Some(known.look(Some(folder))))
+}
+
+#[tauri::command(async)]
+pub fn place_figure(
+    portal: State<PortalService>,
+    known: State<KnownFigures>,
+    id: &str,
+) -> Result<(), String> {
+    portal.place(&known.path(id)?)
+}
+
+#[tauri::command(async)]
+pub fn swap_figure(
+    portal: State<PortalService>,
+    known: State<KnownFigures>,
+    slot: usize,
+    id: &str,
+) -> Result<(), String> {
+    portal.swap(slot, &known.path(id)?)
+}
+
+#[tauri::command(async)]
+pub fn remove_figure(portal: State<PortalService>, slot: usize) -> Result<(), String> {
+    portal.remove(slot)
 }
