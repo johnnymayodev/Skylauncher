@@ -1,4 +1,4 @@
-import { useId, type CSSProperties } from "react";
+import { useId, type CSSProperties, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /** The Portal of Power, lit when it can be used. Decorative: the text says the same. */
@@ -6,11 +6,14 @@ export function Portal({
   lit,
   color,
   className,
+  children,
 }: {
   lit: boolean;
   /** The light's color, if a game has set one. */
   color?: [red: number, green: number, blue: number] | null;
   className?: string;
+  /** SVG for what stands on it, around 200 246. */
+  children?: ReactNode;
 }) {
   const id = useId();
   const light = cn(
@@ -80,6 +83,7 @@ export function Portal({
           fill={`url(#${id}beam)`}
         />
       </g>
+      {children}
     </svg>
   );
 }

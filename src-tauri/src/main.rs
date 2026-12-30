@@ -2,16 +2,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod disc;
 mod dolphin;
 mod driver;
 mod figures;
+mod files;
 mod games;
+mod ini;
+mod library;
 mod portal;
 #[cfg(windows)]
 mod processes;
 mod settings;
 #[cfg(test)]
 mod test_support;
+mod user_folder;
 #[cfg(windows)]
 mod windows;
 
@@ -47,6 +52,7 @@ fn main() {
             commands::portal_state,
             commands::plug_in_portal,
             commands::unplug_portal,
+            commands::game_library,
             commands::portal_games,
             commands::set_portal_game,
             commands::figure_library,

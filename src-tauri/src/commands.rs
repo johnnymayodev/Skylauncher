@@ -18,9 +18,11 @@ use crate::{
     dolphin::{self, DolphinStatus, Platform, SearchLocations},
     driver::{self, Change, Computer, DriverChange, DriverStatus, Step, ThisComputer},
     figures::{FigureLibrary, KnownFigures},
-    games::{self, GameSettings, PortalGame},
+    games::{GameSettings, PortalGame},
+    library::GameLibrary,
     portal::{PortalService, PortalState},
     settings::Settings,
+    user_folder::{Places, UserFolder},
 };
 
 const DOWNLOAD_PAGE: &str = "https://dolphin-emu.org/download/";
@@ -275,15 +277,32 @@ fn set_portal_unplugged(app: &AppHandle, unplugged: bool) -> Result<(), String> 
     })
 }
 
-fn game_settings(app: &AppHandle) -> Result<GameSettings, String> {
+/// Where this copy of Dolphin keeps its settings.
+fn user_folder(app: &AppHandle, dolphin: &Path) -> Result<UserFolder, String> {
     let paths = app.path();
-    // Dolphin's roaming folder is what Tauri calls the config folder on Windows.
-    let folder = games::user_folder(
-        &usable_dolphin(app)?,
-        paths.document_dir().ok(),
-        paths.config_dir().ok(),
-    )?;
-    GameSettings::open(&folder)
+    Places {
+        home: paths.home_dir().ok(),
+        documents: paths.document_dir().ok(),
+        config: paths.config_dir().ok(),
+        data: paths.data_dir().ok(),
+        ..Places::default()
+    }
+    .with_overrides()
+    .user_folder(dolphin, Platform::current())
+}
+
+/// The Skylanders games, and whether each one is in Dolphin's game folders.
+#[tauri::command(async)]
+pub fn game_library(app: AppHandle) -> Result<GameLibrary, String> {
+    let dolphin = usable_dolphin(&app)?;
+    GameLibrary::look(
+        &user_folder(&app, &dolphin)?.dolphin_ini(),
+        dolphin.parent().unwrap_or(Path::new("")),
+    )
+}
+
+fn game_settings(app: &AppHandle) -> Result<GameSettings, String> {
+    GameSettings::open(user_folder(app, &usable_dolphin(app)?)?)
 }
 
 /// The Skylanders games, and whether each one uses the portal.

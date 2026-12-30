@@ -29,6 +29,17 @@ Skylauncher runs games with the [Dolphin](https://dolphin-emu.org) emulator, whi
 
 Finding, checking and starting Dolphin happens in `src-tauri/src/dolphin.rs`. The frontend never sends file paths; it only asks for the actions in `src-tauri/src/commands.rs`.
 
+### Game library
+
+The Library shows the five Skylanders games for the original Wii: Spyro's Adventure, Giants, Swap Force, Trap Team and SuperChargers Racing. The ones in Dolphin's game folders are in color, and the others are gray. Skylauncher never changes those folders.
+
+- It reads the folders from `Dolphin.ini`, and looks inside subfolders only if Dolphin does. It looks again when Skylauncher's window gets focus and when Dolphin opens or closes. On macOS and Linux it only notices the window getting focus.
+- Dolphin saves a new folder when its Settings window or Dolphin itself closes. Until then Skylauncher can't see it, and says so while Dolphin is open.
+- It reads the start of each file to tell what game it is, so file names don't matter, and any region counts. It can read ISO, GCM, BIN, CISO, GCZ, WBFS, WIA and RVZ files.
+- The pictures are drawn for Skylauncher, in `src/components/game-portal.tsx`. The app has no artwork from the games.
+
+`src-tauri/src/library.rs` looks for the games, `games.rs` has the list of them, `disc.rs` reads the files and `user_folder.rs` finds Dolphin's settings.
+
 ## Skylauncher portal
 
 The Skylauncher portal is a virtual Portal of Power. Users place, swap and remove figures on Skylauncher's Portal screen, and games see a real portal on USB. It works on Windows only for now. On other systems the app hides it, and everything else works without it.

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
+import { useCommands } from "@/lib/commands";
 
 /** Mirrors `PortalState` in src-tauri/src/portal/mod.rs. */
 export type PortalState = {
@@ -42,27 +43,6 @@ export type DriverStatus =
 
 export type DriverChange = "install" | "remove";
 export type DriverStep = "downloading" | "checking" | "approval" | "working";
-
-/** Runs commands one at a time and keeps the message of one that failed. */
-function useCommands() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = useCallback(async (work: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await work();
-      return true;
-    } catch (cause) {
-      // Commands reject with a message written for the user.
-      setError(String(cause));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-  return { busy, error, run };
-}
 
 /** A value that Rust sends again whenever it changes. */
 function useLive<T>(command: string, event: string) {

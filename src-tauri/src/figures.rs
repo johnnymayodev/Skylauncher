@@ -4,14 +4,13 @@ use std::{
     collections::HashMap,
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io,
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
 use serde::Serialize;
 
-use crate::{lock, portal::FIGURE_SIZE};
+use crate::{files, lock, portal::FIGURE_SIZE};
 
 /// How many folders deep to look. Collections are often sorted by game and element.
 const MAX_DEPTH: usize = 4;
@@ -56,15 +55,15 @@ impl KnownFigures {
             return FigureLibrary::NoFolder;
         };
         let mut paths = Vec::new();
-        if find_figures(&folder, MAX_DEPTH, &mut paths).is_err() {
+        if files::find(&folder, MAX_DEPTH, &["sky"], &mut paths).is_err() {
             return FigureLibrary::Unavailable { folder };
         }
-        paths.sort_by_cached_key(|path| (figure_name(path).to_lowercase(), path.clone()));
+        paths.sort_by_cached_key(|path| (files::stem(path).to_lowercase(), path.clone()));
         let figures = paths
             .iter()
             .map(|path| FigureFile {
                 id: figure_id(path),
-                name: figure_name(path),
+                name: files::stem(path),
                 group: group(&folder, path),
                 usable: fs::metadata(path).is_ok_and(|file| file.len() == FIGURE_SIZE as u64),
             })
@@ -90,13 +89,6 @@ pub fn figure_id(path: &Path) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-pub fn figure_name(path: &Path) -> String {
-    path.file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
-
 fn group(folder: &Path, figure: &Path) -> Option<String> {
     let folders: Vec<_> = figure
         .strip_prefix(folder)
@@ -106,25 +98,6 @@ fn group(folder: &Path, figure: &Path) -> Option<String> {
         .map(|name| name.to_string_lossy())
         .collect();
     (!folders.is_empty()).then(|| folders.join(" / "))
-}
-
-fn find_figures(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) -> io::Result<()> {
-    for entry in fs::read_dir(folder)?.flatten() {
-        let path = entry.path();
-        // Links to folders are not followed, so a loop can't trap the search.
-        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        if is_folder && depth > 0 {
-            // One unreadable folder shouldn't hide the figures in the others.
-            let _ = find_figures(&path, depth - 1, found);
-        } else if !is_folder
-            && path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("sky"))
-        {
-            found.push(path);
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
