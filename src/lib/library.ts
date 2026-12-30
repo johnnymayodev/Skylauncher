@@ -6,7 +6,6 @@ import superchargers from "@/assets/covers/superchargers.jpg";
 import swapForce from "@/assets/covers/swap-force.jpg";
 import trapTeam from "@/assets/covers/trap-team.jpg";
 import { useCommands } from "@/lib/commands";
-import { useDolphinOpen } from "@/lib/dolphin";
 
 /** Mirrors `GameLibrary` in src-tauri/src/library.rs. */
 export type GameLibrary = {
@@ -18,11 +17,10 @@ export type GameLibrary = {
 export type LibraryGame = { id: string; name: string; found: boolean };
 
 /** The Skylanders games, and which ones Dolphin has. */
-export function useGameLibrary() {
+export function useGameLibrary(dolphinOpen: boolean) {
   /** `null` until the first answer. */
   const [library, setLibrary] = useState<GameLibrary | null>(null);
   const { error, run } = useCommands();
-  const dolphinOpen = useDolphinOpen() === true;
 
   useEffect(() => {
     let stopped = false;
@@ -41,7 +39,7 @@ export function useGameLibrary() {
     // Dolphin saves its folders as it closes, which can be after this window has focus.
   }, [run, dolphinOpen]);
 
-  return { library, error, dolphinOpen };
+  return { library, error };
 }
 
 /** By game ID, as in `GAMES` in src-tauri/src/games.rs. */

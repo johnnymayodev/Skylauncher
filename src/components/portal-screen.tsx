@@ -1,14 +1,18 @@
-import { useRef, useState, type ReactNode } from "react";
+import { Button as ButtonPrimitive } from "@base-ui/react/button";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { FigurePicture } from "@/components/figure-picture";
 import { Portal } from "@/components/portal";
 import { Button } from "@/components/ui/button";
-import { useDolphinOpen, type Dolphin } from "@/lib/dolphin";
+import type { Dolphin, RunningDolphin } from "@/lib/dolphin";
 import {
   useFigureLibrary,
   type FigureFile,
+  type PlacedFigure,
   type PortalGames,
   type PortalState,
   type SkylauncherPortal,
 } from "@/lib/portal";
+import { cn } from "@/lib/utils";
 
 const either = new Intl.ListFormat("en", { type: "disjunction" });
 
@@ -16,12 +20,17 @@ const either = new Intl.ListFormat("en", { type: "disjunction" });
 export function PortalScreen({
   portal,
   dolphin,
+  running,
+  playing,
   games,
   onChooseGames,
   locked,
 }: {
   portal: SkylauncherPortal;
   dolphin: Dolphin;
+  running: RunningDolphin | null;
+  /** The game whose portal to show. */
+  playing: string | null;
   games: PortalGames;
   onChooseGames: () => void;
   /** Whether Windows asks for permission each time the portal is plugged in. */
@@ -30,7 +39,6 @@ export function PortalScreen({
   const { state, busy, error } = portal;
   const figures = useFigureLibrary();
   const [swappingSlot, setSwappingSlot] = useState<number | null>(null);
-  const [search, setSearch] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
 
@@ -51,34 +59,61 @@ export function PortalScreen({
   };
 
   return (
-    <div className="grid items-start gap-x-16 gap-y-12 md:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
-      <section aria-labelledby="portal-heading" className="md:sticky md:top-6">
-        <Portal
-          lit={state.connection === "connected"}
-          color={state.light}
-          className="w-full max-md:mx-auto max-md:max-w-56"
-        />
-        <h1
-          id="portal-heading"
-          ref={heading}
-          tabIndex={-1}
-          className="mt-6 text-3xl font-semibold tracking-tight outline-none"
+    <div className="grid gap-x-10 gap-y-10 md:h-full md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] md:grid-rows-[minmax(0,1fr)]">
+      <section
+        aria-labelledby="portal-heading"
+        className="flex min-h-0 flex-col md:-m-1 md:overflow-y-auto md:p-1"
+      >
+        <div className="flex items-start justify-between gap-4">
+          <h1
+            id="portal-heading"
+            ref={heading}
+            tabIndex={-1}
+            className="text-3xl font-semibold tracking-tight outline-none"
+          >
+            Portal
+          </h1>
+          {state.connection === "connected" ? (
+            <Button variant="secondary" onClick={portal.unplug} disabled={busy}>
+              Unplug
+            </Button>
+          ) : (
+            <Button onClick={portal.plugIn} disabled={state.connection === "connecting" || busy}>
+              Plug in
+            </Button>
+          )}
+        </div>
+        <Connection
+          state={state}
+          locked={locked}
+          game={games.list?.find(({ id }) => id === running?.game)?.name}
         >
-          Skylauncher portal
-        </h1>
-        <Connection portal={portal} state={state} locked={locked}>
-          <NoGame dolphin={dolphin} games={games} onChooseGames={onChooseGames} />
+          <NoGame dolphin={dolphin} isOpen={running?.open} games={games} onChooseGames={onChooseGames} />
         </Connection>
+        {(error ?? state.saveError) && <Alert>{error ?? state.saveError}</Alert>}
+
+        {/* As big as fits, whichever of the width and the height runs out first. */}
+        <div className="@container-size my-4 grid min-h-56 flex-1 place-items-center max-md:h-72 max-md:flex-none">
+          <Portal
+            game={playing}
+            lit={state.connection === "connected"}
+            color={state.light}
+            className="w-[min(100cqw,100cqh*var(--portal-aspect),56rem)]"
+          >
+            <Standing figures={state.figures} />
+          </Portal>
+        </div>
 
         {state.figures.length > 0 ? (
-          <ul aria-label="On the portal" className="mt-6 divide-y border-y">
+          <ul aria-label="On the portal" className="divide-y border-t">
             {state.figures.map(({ slot, name }) => (
-              <li key={slot} className="flex items-center gap-1 py-2">
+              <li key={slot} className="flex items-center gap-1 py-1.5">
                 <span className="mr-auto min-w-0 font-medium wrap-anywhere">{name}</span>
                 <Button
                   variant="ghost"
                   aria-label={`Swap ${name}`}
                   aria-pressed={slot === swappingSlot}
+                  className="aria-pressed:bg-muted aria-pressed:text-foreground"
                   disabled={busy}
                   onClick={() => {
                     setSwappingSlot(slot === swappingSlot ? null : slot);
@@ -90,7 +125,6 @@ export function PortalScreen({
                 <Button
                   variant="ghost"
                   aria-label={`Remove ${name}`}
-                  className="-mr-4"
                   disabled={busy}
                   onClick={async () => {
                     // The button is about to disappear, so focus moves somewhere useful.
@@ -103,19 +137,16 @@ export function PortalScreen({
             ))}
           </ul>
         ) : (
-          <p className="mt-6 text-muted-foreground">No figures on the portal.</p>
-        )}
-        {(error ?? state.saveError) && <Alert>{error ?? state.saveError}</Alert>}
-        {state.connection === "connected" && (
-          <Button variant="secondary" className="mt-6" onClick={portal.unplug} disabled={busy}>
-            Unplug
-          </Button>
+          <p className="border-t pt-3 text-muted-foreground">No figures on the portal.</p>
         )}
       </section>
 
-      <section aria-labelledby="figures-heading">
+      <section
+        aria-labelledby="figures-heading"
+        className="flex min-h-0 flex-col md:border-l md:pl-10"
+      >
         <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <h2 id="figures-heading" className="text-2xl font-semibold tracking-tight">
+          <h2 id="figures-heading" className="text-xl font-semibold wrap-anywhere">
             {swapping ? `Swap ${swapping.name} for…` : "Your figures"}
           </h2>
           {swapping ? (
@@ -124,7 +155,7 @@ export function PortalScreen({
             </Button>
           ) : (
             figures.library?.state === "ready" && (
-              <Button variant="ghost" className="-mr-4" onClick={figures.chooseFolder}>
+              <Button variant="ghost" onClick={figures.chooseFolder}>
                 Change folder
               </Button>
             )
@@ -156,68 +187,81 @@ export function PortalScreen({
               . Add some, or choose another folder.
             </p>
           ) : (
-            <>
-              <input
-                ref={searchBox}
-                type="search"
-                aria-label="Search your figures"
-                placeholder="Search"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                className="mt-4 h-10 w-full rounded-lg border bg-transparent px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring"
-              />
-              <FigureList
-                figures={figures.library.figures}
-                search={search}
-                placed={placed}
-                action={swapping ? "Swap in" : "Place"}
-                busy={busy}
-                onChoose={choose}
-              />
-            </>
+            <Figures
+              figures={figures.library.figures}
+             
+              placed={placed}
+              action={swapping ? "Swap in" : "Place"}
+              busy={busy}
+              searchBox={searchBox}
+              onChoose={choose}
+            />
           ))}
       </section>
     </div>
   );
 }
 
+/** The figures on the portal, in rows. They get smaller as it fills up. */
+function Standing({ figures }: { figures: PlacedFigure[] }) {
+  const count = figures.length;
+  const size =
+    count <= 2 ? "w-[29%]" : count === 3 ? "w-[24%]" : count <= 8 ? "w-[20%]" : "w-[11%]";
+  return (
+    <div className="flex size-full flex-wrap content-end items-end justify-center gap-[1.5%] *:shrink-0">
+      {figures.map(({ slot, id, name }) => (
+        <div
+          key={`${slot} ${id}`}
+          className={cn(
+            size,
+            "relative transition duration-300 motion-reduce:transition-none starting:-translate-y-1/3 starting:opacity-0",
+          )}
+        >
+          <span className="absolute inset-x-[12%] -bottom-[7%] h-[16%] rounded-[50%] bg-black/45 blur-[3px]" />
+          <FigurePicture
+            name={name}
+            className="relative border-[0.14rem] border-white bg-neutral-800 text-white"
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Connection({
-  portal,
   state,
   locked,
+  game,
   children,
 }: {
-  portal: SkylauncherPortal;
   state: PortalState;
   locked: boolean;
+  /** The name of the game that's running, if it's known. */
+  game: string | undefined;
   /** Shown while it's plugged in and no game is using it. */
   children: ReactNode;
 }) {
   if (state.connection === "connected") {
     return state.inGame ? (
-      <p role="status" className="mt-2 leading-relaxed text-muted-foreground">
-        A game is using the portal.
+      <p role="status" className="mt-1 leading-relaxed text-muted-foreground">
+        {game ?? "A game"} is using the portal.
       </p>
     ) : (
       children
     );
   }
-  const connecting = state.connection === "connecting";
   return (
     <>
-      <p role="status" className="mt-2 leading-relaxed text-muted-foreground">
-        {!connecting
+      <p role="status" className="mt-1 leading-relaxed text-muted-foreground">
+        {state.connection !== "connecting"
           ? "Not plugged in, so games can't see it."
           : locked
             ? "Choose Yes when Windows asks for permission."
             : "Plugging in…"}
       </p>
       {state.problem && <Alert>{state.problem}</Alert>}
-      <Button className="mt-4" onClick={portal.plugIn} disabled={connecting || portal.busy}>
-        Plug in
-      </Button>
       {locked && (
-        <p className="mt-4 leading-relaxed text-muted-foreground">
+        <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
           Another program on this PC has locked the portal's driver, so Windows asks for
           permission each time you plug in. The prompt names Cloudyne Systems, the company
           that signs the driver.
@@ -230,19 +274,21 @@ function Connection({
 /** Gets from a plugged-in portal to a game that uses it. */
 function NoGame({
   dolphin,
+  isOpen,
   games,
   onChooseGames,
 }: {
   dolphin: Dolphin;
+  /** `undefined` until it's known. */
+  isOpen: boolean | undefined;
   games: PortalGames;
   onChooseGames: () => void;
 }) {
-  const isOpen = useDolphinOpen();
   const opening = dolphin.pending === "open";
   if (!games.list) {
     return (
       <>
-        <p role="status" className="mt-2 leading-relaxed text-muted-foreground">
+        <p role="status" className="mt-1 leading-relaxed text-muted-foreground">
           Plugged in.
         </p>
         {games.error && <Alert>{games.error}</Alert>}
@@ -253,10 +299,10 @@ function NoGame({
   if (names.length === 0) {
     return (
       <>
-        <p role="status" className="mt-2 leading-relaxed text-muted-foreground">
+        <p role="status" className="mt-1 leading-relaxed text-muted-foreground">
           Plugged in, but none of your games use it yet.
         </p>
-        <Button className="mt-4" onClick={onChooseGames}>
+        <Button className="mt-4 self-start" onClick={onChooseGames}>
           Choose games
         </Button>
       </>
@@ -264,11 +310,11 @@ function NoGame({
   }
   return (
     <>
-      <p role="status" className="mt-2 leading-relaxed text-muted-foreground">
+      <p role="status" className="mt-1 leading-relaxed text-muted-foreground">
         Plugged in. Start {either.format(names)} in Dolphin.
       </p>
       {isOpen && (
-        <p className="mt-2 leading-relaxed text-muted-foreground">
+        <p className="mt-1 leading-relaxed text-muted-foreground">
           Already playing? Restart the game if you only just turned on the portal for it, or
           if you loaded a save state.
         </p>
@@ -288,56 +334,111 @@ function NoGame({
   );
 }
 
-function FigureList({
+/** Every figure in the folder, with a search box and a filter for the folders inside it. */
+function Figures({
   figures,
-  search,
   placed,
   action,
   busy,
+  searchBox,
   onChoose,
 }: {
   figures: FigureFile[];
-  search: string;
   placed: Set<string>;
   action: "Place" | "Swap in";
   busy: boolean;
+  searchBox: RefObject<HTMLInputElement | null>;
   onChoose: (id: string) => void;
 }) {
+  const [search, setSearch] = useState("");
+  const [chosenFolder, setFolder] = useState<string | null>(null);
+  // Collections are often sorted by game and then by element. The games are enough here.
+  const folders = [...new Set(figures.flatMap(({ group }) => group?.split(" / ")[0] ?? []))];
+  // The folder may have been renamed since it was chosen.
+  const folder = chosenFolder !== null && folders.includes(chosenFolder) ? chosenFolder : null;
   const wanted = search.trim().toLowerCase();
-  const found = figures.filter(({ name, group }) =>
-    `${name} ${group ?? ""}`.toLowerCase().includes(wanted),
-  );
-  if (found.length === 0) {
-    return <p className="mt-4 text-muted-foreground">No figures match "{search.trim()}".</p>;
-  }
+  const matches = (text: string | null) => text?.toLowerCase().includes(wanted) ?? false;
+  const found = figures
+    .filter(
+      ({ name, group }) =>
+        (folder === null || group?.split(" / ")[0] === folder) &&
+        matches(`${name} ${group ?? ""}`),
+    )
+    // Names first: "spyro" also finds everyone in the folder of Spyro's Adventure.
+    .sort((a, b) => Number(matches(b.name)) - Number(matches(a.name)));
+
   return (
-    <ul className="mt-2 divide-y">
-      {found.map(({ id, name, group, usable }) => {
-        const label = !usable
-          ? "Not a figure file"
-          : placed.has(id)
-            ? "On the portal"
-            : action;
-        return (
-          <li key={id} className="flex items-center gap-4 py-2">
-            <div className="mr-auto min-w-0 wrap-anywhere">
-              <p>{name}</p>
-              {group && <p className="text-sm text-muted-foreground">{group}</p>}
-            </div>
+    <>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <input
+          ref={searchBox}
+          type="search"
+          aria-label="Search your figures"
+          placeholder="Search"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          className="h-10 min-w-0 flex-[1_1_12rem] rounded-md border bg-transparent px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring"
+        />
+        {folders.length > 1 &&
+          folders.map((name) => (
             <Button
-              variant={label === action ? "secondary" : "ghost"}
-              aria-label={label === action ? `${action} ${name}` : `${name}: ${label}`}
-              // What a figure's row says must stay readable, unlike a button that's off.
-              className={label === action ? undefined : "aria-disabled:opacity-100"}
-              disabled={busy || label !== action}
-              onClick={() => onChoose(id)}
+              key={name}
+              variant="secondary"
+              aria-pressed={name === folder}
+              className="aria-pressed:bg-foreground aria-pressed:text-background"
+              onClick={() => setFolder(name === folder ? null : name)}
             >
-              {label}
+              {name}
             </Button>
-          </li>
-        );
-      })}
-    </ul>
+          ))}
+      </div>
+      {found.length === 0 ? (
+        <p className="mt-4 text-muted-foreground">
+          {wanted ? `No figures match "${search.trim()}".` : "No figures here."}
+        </p>
+      ) : (
+        // The padding leaves room for the outlines, which scrolling would cut off.
+        <ul className="-mx-1.5 mt-3 grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] content-start gap-x-2 gap-y-3 p-1.5 md:min-h-0 md:flex-1 md:overflow-y-auto">
+          {found.map(({ id, name, group, usable }) => {
+            const isPlaced = placed.has(id);
+            const status = !usable ? "Not a figure file" : isPlaced ? "On the portal" : null;
+            return (
+              <li key={id}>
+                <ButtonPrimitive
+                  focusableWhenDisabled
+                  aria-label={status ? `${name}: ${status}` : `${action} ${name}`}
+                  disabled={busy || status !== null}
+                  onClick={() => onChoose(id)}
+                  className="group flex size-full flex-col items-center rounded-md p-2 text-center outline-none select-none hover:not-aria-disabled:bg-muted focus-visible:ring-3 focus-visible:ring-ring"
+                >
+                  <FigurePicture
+                    name={name}
+                    className={cn(
+                      "w-full max-w-28 group-hover:group-not-aria-disabled:bg-background",
+                      isPlaced && "outline-2 outline-offset-2 outline-primary",
+                      !usable && "opacity-50",
+                    )}
+                  />
+                  <span className="mt-2 text-sm leading-snug font-medium wrap-anywhere">
+                    {name}
+                  </span>
+                  {(status ?? group) && (
+                    <span
+                      className={cn(
+                        "text-xs leading-snug wrap-anywhere",
+                        isPlaced ? "text-primary" : "text-muted-foreground",
+                      )}
+                    >
+                      {status ?? group}
+                    </span>
+                  )}
+                </ButtonPrimitive>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
   );
 }
 

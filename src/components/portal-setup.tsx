@@ -199,7 +199,6 @@ export function PortalSetup({
           ? `Checked again at ${checkedAt}. It still isn't responding.`
           : null
       }
-      lit={status?.state === "ready" || status?.state === "locked"}
       className={!status && !error ? "animate-appear-late" : undefined}
     />
   );

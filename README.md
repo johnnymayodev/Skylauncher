@@ -52,6 +52,12 @@ The Skylauncher portal is a virtual Portal of Power. Users place, swap and remov
 - The user turns the portal on for each Skylanders game in Settings. After that it doesn't matter how or when they open Dolphin, and they can plug the portal in while the game runs. A game that was already running when it was turned on needs a restart, but Dolphin doesn't.
 - A Dolphin save state brings back the game as it was, including which portal it was using, so the game may not see this one after loading an older state. If that happens, start the game normally and make a new state. Saves made inside the game aren't affected.
 
+### Portal pictures
+
+- The Portal screen shows the portal that came with the game that's running, or with the last one that ran. Skylauncher reads the game's ID from Dolphin's window title. If the user has turned off **Show Active Title in Window Title** in Dolphin, it can't tell, and the picture stays as it was.
+- The portals are in `src/assets/portals`, with the background and cable cut away. Each has a second picture ending in `-light`: only the parts that light up, in gray, which the app gives the color that the game sets. `src/components/portal.tsx` also has where figures stand on each one. There aren't any for Spyro's Adventure and Giants, so figures stand on a plain surface there.
+- The portal pictures come from the [Nintendo Wiki](https://nintendo.fandom.com) (Swap Force and Trap Team) and the [Skylanders Wiki](https://skylanders.fandom.com) (SuperChargers). **Don't add pictures from shops or individual creators**: use game databases, or read them from the user's own game.
+
 ### Games in Dolphin
 
 Dolphin only shows a game the USB devices on a list in its settings. It also has settings for single games, in the `GameSettings` folder of its user folder, and reads them each time that game starts. Turning on a game puts this in the file for all its regions, such as `SSP.ini` for Spyro's Adventure:

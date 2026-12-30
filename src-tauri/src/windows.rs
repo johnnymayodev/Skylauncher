@@ -4,8 +4,9 @@ use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM},
         UI::WindowsAndMessaging::{
-            EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowThreadProcessId, IsIconic,
-            IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WS_EX_TOOLWINDOW,
+            EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
+            IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+            WNDENUMPROC, WS_EX_TOOLWINDOW,
         },
     },
     core::BOOL,
@@ -29,15 +30,39 @@ impl Window {
 
 /// The frontmost window of these processes, which is the one the user used last.
 pub fn frontmost(processes: &[u32]) -> Option<Window> {
-    struct Search<'a> {
+    find(processes, |window| Some(Window(window)))
+}
+
+/// The first answer that `look` gives for the title of a window of these processes.
+pub fn find_title<T>(processes: &[u32], mut look: impl FnMut(&str) -> Option<T>) -> Option<T> {
+    find(processes, |window| look(&title(window)))
+}
+
+/// A longer title is cut off, but no real one is.
+fn title(window: HWND) -> String {
+    let mut text = [0; 1024];
+    // Windows keeps other programs' titles itself, so one that hangs doesn't matter.
+    // SAFETY: the length is that of `text`, and a window that has closed is only an error.
+    let length = unsafe { GetWindowTextW(window, text.as_mut_ptr(), text.len() as i32) };
+    String::from_utf16_lossy(&text[..usize::try_from(length).unwrap_or(0)])
+}
+
+/// Goes through the windows of these processes from front to back, until `look` has an
+/// answer.
+fn find<T>(processes: &[u32], look: impl FnMut(HWND) -> Option<T>) -> Option<T> {
+    struct Search<'a, T, F> {
         processes: &'a [u32],
-        found: Option<Window>,
+        look: F,
+        found: Option<T>,
     }
 
     /// Windows calls this for each window, from front to back, until it returns 0.
-    unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
+    unsafe extern "system" fn visit<T, F: FnMut(HWND) -> Option<T>>(
+        window: HWND,
+        search: LPARAM,
+    ) -> BOOL {
         // SAFETY: this is the `Search` below, which nothing else uses meanwhile.
-        let search = unsafe { &mut *(search as *mut Search) };
+        let search = unsafe { &mut *(search as *mut Search<T, F>) };
         let mut process = 0;
         // SAFETY: `process` outlives the call, and the others take no pointers.
         let is_match = unsafe {
@@ -48,18 +73,24 @@ pub fn frontmost(processes: &[u32]) -> Option<Window> {
                 && GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0
         };
         if is_match {
-            search.found = Some(Window(window));
+            search.found = (search.look)(window);
         }
-        BOOL::from(!is_match)
+        BOOL::from(search.found.is_none())
+    }
+
+    fn visitor<T, F: FnMut(HWND) -> Option<T>>(_: &Search<T, F>) -> WNDENUMPROC {
+        Some(visit::<T, F>)
     }
 
     let mut search = Search {
         processes,
+        look,
         found: None,
     };
+    let visit = visitor(&search);
     // Its result says nothing useful: stopping early counts as a failure too.
-    // SAFETY: `look` gets the `Search` it expects, which outlives the call.
-    unsafe { EnumWindows(Some(look), &raw mut search as LPARAM) };
+    // SAFETY: `visit` gets the `Search` it expects, which outlives the call.
+    unsafe { EnumWindows(visit, &raw mut search as LPARAM) };
     search.found
 }
 
@@ -110,6 +141,14 @@ mod tests {
         let others = [window(0, false), window(WS_EX_TOOLWINDOW, true)];
 
         assert_eq!(frontmost(&own), Some(Window(front)));
+        let mut titles = Vec::new();
+        let answer = find_title(&own, |title| {
+            titles.push(title.to_owned());
+            (titles.len() == 2).then_some("found")
+        });
+        assert_eq!(answer, Some("found"));
+        assert_eq!(titles, ["Skylauncher test"; 2]);
+        assert_eq!(find_title(&own, |_| None::<()>), None);
         assert_eq!(frontmost(&[]), None);
         // SAFETY: this thread made the windows.
         unsafe { DestroyWindow(front) };

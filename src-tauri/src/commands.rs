@@ -17,7 +17,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::{
     covers::{self, OwnCovers},
-    dolphin::{self, DolphinStatus, Platform, SearchLocations},
+    dolphin::{self, DolphinStatus, Platform, RunningDolphin, SearchLocations},
     driver::{self, Change, Computer, DriverChange, DriverStatus, Step, ThisComputer},
     figures::{FigureLibrary, KnownFigures},
     games::{GameSettings, PortalGame},
@@ -118,8 +118,8 @@ pub fn open_dolphin(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-pub fn is_dolphin_open() -> bool {
-    dolphin::is_open()
+pub fn running_dolphin() -> RunningDolphin {
+    dolphin::running()
 }
 
 #[tauri::command(async)]

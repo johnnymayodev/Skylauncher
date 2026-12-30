@@ -5,12 +5,14 @@ import { PortalGamesSettings } from "@/components/portal-games";
 import { PortalScreen } from "@/components/portal-screen";
 import { PortalSetup } from "@/components/portal-setup";
 import { Sidebar, type View } from "@/components/sidebar";
-import { useDolphin } from "@/lib/dolphin";
+import { useDolphin, useLastGame, useRunningDolphin } from "@/lib/dolphin";
 import { useGameCovers } from "@/lib/library";
 import { useDriver, usePortalGames, useSkylauncherPortal } from "@/lib/portal";
 
 export function App() {
   const dolphin = useDolphin();
+  const running = useRunningDolphin();
+  const lastGame = useLastGame(running);
   const driver = useDriver();
   const portal = useSkylauncherPortal();
   // Hidden until it's known, so that it never shows up only to go away.
@@ -29,7 +31,7 @@ export function App() {
   // Nothing else works without Dolphin, so setup takes over until it's ready.
   if (dolphin.status?.state !== "ready") {
     return (
-      <main className="mx-auto grid min-h-screen max-w-5xl items-center px-8 py-12">
+      <main className="mx-auto grid min-h-screen max-w-160 items-center px-8 py-12">
         <DolphinSetup dolphin={dolphin} heading="h1" />
       </main>
     );
@@ -55,30 +57,32 @@ export function App() {
         {view === "library" && (
           <LibraryScreen
             dolphin={dolphin}
+            dolphinOpen={running?.open === true}
             covers={covers}
             portalGames={portalSupported && showGames ? games : null}
             selected={selectedGame}
             onSelect={setSelectedGame}
           />
         )}
-        {view === "portal" && (
-          <div className="mx-auto max-w-5xl">
-            {portalReady ? (
-              <PortalScreen
-                portal={portal}
-                dolphin={dolphin}
-                games={games}
-                onChooseGames={() => {
-                  setChoosingGames(true);
-                  setView("settings");
-                }}
-                locked={driver.status?.state === "locked"}
-              />
-            ) : (
+        {view === "portal" &&
+          (portalReady ? (
+            <PortalScreen
+              portal={portal}
+              dolphin={dolphin}
+              running={running}
+              playing={lastGame ?? games.list?.find((game) => game.usesPortal)?.id ?? null}
+              games={games}
+              onChooseGames={() => {
+                setChoosingGames(true);
+                setView("settings");
+              }}
+              locked={driver.status?.state === "locked"}
+            />
+          ) : (
+            <div className="mx-auto max-w-5xl">
               <PortalSetup driver={driver} heading="h1" />
-            )}
-          </div>
-        )}
+            </div>
+          ))}
         {view === "settings" && (
           <div className="mx-auto max-w-5xl">
             <h1 className="sr-only">Settings</h1>

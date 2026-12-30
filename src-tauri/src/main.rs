@@ -44,7 +44,7 @@ fn main() {
             commands::use_detected_dolphin,
             commands::choose_dolphin,
             commands::open_dolphin,
-            commands::is_dolphin_open,
+            commands::running_dolphin,
             commands::open_dolphin_download_page,
             commands::driver_status,
             commands::install_driver,

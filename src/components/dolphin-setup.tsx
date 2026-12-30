@@ -126,8 +126,6 @@ export function DolphinSetup({
       break;
   }
 
-  const lit = status?.state === "ready" || status?.state === "detected";
-
   return (
     <SetupPanel
       heading={heading}
@@ -136,7 +134,6 @@ export function DolphinSetup({
       actions={actions}
       error={error}
       note={opened ? "Dolphin is open." : null}
-      lit={lit}
       className={!status && !error ? "animate-appear-late" : undefined}
     />
   );

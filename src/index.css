@@ -15,11 +15,7 @@
   --ring: light-dark(#0b62d6, #4a9eff);
   --destructive: light-dark(#b42318, #ff8a75);
 
-  --portal-stone: light-dark(#c3cbd8, #262d39);
-  --portal-stone-side: light-dark(#97a2b4, #151a22);
-  --portal-well: light-dark(#7f8b9f, #0b0e13);
   --portal-light: light-dark(#1487ff, #45b8ff);
-  --portal-core: light-dark(#d6f0ff, #e4f7ff);
 }
 
 @theme inline {

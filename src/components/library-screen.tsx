@@ -14,12 +14,14 @@ import { cn } from "@/lib/utils";
 /** Every Skylanders game for Wii on a shelf, with the ones that Dolphin has in color. */
 export function LibraryScreen({
   dolphin,
+  dolphinOpen,
   covers,
   portalGames,
   selected,
   onSelect,
 }: {
   dolphin: Dolphin;
+  dolphinOpen: boolean;
   covers: GameCovers;
   /** `null` if there's no portal to use. */
   portalGames: PortalGames | null;
@@ -27,7 +29,7 @@ export function LibraryScreen({
   selected: string | null;
   onSelect: (id: string) => void;
 }) {
-  const { library, error, dolphinOpen } = useGameLibrary();
+  const { library, error } = useGameLibrary(dolphinOpen);
 
   if (!library) {
     return error && <Alert>{error}</Alert>;
