@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { DolphinSetup } from "@/components/dolphin-setup";
+import { FigureModelsSettings } from "@/components/figure-models";
 import { LibraryScreen } from "@/components/library-screen";
 import { PortalGamesSettings } from "@/components/portal-games";
 import { PortalScreen } from "@/components/portal-screen";
@@ -9,6 +10,7 @@ import { useDolphin, useLastGame, useRunningDolphin } from "@/lib/dolphin";
 import { useGameCovers } from "@/lib/library";
 import {
   useDriver,
+  useFigureModels,
   useFigurePictures,
   usePortalGames,
   useSkylauncherPortal,
@@ -27,7 +29,8 @@ export function App() {
   const portalDolphin =
     portalSupported && dolphin.status?.state === "ready" ? dolphin.status.path : null;
   const games = usePortalGames(portalDolphin);
-  const pictures = useFigurePictures(portalDolphin);
+  const models = useFigureModels();
+  const pictures = useFigurePictures(models, portalDolphin);
   const covers = useGameCovers();
   const [selectedGame, setSelectedGame] = useState<string | null>(null);
   const [view, setView] = useState<View>("library");
@@ -97,6 +100,11 @@ export function App() {
             {portalSupported && showGames && (
               <div className="mt-16 border-t pt-16">
                 <PortalGamesSettings games={games} goTo={choosingGames} />
+              </div>
+            )}
+            {portalSupported && (
+              <div className="mt-16 border-t pt-16">
+                <FigureModelsSettings models={models} />
               </div>
             )}
             {portalSupported && (

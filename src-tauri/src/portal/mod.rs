@@ -23,12 +23,13 @@ use serde::Serialize;
 pub use device::Light;
 use device::Portal;
 use figure::Figure;
-pub use figure::{CHARACTER_AT, FIGURE_SIZE};
+pub use figure::{CHARACTER_AT, FIGURE_SIZE, VERSION_AT};
 
 use crate::{
     driver::{self, Attachment},
     figures::figure_id,
     files, lock,
+    models::picture_name,
 };
 
 /// Light can fade through many colours a second, so the app is told at most this often.
@@ -90,6 +91,8 @@ pub struct PlacedFigure {
     id: String,
     name: String,
     character: u16,
+    /// The name of its picture in `models`, if one was made.
+    model: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -154,6 +157,7 @@ impl PortalService {
                     id: figure_id(figure.path()),
                     name: files::stem(figure.path()),
                     character: figure.character(),
+                    model: picture_name(figure.character(), figure.version()),
                 })
                 .collect(),
             save_error: portal.save_error().map(str::to_owned),

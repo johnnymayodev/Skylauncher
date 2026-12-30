@@ -7,12 +7,17 @@
 
 use std::{
     collections::HashMap,
+    fs,
     path::{Path, PathBuf},
     process::Command,
     thread,
 };
 
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, Manager, Runtime, State, UriSchemeContext, UriSchemeResponder,
+    WebviewWindow,
+    http::{HeaderValue, Request, Response, StatusCode, header},
+};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
@@ -22,6 +27,7 @@ use crate::{
     figures::{FigureLibrary, KnownFigures},
     games::{GameSettings, PortalGame},
     library::{self, GameLibrary},
+    models::{self, FigureModels, ModelStatus},
     pictures::{self, FigurePictures, Pictures},
     portal::{PortalService, PortalState},
     settings::Settings,
@@ -391,6 +397,111 @@ pub fn figure_pictures(
         .map_err(|error| format!("The cache folder couldn't be found: {error}"))?
         .join("pictures");
     Ok(pictures.of_disc(disc, &dolphin, &temporary))
+}
+
+/// The pictures of whole figures, which only exist once the user has made them.
+#[tauri::command(async)]
+pub fn figure_models(app: AppHandle, models: State<FigureModels>) -> Result<ModelStatus, String> {
+    // Without Dolphin there are no games, but there may be pictures from before.
+    let found = usable_dolphin(&app)
+        .and_then(|dolphin| model_games(&app, &dolphin))
+        .unwrap_or_default();
+    Ok(models.status(&models_folder(&app)?, &ids(&found)))
+}
+
+/// Makes the pictures. Progress is sent as `figure-models-changed` events.
+#[tauri::command(async)]
+pub fn make_figure_models(app: AppHandle, models: State<FigureModels>) -> Result<(), String> {
+    let dolphin = usable_dolphin(&app)?;
+    let games = model_games(&app, &dolphin)?;
+    let folder = models_folder(&app)?;
+    let notify = || {
+        let _ = app.emit(
+            "figure-models-changed",
+            models.status(&folder, &ids(&games)),
+        );
+    };
+    let result = models.make(
+        &games,
+        &dolphin,
+        &folder,
+        &models_work_folder(&app)?,
+        notify,
+    );
+    notify();
+    result
+}
+
+#[tauri::command(async)]
+pub fn remove_figure_models(app: AppHandle, models: State<FigureModels>) -> Result<(), String> {
+    let result = models.remove(&models_folder(&app)?);
+    if let Ok(status) = figure_models(app.clone(), models) {
+        let _ = app.emit("figure-models-changed", status);
+    }
+    result
+}
+
+/// The games that pictures can be made from, by ID, with their files.
+fn model_games(app: &AppHandle, dolphin: &Path) -> Result<Vec<(&'static str, PathBuf)>, String> {
+    let settings = user_folder(app, dolphin)?.dolphin_ini();
+    let mut games = Vec::new();
+    for id in models::GAMES {
+        let disc = library::find_game(&settings, dolphin.parent().unwrap_or(Path::new("")), id)?;
+        games.extend(disc.map(|disc| (id, disc)));
+    }
+    Ok(games)
+}
+
+fn ids(games: &[(&'static str, PathBuf)]) -> Vec<&'static str> {
+    games.iter().map(|(id, _)| *id).collect()
+}
+
+/// They're big and can be made again, so they don't belong with the settings.
+fn models_folder<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|folder| folder.join("figures"))
+        .map_err(|error| format!("The pictures' folder couldn't be found: {error}"))
+}
+
+fn models_work_folder(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_cache_dir()
+        .map(|folder| folder.join("models"))
+        .map_err(|error| format!("The cache folder couldn't be found: {error}"))
+}
+
+/// Deletes what's left if Skylauncher was closed while it made pictures.
+pub fn clean_up_models(app: &AppHandle) {
+    if let Ok(folder) = models_work_folder(app) {
+        thread::spawn(move || fs::remove_dir_all(folder));
+    }
+}
+
+/// Answers the frontend's requests for the pictures, such as `figures://localhost/16`.
+pub fn serve_figure_model<R: Runtime>(
+    context: UriSchemeContext<'_, R>,
+    request: Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
+    let folder = models_folder(context.app_handle());
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = request.uri().path().trim_start_matches('/');
+        let picture = folder
+            .ok()
+            .and_then(|folder| models::picture_file(&folder, name))
+            .and_then(|file| fs::read(file).ok());
+        let mut response = Response::new(Vec::new());
+        match picture {
+            Some(picture) => {
+                let headers = response.headers_mut();
+                headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+                *response.body_mut() = picture;
+            }
+            None => *response.status_mut() = StatusCode::NOT_FOUND,
+        }
+        responder.respond(response);
+    });
 }
 
 /// Lets the user pick their figures folder. Returns `None` if they close the dialog.

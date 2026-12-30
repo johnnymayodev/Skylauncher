@@ -205,6 +205,15 @@ export function PortalScreen({
   );
 }
 
+/** Up to how many figures, and how wide the whole ones and the round ones are then. */
+const SIZES = [
+  { count: 1, whole: "w-[78%]", round: "w-[29%]" },
+  { count: 2, whole: "w-[48%]", round: "w-[29%]" },
+  { count: 3, whole: "w-[32%]", round: "w-[24%]" },
+  { count: 8, whole: "w-[23%]", round: "w-[20%]" },
+  { count: Infinity, whole: "w-[13%]", round: "w-[11%]" },
+];
+
 /** The figures on the portal, in rows. They get smaller as it fills up. */
 function Standing({
   figures,
@@ -213,27 +222,33 @@ function Standing({
   figures: PlacedFigure[];
   pictures: FigurePictures;
 }) {
-  const count = figures.length;
-  const size =
-    count <= 2 ? "w-[29%]" : count === 3 ? "w-[24%]" : count <= 8 ? "w-[20%]" : "w-[11%]";
+  const size = SIZES.find(({ count }) => figures.length <= count);
   return (
     <div className="flex size-full flex-wrap content-end items-end justify-center gap-[1.5%] *:shrink-0">
-      {figures.map(({ slot, id, name, character }) => (
-        <div
-          key={`${slot} ${id}`}
-          className={cn(
-            size,
-            "relative transition duration-300 motion-reduce:transition-none starting:-translate-y-1/3 starting:opacity-0",
-          )}
-        >
-          <span className="absolute inset-x-[12%] -bottom-[7%] h-[16%] rounded-[50%] bg-black/45 blur-[3px]" />
-          <FigurePicture
-            name={name}
-            picture={pictures(character)}
-            className="relative border-[0.14rem] border-white bg-neutral-800 text-white"
-          />
-        </div>
-      ))}
+      {figures.map((figure) => {
+        const { slot, id, name } = figure;
+        const picture = pictures(figure);
+        return (
+          <div
+            key={`${slot} ${id}`}
+            className={cn(
+              picture?.whole ? size?.whole : size?.round,
+              "relative transition duration-300 motion-reduce:transition-none starting:-translate-y-1/3 starting:opacity-0",
+            )}
+          >
+            <span className={cn(
+                "absolute inset-x-[12%] rounded-[50%] bg-black/45 blur-[3px]",
+                picture?.whole ? "-bottom-[4%] h-[14%]" : "-bottom-[7%] h-[16%]",
+              )} />
+            <FigurePicture
+              name={name}
+              picture={picture}
+              className="relative"
+              roundClassName="border-[0.14rem] border-white bg-neutral-800 text-white"
+            />
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -426,12 +441,13 @@ function Figures({
                 >
                   <FigurePicture
                     name={name}
-                    picture={usable ? pictures(figure.character) : undefined}
+                    picture={usable ? pictures(figure) : undefined}
                     className={cn(
-                      "w-full max-w-28 group-hover:group-not-aria-disabled:bg-background",
-                      isPlaced && "outline-2 outline-offset-2 outline-primary",
+                      "w-full max-w-28",
+                      isPlaced && "rounded-md outline-2 outline-offset-2 outline-primary",
                       !usable && "opacity-50",
                     )}
+                    roundClassName="rounded-full group-hover:group-not-aria-disabled:bg-background"
                   />
                   <span className="mt-2 text-sm leading-snug font-medium wrap-anywhere">
                     {name}

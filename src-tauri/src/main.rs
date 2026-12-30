@@ -44,6 +44,8 @@ fn main() {
         .manage(driver::DriverChange::default())
         .manage(figures::KnownFigures::default())
         .manage(pictures::FigurePictures::default())
+        .manage(models::FigureModels::default())
+        .register_asynchronous_uri_scheme_protocol("figures", commands::serve_figure_model)
         .invoke_handler(tauri::generate_handler![
             commands::dolphin_status,
             commands::use_detected_dolphin,
@@ -66,6 +68,9 @@ fn main() {
             commands::set_portal_game,
             commands::figure_library,
             commands::figure_pictures,
+            commands::figure_models,
+            commands::make_figure_models,
+            commands::remove_figure_models,
             commands::choose_figures_folder,
             commands::place_figure,
             commands::swap_figure,
@@ -73,6 +78,7 @@ fn main() {
         ])
         .setup(|app| {
             commands::start_portal(app.handle());
+            commands::clean_up_models(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())
