@@ -27,8 +27,9 @@ pub mod installer {
     pub const URL: &str =
         "https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe";
     pub const SHA256: &str = "38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a";
-    /// Only the driver and its command-line tool, without a restart nobody asked for.
-    pub const ARGUMENTS: &str = r#"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /COMPONENTS="main,client" /TASKS="""#;
+    /// Only the driver and its command-line tool, without a restart nobody asked for. The
+    /// log goes to the temporary files folder, as `Setup Log <date> #<number>.txt`.
+    pub const ARGUMENTS: &str = r#"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /COMPONENTS="main,client" /TASKS="" /LOG"#;
 }
 
 const UNINSTALLER_ARGUMENTS: &str = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART";
@@ -111,8 +112,8 @@ pub trait Computer {
     /// Checks that a file is exactly the pinned installer and properly signed. The file
     /// can't be changed while the result is kept.
     fn verify_installer(&self, installer: &Path) -> Result<File, String>;
-    /// Runs a program as administrator and returns its exit code. `started` is called
-    /// once the user has given permission.
+    /// Runs a program as administrator, waits for it and any processes it leaves behind,
+    /// and returns its exit code. `started` is called once the user has given permission.
     fn run_elevated(
         &self,
         program: &Path,
@@ -120,7 +121,7 @@ pub trait Computer {
         started: &dyn Fn(),
     ) -> Result<u32, ElevationError>;
     /// Waits until the driver is gone from the list of installed programs, and returns
-    /// whether it went. An uninstaller can still be busy when its first process ends.
+    /// whether it went.
     fn wait_until_removed(&self) -> bool;
 }
 
@@ -166,7 +167,10 @@ pub fn install(computer: &dyn Computer, report: &dyn Fn(Step)) -> Result<Pending
         }
         ElevationError::Failed(error) => format!("The driver's installer couldn't run: {error}"),
     })?;
-    if code != 0 || computer.installed().is_none() {
+    // The code alone doesn't tell: this installer can crash after it has installed the
+    // driver, and it ends with 0 even if Windows refused the driver. The status after the
+    // restart shows whether the driver works.
+    if computer.installed().is_none() {
         return Err(format!(
             "The driver couldn't be installed (code {code}). Restart your PC, then try again."
         ));
@@ -193,7 +197,7 @@ pub fn remove(computer: &dyn Computer, report: &dyn Fn(Step)) -> Result<PendingR
                 format!("The driver's uninstaller couldn't run: {error}")
             }
         })?;
-    if code != 0 || !computer.wait_until_removed() {
+    if !computer.wait_until_removed() {
         return Err(format!(
             "The driver couldn't be removed (code {code}). Restart your PC, then try again, or \
              remove USBip in Windows Settings under Installed apps."

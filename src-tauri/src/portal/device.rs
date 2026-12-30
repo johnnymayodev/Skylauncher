@@ -2,7 +2,10 @@
 //!
 //! Nothing here knows how the messages arrive; `usbip` carries them.
 
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 use super::figure::{BLOCK_COUNT, Block, Figure};
 
@@ -10,6 +13,10 @@ pub const SLOT_COUNT: usize = 16;
 pub const REPORT_SIZE: usize = 32;
 
 pub type Report = [u8; REPORT_SIZE];
+
+/// How long a game may go without reading the portal before it counts as gone. Spyro's
+/// Adventure pauses for up to 0.4 seconds while it starts and loads.
+const QUIET: Duration = Duration::from_secs(3);
 
 /// What a status report says about one slot. Bit 0 means a figure is there, and bit 1
 /// means that has just changed.
@@ -63,8 +70,10 @@ pub type Light = [u8; 3];
 #[derive(Debug, Default)]
 pub struct Portal {
     slots: [Slot; SLOT_COUNT],
-    /// Whether a game has switched the portal on.
+    /// Whether a game has switched the portal on. Games don't switch it off when they
+    /// close.
     active: bool,
+    last_read: Option<Instant>,
     counter: u8,
     light: Light,
     replies: VecDeque<Report>,
@@ -74,6 +83,11 @@ pub struct Portal {
 impl Portal {
     pub fn is_active(&self) -> bool {
         self.active
+    }
+
+    /// Whether a game is using the portal right now. A running game never stops reading it.
+    pub fn is_in_use(&self) -> bool {
+        self.active && self.last_read.is_some_and(|read| read.elapsed() < QUIET)
     }
 
     pub fn light(&self) -> Light {
@@ -185,6 +199,7 @@ impl Portal {
     /// Answers must not be held back. Waiting even 22 ms, as Dolphin's own portal does,
     /// makes Spyro's Adventure reset the portal over and over and never read a figure.
     pub fn next_report(&mut self) -> Report {
+        self.last_read = Some(Instant::now());
         self.replies
             .pop_front()
             .unwrap_or_else(|| self.status_report())
@@ -509,6 +524,20 @@ mod tests {
         while next(&mut portal, slot) != 1 {}
         portal.command(&[b'Q', 0x10 | slot as u8, 9]).unwrap();
         assert_eq!(portal.next_report()[3..19], [7; 16]);
+    }
+
+    #[test]
+    fn a_game_that_stops_reading_is_no_longer_using_the_portal() {
+        let mut portal = active_portal();
+        portal.next_report();
+        assert!(portal.is_in_use());
+
+        portal.last_read = Instant::now().checked_sub(QUIET);
+        assert!(!portal.is_in_use());
+
+        // A paused game carries on where it was, without switching the portal on again.
+        assert_eq!(portal.next_report()[6], 1);
+        assert!(portal.is_in_use());
     }
 
     #[test]

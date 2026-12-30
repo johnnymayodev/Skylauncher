@@ -16,7 +16,7 @@ struct Pretend {
     genuine: bool,
     /// What running a program as administrator comes to.
     elevated: Result<u32, ElevationError>,
-    /// Whether a program that succeeds really does its job.
+    /// Whether a program really does its job, whatever its exit code says.
     effective: bool,
     ran: RefCell<Vec<(PathBuf, String)>>,
 }
@@ -106,7 +106,7 @@ impl Computer for Pretend {
         match &self.elevated {
             Ok(code) => {
                 started();
-                if *code == 0 && self.effective {
+                if self.effective {
                     self.installed.set(!self.installed.get());
                 }
                 Ok(*code)
@@ -238,7 +238,7 @@ fn an_installer_that_fails_its_checks_never_runs() {
 #[test]
 fn programs_that_fail_or_do_nothing_are_reported() {
     let outcomes = [
-        (Ok(4), true),
+        (Ok(4), false),
         (Ok(0), false),
         (Err(ElevationError::Failed("blocked".into())), true),
     ];
@@ -251,6 +251,24 @@ fn programs_that_fail_or_do_nothing_are_reported() {
         assert!(computer.change(Change::Install).0.is_err());
         computer.installed.set(true);
         assert!(computer.change(Change::Remove).0.is_err());
+    }
+}
+
+/// Seen with the real installer: it crashed after its last step, with the driver installed.
+#[test]
+fn a_crash_after_the_job_is_done_still_leads_to_a_restart() {
+    const HEAP_CORRUPTION: u32 = 0xc000_0374;
+    for (change, installed) in [(Change::Install, false), (Change::Remove, true)] {
+        let computer = Pretend {
+            elevated: Ok(HEAP_CORRUPTION),
+            installed: Cell::new(installed),
+            ..Pretend::new()
+        };
+        let pending = computer.change(change).0.unwrap();
+        assert_eq!(
+            status(&computer, Some(&pending)),
+            DriverStatus::RestartNeeded { change }
+        );
     }
 }
 

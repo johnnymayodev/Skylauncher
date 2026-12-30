@@ -367,6 +367,29 @@ fn the_app_hears_about_changes_once() {
 }
 
 #[test]
+fn the_app_hears_when_a_game_closes() {
+    let Setup {
+        dir: _dir,
+        service,
+        server,
+    } = setup();
+    let service = Arc::new(service);
+    let mut host = Host::attach(&server).unwrap();
+    host.activate();
+    host.command(&[b'C', 1, 2, 3]);
+    let (sender, states) = std::sync::mpsc::channel();
+    let watched = service.clone();
+    thread::spawn(move || watched.watch(|state| sender.send(state).unwrap()));
+    let playing = states.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!((playing.in_game, playing.light), (true, Some([1, 2, 3])));
+
+    // A closed game says nothing. It only stops reading, and the portal stays plugged in.
+    let closed = states.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!((closed.in_game, closed.light), (false, None));
+    assert_eq!(closed.connection, Connection::Connected);
+}
+
+#[test]
 fn state_matches_the_shape_the_frontend_expects() {
     let state = serde_json::to_value(PortalService::default().state()).unwrap();
     assert_eq!(

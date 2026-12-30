@@ -42,6 +42,8 @@ pub const DOLPHIN_ARGUMENTS: [&str; 4] = [
 
 /// Light can fade through many colours a second, so the app is told at most this often.
 const NEWS_INTERVAL: Duration = Duration::from_millis(100);
+/// How often to check whether the game has gone quiet.
+const QUIET_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The portal, shared between the app and the game's connection.
 #[derive(Default)]
@@ -70,11 +72,22 @@ impl SharedPortal {
         self.changed();
     }
 
+    /// Also returns now and then while the portal is switched on, because a game that
+    /// closes just goes quiet.
     fn wait_for_news(&self) {
-        let mut has_news = self
-            .news
-            .wait_while(lock(&self.has_news), |has_news| !*has_news)
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let is_active = self.lock().is_active();
+        let has_news = lock(&self.has_news);
+        let is_old = |has_news: &mut bool| !*has_news;
+        let mut has_news = if is_active {
+            self.news
+                .wait_timeout_while(has_news, QUIET_CHECK_INTERVAL, is_old)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0
+        } else {
+            self.news
+                .wait_while(has_news, is_old)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
         *has_news = false;
     }
 }
@@ -136,11 +149,12 @@ impl PortalService {
         };
         let problem = lock(&self.problem).clone();
         let portal = self.shared.lock();
+        let in_game = portal.is_in_use();
         PortalState {
             connection,
             problem,
-            in_game: portal.is_active(),
-            light: Some(portal.light()).filter(|light| *light != Light::default()),
+            in_game,
+            light: Some(portal.light()).filter(|light| in_game && *light != Light::default()),
             figures: portal
                 .figures()
                 .map(|(slot, figure)| PlacedFigure {

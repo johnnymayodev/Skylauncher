@@ -12,7 +12,10 @@ use std::{
 
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HWND, WAIT_OBJECT_0},
+    Foundation::{
+        CloseHandle, ERROR_CANCELLED, ERROR_NO_MORE_FILES, HANDLE, HWND, INVALID_HANDLE_VALUE,
+        WAIT_OBJECT_0,
+    },
     Security::WinTrust::{
         WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
         WTD_CHOICE_FILE, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
@@ -21,8 +24,14 @@ use windows_sys::Win32::{
     Storage::FileSystem::FILE_SHARE_READ,
     System::{
         Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize},
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
         SystemInformation::GetTickCount64,
-        Threading::{CREATE_NO_WINDOW, GetExitCodeProcess, INFINITE, WaitForSingleObject},
+        Threading::{
+            CREATE_NO_WINDOW, GetExitCodeProcess, GetProcessId, INFINITE, WaitForSingleObject,
+        },
     },
     UI::{
         Shell::{
@@ -48,7 +57,9 @@ const USB_IDS: &str = "1430:0150";
 /// The driver's tool normally answers in well under a second.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-const REMOVAL_TIMEOUT: Duration = Duration::from_secs(60);
+const REMOVAL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the processes that an installer or uninstaller leaves behind may take.
+const CHILDREN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// How long the portal of a Skylauncher that just closed may take to disappear.
 const UNPLUG_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -383,9 +394,14 @@ fn shell_execute(
     started();
     process
         .wait()
+        .and_then(|code| {
+            process.wait_for_children(CHILDREN_TIMEOUT)?;
+            Ok(code)
+        })
         .map_err(|error| ElevationError::Failed(error.to_string()))
 }
 
+/// A process, or a list of them. Closes the handle when dropped.
 struct Process(HANDLE);
 
 impl Process {
@@ -401,6 +417,54 @@ impl Process {
         } else {
             Err(io::Error::last_os_error())
         }
+    }
+
+    /// Waits for the processes this one started. The driver's uninstaller hands over to a
+    /// copy of itself, which still deletes the driver after the first process has ended
+    /// and the driver has gone from the list of installed programs.
+    fn wait_for_children(&self, timeout: Duration) -> io::Result<()> {
+        // SAFETY: the handle stays open until `self` is dropped, so Windows can't give the
+        // ID to another process in the meantime.
+        let id = unsafe { GetProcessId(self.0) };
+        if id == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let deadline = Instant::now() + timeout;
+        while has_children(id)? {
+            if Instant::now() > deadline {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "it didn't finish"));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+}
+
+/// Whether any running process was started by the one with this ID.
+fn has_children(id: u32) -> io::Result<bool> {
+    // SAFETY: it takes no pointers.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // Closes the snapshot at the end.
+    let snapshot = Process(snapshot);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the snapshot is open, and `entry` has its size filled in.
+    let mut found = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
+    while found {
+        if entry.th32ParentProcessID == id {
+            return Ok(true);
+        }
+        // SAFETY: as above.
+        found = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
+    }
+    match io::Error::last_os_error() {
+        end if end.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) => Ok(false),
+        error => Err(error),
     }
 }
 
@@ -497,6 +561,22 @@ mod tests {
         let (result, started) = run(Path::new(r"C:\not\here.exe"), "");
         assert!(matches!(result, Err(ElevationError::Failed(_))));
         assert!(!started);
+    }
+
+    /// The driver's uninstaller works this way.
+    #[test]
+    fn processes_that_outlive_the_program_are_waited_for() {
+        let dir = TempDir::new();
+        let done = dir.path().join("done");
+        let arguments = format!(
+            r#"/c start "" /b cmd /c "ping -n 3 127.0.0.1 >nul & echo done> "{}"" & exit 5"#,
+            done.display()
+        );
+        let result = shell_execute("open", &system_program("cmd.exe"), &arguments, 0, &|| {
+            assert!(!done.exists());
+        });
+        assert_eq!(result, Ok(5));
+        assert!(done.exists(), "the second process was still busy");
     }
 
     #[test]
