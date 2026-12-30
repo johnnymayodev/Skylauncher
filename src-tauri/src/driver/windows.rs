@@ -1,9 +1,15 @@
 //! Finding, installing, removing and using usbip-win2 on Windows.
 
 use std::{
+    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle, process::CommandExt},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
+        io::AsRawHandle,
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     ptr, thread,
@@ -11,45 +17,54 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use windows_sys::Win32::{
-    Foundation::{
-        CloseHandle, ERROR_CANCELLED, ERROR_NO_MORE_FILES, HANDLE, HWND, INVALID_HANDLE_VALUE,
-        WAIT_OBJECT_0,
-    },
-    Security::WinTrust::{
-        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
-        WTD_CHOICE_FILE, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
-        WTD_UI_NONE, WinVerifyTrust,
-    },
-    Storage::FileSystem::FILE_SHARE_READ,
-    System::{
-        Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize},
-        Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-            TH32CS_SNAPPROCESS,
+use windows_sys::{
+    Win32::{
+        Devices::DeviceAndDriverInstallation::{
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW,
+            CM_Get_Device_Interface_ListW, CR_SUCCESS,
         },
-        SystemInformation::GetTickCount64,
-        Threading::{
-            CREATE_NO_WINDOW, GetExitCodeProcess, GetProcessId, INFINITE, WaitForSingleObject,
+        Foundation::{
+            CloseHandle, ERROR_ACCESS_DENIED, ERROR_CANCELLED, HANDLE, HWND, WAIT_OBJECT_0,
+        },
+        Security::WinTrust::{
+            WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+            WTD_CHOICE_FILE, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
+            WTD_UI_NONE, WinVerifyTrust,
+        },
+        Storage::FileSystem::FILE_SHARE_READ,
+        System::{
+            Com::{
+                COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+            },
+            SystemInformation::GetTickCount64,
+            Threading::{
+                CREATE_NO_WINDOW, GetExitCodeProcess, GetProcessId, INFINITE, WaitForSingleObject,
+            },
+        },
+        UI::{
+            Shell::{
+                SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+                ShellExecuteExW,
+            },
+            WindowsAndMessaging::{SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNORMAL},
         },
     },
-    UI::{
-        Shell::{
-            SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-            ShellExecuteExW,
-        },
-        WindowsAndMessaging::SW_SHOWNORMAL,
-    },
+    core::GUID,
 };
 use winreg::{
     RegKey,
     enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
 };
 
-use super::{Computer, ElevationError, Installed, installer};
+use super::{Computer, ElevationError, Installed, Trouble, installer};
+use crate::processes;
 
 /// Where Windows lists usbip-win2 among the installed programs.
 const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1";
+
+/// What programs open to use the driver: `vhci::GUID_DEVINTERFACE_USB_HOST_CONTROLLER` in
+/// its source.
+const DRIVER_INTERFACE: GUID = GUID::from_u128(0xb4030c06_dc5f_4fcc_87eb_e5515a0935c0);
 
 /// The portal's USB IDs, as the driver's tool prints them.
 const USB_IDS: &str = "1430:0150";
@@ -63,11 +78,42 @@ const CHILDREN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// How long the portal of a Skylauncher that just closed may take to disappear.
 const UNPLUG_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The virtual USB port the portal is plugged into.
-pub struct Attachment(String);
+/// The virtual USB port the portal is plugged into, unless the driver is locked: then only
+/// administrators can find that out.
+pub struct Attachment(Option<String>);
 
 /// Plugs in the portal that is offered under `bus_id` on a local network port.
-pub fn attach(port: u16, bus_id: &str) -> Result<Attachment, String> {
+///
+/// If the driver is locked, Windows asks for permission in front of `window`. Without a
+/// window it's an error.
+pub fn attach(port: u16, bus_id: &str, window: Option<isize>) -> Result<Attachment, String> {
+    let port = port.to_string();
+    let arguments = [
+        "--tcp-port",
+        &port,
+        "attach",
+        "--remote",
+        "127.0.0.1",
+        "--bus-id",
+        bus_id,
+        "--once",
+        "--terse",
+    ];
+    if is_locked() {
+        let window = window.ok_or("Windows has to ask for permission to plug in the portal.")?;
+        // Only this one command runs as administrator. The driver keeps the connection after
+        // it ends, and none of the arguments need quotes.
+        let result = shell_execute(
+            "runas",
+            &usbip()?,
+            &arguments.join(" "),
+            window,
+            SW_HIDE,
+            &|| {},
+        );
+        return attached_as_administrator(result).map(|()| Attachment(None));
+    }
+
     let deadline = Instant::now() + UNPLUG_TIMEOUT;
     while tool(&["port"])?.contains(USB_IDS) {
         if Instant::now() > deadline {
@@ -79,43 +125,106 @@ pub fn attach(port: u16, bus_id: &str) -> Result<Attachment, String> {
         }
         thread::sleep(Duration::from_millis(200));
     }
-    let port = port.to_string();
-    let answer = tool(&[
-        "--tcp-port",
-        &port,
-        "attach",
-        "--remote",
-        "127.0.0.1",
-        "--bus-id",
-        bus_id,
-        "--once",
-        "--terse",
-    ])?;
-    Ok(Attachment(answer.trim().to_owned()))
+    Ok(Attachment(Some(tool(&arguments)?)))
+}
+
+fn attached_as_administrator(result: Result<u32, ElevationError>) -> Result<(), String> {
+    match result {
+        Ok(0) => Ok(()),
+        // What it printed can't be read across the permission prompt.
+        Ok(code) => Err(format!(
+            "The portal's driver couldn't plug in the portal (exit code: {code}). Try again."
+        )),
+        Err(ElevationError::Refused) => Err(
+            "Plugging in was cancelled at the Windows permission prompt. The portal is still \
+             unplugged."
+                .into(),
+        ),
+        Err(ElevationError::Failed(error)) => {
+            Err(format!("The portal's driver couldn't be used: {error}"))
+        }
+    }
 }
 
 pub fn detach(attachment: &Attachment) {
-    // If this fails, closing the connection unplugs the portal anyway.
-    let _ = tool(&["detach", "--port", &attachment.0]);
+    // Without this, or if it fails, closing the connection unplugs the portal anyway.
+    if let Some(port) = &attachment.0 {
+        let _ = tool(&["detach", "--port", port]);
+    }
+}
+
+/// Whether only administrators may use the driver. Some programs set it up that way for
+/// themselves, and their lock is left alone.
+fn is_locked() -> bool {
+    // Opened the way the driver's tool does it. The tool only says what went wrong in the
+    // user's language.
+    let result = driver_interface()
+        .map(|interface| OpenOptions::new().read(true).write(true).open(interface));
+    matches!(result, Some(Err(error)) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32))
+}
+
+/// The path that opens the driver, if it's running.
+fn driver_interface() -> Option<OsString> {
+    let mut length = 0;
+    // SAFETY: both pointers are to values that outlive the call.
+    let result = unsafe {
+        CM_Get_Device_Interface_List_SizeW(
+            &mut length,
+            &DRIVER_INTERFACE,
+            ptr::null(),
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        )
+    };
+    if result != CR_SUCCESS {
+        return None;
+    }
+    let mut paths = vec![0; length as usize];
+    // SAFETY: `paths` has room for `length` characters.
+    let result = unsafe {
+        CM_Get_Device_Interface_ListW(
+            &DRIVER_INTERFACE,
+            ptr::null(),
+            paths.as_mut_ptr(),
+            length,
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        )
+    };
+    // Each path ends in zero, and an empty one ends the list.
+    let first = paths.split(|&character| character == 0).next()?;
+    (result == CR_SUCCESS && !first.is_empty()).then(|| OsString::from_wide(first))
+}
+
+/// The driver's command-line tool.
+fn usbip() -> Result<PathBuf, String> {
+    let folder = install_folder().ok_or("The portal's driver isn't installed.")?;
+    Ok(folder.join("usbip.exe"))
 }
 
 /// Runs the driver's command-line tool and returns what it printed.
 fn tool(arguments: &[&str]) -> Result<String, String> {
-    let folder = install_folder().ok_or("The portal's driver isn't installed.")?;
-    let mut command = Command::new(folder.join("usbip.exe"));
+    let mut command = Command::new(usbip()?);
     command.args(arguments);
     let output = run(command, TOOL_TIMEOUT)
         .map_err(|error| format!("The portal's driver couldn't be used: {error}"))?;
+    answer(&output)
+}
+
+/// What the driver's tool printed, or why it failed.
+fn answer(output: &Output) -> Result<String, String> {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
     if output.status.success() {
-        Ok(text(&output.stdout))
-    } else {
-        let details = [text(&output.stderr), text(&output.stdout)].join(" ");
-        Err(format!(
-            "The portal's driver reported a problem: {}",
-            details.trim()
-        ))
+        return Ok(text(&output.stdout));
     }
+    // Windows ends a program that can't start without printing anything, so the exit
+    // code may be the only clue.
+    let details = [text(&output.stderr), text(&output.stdout)].join(" ");
+    Err(match details.trim() {
+        "" => format!("The portal's driver failed ({}).", output.status),
+        details => format!(
+            "The portal's driver reported a problem ({}): {details}",
+            output.status
+        ),
+    })
 }
 
 /// Runs a console program out of sight, and ends it if it takes too long.
@@ -142,6 +251,13 @@ fn run(mut command: Command, timeout: Duration) -> io::Result<Output> {
 fn uninstall_entry() -> io::Result<RegKey> {
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(UNINSTALL_KEY, KEY_READ | KEY_WOW64_64KEY)
+}
+
+/// When a registry key was last written. Windows sets it, and an installed program's entry
+/// is written once.
+fn recorded_at(entry: &RegKey) -> io::Result<u64> {
+    let time = entry.query_info()?.last_write_time;
+    Ok(u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime))
 }
 
 fn install_folder() -> Option<PathBuf> {
@@ -179,11 +295,18 @@ impl Computer for ThisComputer {
         Some(Installed {
             version: entry.get_value("DisplayVersion").unwrap_or_default(),
             uninstaller: program_in(&uninstaller),
+            recorded_at: recorded_at(&entry).ok()?,
         })
     }
 
-    fn responds(&self) -> bool {
-        tool(&["port"]).is_ok()
+    fn check(&self) -> Result<(), Trouble> {
+        tool(&["port"]).map(drop).map_err(|reason| {
+            if is_locked() {
+                Trouble::Locked
+            } else {
+                Trouble::Failed(reason)
+            }
+        })
     }
 
     fn started_at(&self) -> u64 {
@@ -240,7 +363,14 @@ impl Computer for ThisComputer {
         arguments: &str,
         started: &dyn Fn(),
     ) -> Result<u32, ElevationError> {
-        shell_execute("runas", program, arguments, self.window, started)
+        shell_execute(
+            "runas",
+            program,
+            arguments,
+            self.window,
+            SW_SHOWNORMAL,
+            started,
+        )
     }
 
     fn wait_until_removed(&self) -> bool {
@@ -363,6 +493,7 @@ fn shell_execute(
     program: &Path,
     arguments: &str,
     window: isize,
+    show: SHOW_WINDOW_CMD,
     started: &dyn Fn(),
 ) -> Result<u32, ElevationError> {
     let _com = Com::start();
@@ -378,7 +509,7 @@ fn shell_execute(
         lpVerb: verb.as_ptr(),
         lpFile: file.as_ptr(),
         lpParameters: parameters.as_ptr(),
-        nShow: SW_SHOWNORMAL,
+        nShow: show,
         ..Default::default()
     };
     // SAFETY: the strings end in zero and outlive the call.
@@ -401,7 +532,7 @@ fn shell_execute(
         .map_err(|error| ElevationError::Failed(error.to_string()))
 }
 
-/// A process, or a list of them. Closes the handle when dropped.
+/// A process. Closes the handle when dropped.
 struct Process(HANDLE);
 
 impl Process {
@@ -442,30 +573,7 @@ impl Process {
 
 /// Whether any running process was started by the one with this ID.
 fn has_children(id: u32) -> io::Result<bool> {
-    // SAFETY: it takes no pointers.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    // Closes the snapshot at the end.
-    let snapshot = Process(snapshot);
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: the snapshot is open, and `entry` has its size filled in.
-    let mut found = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
-    while found {
-        if entry.th32ParentProcessID == id {
-            return Ok(true);
-        }
-        // SAFETY: as above.
-        found = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
-    }
-    match io::Error::last_os_error() {
-        end if end.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) => Ok(false),
-        error => Err(error),
-    }
+    Ok(processes::running()?.iter().any(|it| it.parent == id))
 }
 
 impl Drop for Process {
@@ -550,10 +658,56 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_tool_is_explained() {
+        let answer_to = |arguments: &[&str]| {
+            let mut command = Command::new(system_program("cmd.exe"));
+            command.arg("/c").args(arguments);
+            answer(&run(command, Duration::from_secs(60)).unwrap())
+        };
+        assert_eq!(answer_to(&["echo", "fine"]), Ok("fine".into()));
+        assert_eq!(
+            answer_to(&["exit", "3"]),
+            Err("The portal's driver failed (exit code: 3).".into())
+        );
+        let error = answer_to(&["echo", "broken", "&", "exit", "3"]).unwrap_err();
+        assert!(
+            error.contains("exit code: 3") && error.contains("broken"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn plugging_in_as_administrator_is_explained_when_it_fails() {
+        assert_eq!(attached_as_administrator(Ok(0)), Ok(()));
+        for (result, expected) in [
+            (Ok(1), "exit code: 1"),
+            (Err(ElevationError::Refused), "was cancelled"),
+            (Err(ElevationError::Failed("blocked".into())), "blocked"),
+        ] {
+            let error = attached_as_administrator(result).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_registry_entry_keeps_its_time() {
+        let entry = || {
+            RegKey::predef(HKEY_LOCAL_MACHINE)
+                .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+                .unwrap()
+        };
+        let time = recorded_at(&entry()).unwrap();
+        assert!(time > 0);
+        assert_eq!(recorded_at(&entry()).unwrap(), time);
+    }
+
+    #[test]
     fn programs_are_waited_for_and_their_exit_code_is_returned() {
         let run = |program: &Path, arguments| {
             let started = std::cell::Cell::new(false);
-            let result = shell_execute("open", program, arguments, 0, &|| started.set(true));
+            let result = shell_execute("open", program, arguments, 0, SW_HIDE, &|| {
+                started.set(true);
+            });
             (result, started.get())
         };
         let cmd = system_program("cmd.exe");
@@ -572,7 +726,8 @@ mod tests {
             r#"/c start "" /b cmd /c "ping -n 3 127.0.0.1 >nul & echo done> "{}"" & exit 5"#,
             done.display()
         );
-        let result = shell_execute("open", &system_program("cmd.exe"), &arguments, 0, &|| {
+        let cmd = system_program("cmd.exe");
+        let result = shell_execute("open", &cmd, &arguments, 0, SW_HIDE, &|| {
             assert!(!done.exists());
         });
         assert_eq!(result, Ok(5));

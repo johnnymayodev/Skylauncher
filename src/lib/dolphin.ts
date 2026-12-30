@@ -8,6 +8,9 @@ export type DolphinStatus =
   | { state: "missing"; savedPath: string; detected: string | null }
   | { state: "notFound" };
 
+/** Mirrors `RunningDolphin` in src-tauri/src/dolphin.rs. */
+export type RunningDolphin = "none" | "withPortal" | "withoutPortal";
+
 export type DolphinAction = "check" | "accept" | "choose" | "open" | "download";
 
 export type Dolphin = ReturnType<typeof useDolphin>;
@@ -76,4 +79,28 @@ export function useDolphin() {
     getDolphin: () =>
       run("download", () => invoke("open_dolphin_download_page")),
   };
+}
+
+/** Which Dolphin is open. `null` until it's known. */
+export function useRunningDolphin() {
+  const [running, setRunning] = useState<RunningDolphin | null>(null);
+  useEffect(() => {
+    let stopped = false;
+    const look = async () => {
+      try {
+        const now = await invoke<RunningDolphin>("running_dolphin");
+        if (!stopped) setRunning(now);
+      } catch {
+        // Only a hint depends on this, so the last answer stays.
+      }
+    };
+    void look();
+    // Windows doesn't say when another program opens or closes.
+    const timer = setInterval(look, 1000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, []);
+  return running;
 }

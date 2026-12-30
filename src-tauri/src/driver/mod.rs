@@ -75,10 +75,20 @@ pub enum DriverStatus {
     },
     Ready {
         version: String,
+        /// Whether Skylauncher may remove it, because it's the one that installed it.
+        removable: bool,
+    },
+    /// Another program lets only administrators use the driver, so Windows has to ask for
+    /// permission each time the portal is plugged in.
+    Locked {
+        version: String,
     },
     /// Installed, but it doesn't answer.
     NotResponding {
         version: String,
+        /// What went wrong, written for the user.
+        reason: String,
+        removable: bool,
     },
 }
 
@@ -86,6 +96,25 @@ pub enum DriverStatus {
 pub struct Installed {
     pub version: String,
     pub uninstaller: PathBuf,
+    /// When Windows' list of installed programs got this copy, as Windows counts time. It
+    /// tells a copy that Skylauncher installed from one that another program did.
+    pub recorded_at: u64,
+}
+
+/// Why the driver can't be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// Only administrators may use it.
+    Locked,
+    /// Anything else, written for the user.
+    Failed(String),
+}
+
+impl Installed {
+    /// Whether this is the copy that Skylauncher installed.
+    fn is(&self, own: Option<u64>) -> bool {
+        own == Some(self.recorded_at)
+    }
 }
 
 /// Why a program that needs administrator permission didn't finish.
@@ -102,8 +131,8 @@ pub trait Computer {
     fn is_supported(&self) -> bool;
     /// The driver as Windows' list of installed programs has it.
     fn installed(&self) -> Option<Installed>;
-    /// Whether the driver answers.
-    fn responds(&self) -> bool;
+    /// Checks that the driver answers.
+    fn check(&self) -> Result<(), Trouble>;
     /// When the computer last started, in seconds since 1970.
     fn started_at(&self) -> u64;
     fn now(&self) -> u64;
@@ -126,7 +155,12 @@ pub trait Computer {
 }
 
 /// Works out the state from what the computer says. `Changing` is not among the results.
-pub fn status(computer: &dyn Computer, pending: Option<&PendingRestart>) -> DriverStatus {
+/// `own` is when the copy that Skylauncher installed was recorded, if it installed one.
+pub fn status(
+    computer: &dyn Computer,
+    pending: Option<&PendingRestart>,
+    own: Option<u64>,
+) -> DriverStatus {
     if !computer.is_supported() {
         return DriverStatus::Unsupported;
     }
@@ -139,8 +173,19 @@ pub fn status(computer: &dyn Computer, pending: Option<&PendingRestart>) -> Driv
     }
     match computer.installed() {
         None => DriverStatus::NotInstalled,
-        Some(Installed { version, .. }) if computer.responds() => DriverStatus::Ready { version },
-        Some(Installed { version, .. }) => DriverStatus::NotResponding { version },
+        Some(installed) => {
+            let removable = installed.is(own);
+            let version = installed.version;
+            match computer.check() {
+                Ok(()) => DriverStatus::Ready { version, removable },
+                Err(Trouble::Locked) => DriverStatus::Locked { version },
+                Err(Trouble::Failed(reason)) => DriverStatus::NotResponding {
+                    version,
+                    reason,
+                    removable,
+                },
+            }
+        }
     }
 }
 
@@ -178,10 +223,23 @@ pub fn install(computer: &dyn Computer, report: &dyn Fn(Step)) -> Result<Pending
     Ok(restart_after(computer, Change::Install))
 }
 
-pub fn remove(computer: &dyn Computer, report: &dyn Fn(Step)) -> Result<PendingRestart, String> {
+/// Removes the copy that Skylauncher installed. The PC has only one copy, shared by every
+/// program, so one that came from elsewhere or that another program has locked stays.
+pub fn remove(
+    computer: &dyn Computer,
+    own: Option<u64>,
+    report: &dyn Fn(Step),
+) -> Result<PendingRestart, String> {
     let installed = computer
         .installed()
         .ok_or("The driver is already gone from this PC.")?;
+    if !installed.is(own) || computer.check() == Err(Trouble::Locked) {
+        return Err(
+            "Another program may need this driver, so Skylauncher won't remove it. You can \
+             remove USBip in Windows Settings under Installed apps."
+                .into(),
+        );
+    }
     report(Step::Approval);
     let code = computer
         .run_elevated(&installed.uninstaller, UNINSTALLER_ARGUMENTS, &|| {

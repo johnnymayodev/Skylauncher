@@ -201,7 +201,10 @@ impl PortalService {
 
     /// Plugs the portal into the computer. Does nothing if it already is. A failure is
     /// part of the state.
-    pub fn connect(&self) {
+    ///
+    /// If the driver is locked, Windows asks for permission in front of `window`. Without
+    /// one, plugging in fails instead of surprising the user with a prompt.
+    pub fn connect(&self, window: Option<isize>) {
         let mut plug = lock(&self.plug);
         if self.is_attached() {
             return;
@@ -210,18 +213,18 @@ impl PortalService {
         *plug = None;
         self.connecting.store(true, Ordering::SeqCst);
         self.shared.changed();
-        let result = self.plug_in();
+        let result = self.plug_in(window);
         *lock(&self.problem) = result.as_ref().err().cloned();
         *plug = result.ok();
         self.connecting.store(false, Ordering::SeqCst);
         self.shared.changed();
     }
 
-    fn plug_in(&self) -> Result<Plug, String> {
+    fn plug_in(&self, window: Option<isize>) -> Result<Plug, String> {
         let server = usbip::Server::start(self.shared.clone())
             .map_err(|error| format!("The portal couldn't be started: {error}"))?;
         Ok(Plug {
-            attachment: driver::attach(server.port(), usbip::BUS_ID)?,
+            attachment: driver::attach(server.port(), usbip::BUS_ID, window)?,
             _server: server,
         })
     }

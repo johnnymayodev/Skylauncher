@@ -1,15 +1,26 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Portal } from "@/components/portal";
 import { Button } from "@/components/ui/button";
+import { useRunningDolphin, type Dolphin } from "@/lib/dolphin";
 import {
   useFigureLibrary,
   type FigureFile,
   type PortalState,
   type SkylauncherPortal,
 } from "@/lib/portal";
+import { cn } from "@/lib/utils";
 
 /** Where figures are placed on, swapped on and removed from the portal. */
-export function PortalScreen({ portal }: { portal: SkylauncherPortal }) {
+export function PortalScreen({
+  portal,
+  dolphin,
+  locked,
+}: {
+  portal: SkylauncherPortal;
+  dolphin: Dolphin;
+  /** Whether Windows asks for permission each time the portal is plugged in. */
+  locked: boolean;
+}) {
   const { state, busy, error } = portal;
   const figures = useFigureLibrary();
   const [swappingSlot, setSwappingSlot] = useState<number | null>(null);
@@ -49,7 +60,7 @@ export function PortalScreen({ portal }: { portal: SkylauncherPortal }) {
         >
           Skylauncher portal
         </h1>
-        <Connection portal={portal} state={state} />
+        <Connection portal={portal} dolphin={dolphin} state={state} locked={locked} />
 
         {state.figures.length > 0 ? (
           <ul aria-label="On the portal" className="mt-6 divide-y border-y">
@@ -164,30 +175,79 @@ export function PortalScreen({ portal }: { portal: SkylauncherPortal }) {
 
 function Connection({
   portal,
+  dolphin,
   state,
+  locked,
 }: {
   portal: SkylauncherPortal;
+  dolphin: Dolphin;
   state: PortalState;
+  locked: boolean;
 }) {
   if (state.connection === "connected") {
-    return (
+    return state.inGame ? (
       <p role="status" className="mt-2 leading-relaxed text-muted-foreground">
-        {state.inGame
-          ? "A game is using the portal."
-          : "Plugged in. Open Dolphin from Skylauncher, then start your game."}
+        A game is using the portal.
       </p>
+    ) : (
+      <NoGame dolphin={dolphin} />
     );
   }
   const connecting = state.connection === "connecting";
   return (
     <>
       <p role="status" className="mt-2 leading-relaxed text-muted-foreground">
-        {connecting ? "Plugging in…" : "Not plugged in, so games can't see it."}
+        {!connecting
+          ? "Not plugged in, so games can't see it."
+          : locked
+            ? "Choose Yes when Windows asks for permission."
+            : "Plugging in…"}
       </p>
       {state.problem && <Alert>{state.problem}</Alert>}
       <Button className="mt-4" onClick={portal.plugIn} disabled={connecting || portal.busy}>
         Plug in
       </Button>
+      {locked && (
+        <p className="mt-4 leading-relaxed text-muted-foreground">
+          Another program on this PC has locked the portal's driver, so Windows asks for
+          permission each time you plug in. The prompt names Cloudyne Systems, the company
+          that signs the driver.
+        </p>
+      )}
+    </>
+  );
+}
+
+/** Gets from a plugged-in portal to a game that uses it. */
+function NoGame({ dolphin }: { dolphin: Dolphin }) {
+  const running = useRunningDolphin();
+  const opening = dolphin.pending === "open";
+  return (
+    <>
+      <p
+        role="status"
+        className={cn(
+          "mt-2 leading-relaxed",
+          running === "withoutPortal" ? "text-foreground" : "text-muted-foreground",
+        )}
+      >
+        {running === "withoutPortal"
+          ? "Dolphin is open, but it doesn't use this portal. It only does if you open it here while the portal is plugged in. Save your game, close Dolphin, then open it here."
+          : running === "withPortal"
+            ? "Plugged in, and Dolphin is open. Start your game."
+            : "Plugged in. Open Dolphin here, then start your game."}
+      </p>
+      {running === "withPortal" && (
+        <p className="mt-2 leading-relaxed text-muted-foreground">
+          Loaded a save state? If the game doesn't see the portal, start the game normally instead.
+        </p>
+      )}
+      {dolphin.error && <Alert>{dolphin.error}</Alert>}
+      {(running === "none" || opening) && (
+        <Button className="mt-4" onClick={dolphin.open} disabled={dolphin.pending !== null}>
+          {opening ? "Opening Dolphin…" : "Open Dolphin"}
+        </Button>
+      )}
     </>
   );
 }

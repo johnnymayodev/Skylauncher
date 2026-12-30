@@ -20,6 +20,9 @@ pub struct Settings {
     /// Whether the user has unplugged the portal. It's plugged in otherwise.
     pub portal_unplugged: bool,
     pub driver_restart: Option<PendingRestart>,
+    /// The driver that Skylauncher installed, as `Installed::recorded_at`. Any other copy
+    /// belongs to someone else.
+    pub own_driver: Option<u64>,
 }
 
 impl Settings {
@@ -85,6 +88,7 @@ mod tests {
                 figures_folder: Some("figures".into()),
                 portal_unplugged: true,
                 driver_restart: None,
+                own_driver: None,
             }
         );
     }

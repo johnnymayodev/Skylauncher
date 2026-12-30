@@ -6,6 +6,8 @@ mod dolphin;
 mod driver;
 mod figures;
 mod portal;
+#[cfg(windows)]
+mod processes;
 mod settings;
 #[cfg(test)]
 mod test_support;
@@ -27,12 +29,14 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(portal::PortalService::default())
         .manage(driver::DriverChange::default())
+        .manage(dolphin::PortalCopies::default())
         .manage(figures::KnownFigures::default())
         .invoke_handler(tauri::generate_handler![
             commands::dolphin_status,
             commands::use_detected_dolphin,
             commands::choose_dolphin,
             commands::launch_dolphin,
+            commands::running_dolphin,
             commands::open_dolphin_download_page,
             commands::driver_status,
             commands::install_driver,

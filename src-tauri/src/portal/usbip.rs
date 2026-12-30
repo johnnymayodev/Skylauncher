@@ -40,6 +40,8 @@ const CANCELLED: i32 = -104;
 const REPORT_INTERVAL: Duration = Duration::from_millis(1);
 /// How long a program may take to ask for the portal, or to accept data from it.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How often a waiting connection checks whether it was shut down.
+const CLOSED_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Listens until it's dropped.
 pub struct Server {
@@ -210,8 +212,7 @@ fn header(command: u32, sequence: u32, status: i32) -> [u8; HEADER_SIZE] {
 
 fn run_device(mut stream: TcpStream, portal: &SharedPortal) -> io::Result<()> {
     stream.write_all(&[&operation(IMPORT_REPLY, true)[..], &device_record()].concat())?;
-    // From here the driver may be quiet for as long as no game is running.
-    stream.set_read_timeout(None)?;
+    stream.set_read_timeout(Some(CLOSED_CHECK_INTERVAL))?;
     let link = Mutex::new(Link {
         stream: stream.try_clone()?,
         reads: VecDeque::new(),
@@ -262,6 +263,33 @@ fn answer_reads(
     }
 }
 
+/// Fills `buffer`, however long that takes: the driver may be quiet for as long as no game
+/// is running.
+///
+/// On Windows, shutting down a connection doesn't wake a read that is already waiting. So
+/// the wait is cut into short ones, and the next one fails. Only looking ahead is cut
+/// short, because data can get lost when a real read is.
+fn read(stream: &mut TcpStream, mut buffer: &mut [u8]) -> io::Result<()> {
+    while !buffer.is_empty() {
+        match stream.peek(&mut [0]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(_) => {
+                let length = stream.read(buffer)?;
+                buffer = &mut buffer[length..];
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn handle_request(
     stream: &mut TcpStream,
     link: &Mutex<Link>,
@@ -269,7 +297,7 @@ fn handle_request(
     portal: &SharedPortal,
 ) -> io::Result<()> {
     let mut request = [0; HEADER_SIZE];
-    stream.read_exact(&mut request)?;
+    read(stream, &mut request)?;
     let field = |at: usize| u32::from_be_bytes(request[at..at + 4].try_into().unwrap());
     let sequence = field(4);
     match field(0) {
@@ -296,7 +324,7 @@ fn handle_request(
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut data = vec![0; if is_read { 0 } else { length }];
-    stream.read_exact(&mut data)?;
+    read(stream, &mut data)?;
 
     match (field(16), is_read) {
         (0, _) => {
