@@ -22,8 +22,8 @@ use serde::Serialize;
 
 pub use device::Light;
 use device::Portal;
-pub use figure::FIGURE_SIZE;
 use figure::Figure;
+pub use figure::{CHARACTER_AT, FIGURE_SIZE};
 
 use crate::{
     driver::{self, Attachment},
@@ -89,6 +89,7 @@ pub struct PlacedFigure {
     slot: usize,
     id: String,
     name: String,
+    character: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -152,6 +153,7 @@ impl PortalService {
                     slot,
                     id: figure_id(figure.path()),
                     name: files::stem(figure.path()),
+                    character: figure.character(),
                 })
                 .collect(),
             save_error: portal.save_error().map(str::to_owned),

@@ -13,7 +13,7 @@ export type PortalState = {
   saveError: string | null;
 };
 
-export type PlacedFigure = { slot: number; id: string; name: string };
+export type PlacedFigure = { slot: number; id: string; name: string; character: number };
 
 /** Mirrors `FigureLibrary` in src-tauri/src/figures.rs. */
 export type FigureLibrary =
@@ -26,6 +26,8 @@ export type FigureFile = {
   name: string;
   group: string | null;
   usable: boolean;
+  /** Who it is, as a number that games know them by. */
+  character: number | null;
 };
 
 /** Mirrors `PortalGame` in src-tauri/src/games.rs. */
@@ -136,6 +138,34 @@ export function usePortalGames(dolphinPath: string | null) {
         setList(await invoke<PortalGame[]>("set_portal_game", { id, usesPortal })),
       ),
   };
+}
+
+export type FigurePictures = ReturnType<typeof useFigurePictures>;
+
+/**
+ * Finds a character's picture. It's `null` while they're still being read, and `undefined`
+ * if there is none. `dolphinPath` is `null` while there's no Dolphin to ask.
+ */
+export function useFigurePictures(dolphinPath: string | null) {
+  /** By character number. */
+  const [pictures, setPictures] = useState<Record<string, string | undefined> | null>(null);
+  const complete = pictures !== null && Object.keys(pictures).length > 0;
+
+  useEffect(() => {
+    if (dolphinPath === null || complete) return;
+    const look = () =>
+      invoke<Record<string, string>>("figure_pictures").then(setPictures, () =>
+        // Everything works without them, and the Library shows what's wrong with Dolphin.
+        setPictures({}),
+      );
+    void look();
+    // The game may have been added while another window was in use.
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [dolphinPath, complete]);
+
+  return (character: number | null) =>
+    pictures === null ? null : character === null ? undefined : pictures[character];
 }
 
 export function useFigureLibrary() {

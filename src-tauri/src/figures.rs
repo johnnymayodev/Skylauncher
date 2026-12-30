@@ -2,15 +2,19 @@
 
 use std::{
     collections::HashMap,
-    fs,
+    fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
+    io::Read,
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
 use serde::Serialize;
 
-use crate::{files, lock, portal::FIGURE_SIZE};
+use crate::{
+    files, lock,
+    portal::{CHARACTER_AT, FIGURE_SIZE},
+};
 
 /// How many folders deep to look. Collections are often sorted by game and element.
 const MAX_DEPTH: usize = 4;
@@ -25,6 +29,8 @@ pub struct FigureFile {
     group: Option<String>,
     /// Whether the file has the right size to be a figure.
     usable: bool,
+    /// Who it is, as a number that games know them by.
+    character: Option<u16>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -66,6 +72,7 @@ impl KnownFigures {
                 name: files::stem(path),
                 group: group(&folder, path),
                 usable: fs::metadata(path).is_ok_and(|file| file.len() == FIGURE_SIZE as u64),
+                character: character(path),
             })
             .collect();
         *lock(&self.0) = paths
@@ -87,6 +94,13 @@ pub fn figure_id(path: &Path) -> String {
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
+}
+
+/// Reads only the start of the file, because a collection can have hundreds.
+fn character(path: &Path) -> Option<u16> {
+    let mut start = [0; CHARACTER_AT + 2];
+    File::open(path).ok()?.read_exact(&mut start).ok()?;
+    Some(u16::from_le_bytes(*start.last_chunk()?))
 }
 
 fn group(folder: &Path, figure: &Path) -> Option<String> {

@@ -33,18 +33,11 @@ pub struct LibraryGame {
 impl GameLibrary {
     /// `dolphin_folder` is where relative paths start.
     pub fn look(dolphin_ini: &Path, dolphin_folder: &Path) -> Result<Self, String> {
-        let settings = Ini::load(dolphin_ini)?;
-        let depth = match settings.get(SUBFOLDERS_TOO) {
-            Some(value) if value.eq_ignore_ascii_case("true") || value == "1" => usize::MAX,
-            _ => 0,
-        };
-        let folders = game_folders(&settings, dolphin_folder);
-        let mut files = Vec::new();
-        let unavailable = folders
-            .iter()
-            .filter(|folder| files::find(folder, depth, &disc::EXTENSIONS, &mut files).is_err())
-            .cloned()
-            .collect();
+        let GameFiles {
+            folders,
+            unavailable,
+            files,
+        } = GameFiles::look(dolphin_ini, dolphin_folder)?;
         let discs: Vec<String> = files
             .iter()
             .filter_map(|path| disc::wii_game_id(path))
@@ -61,6 +54,47 @@ impl GameLibrary {
             games,
             folders,
             unavailable,
+        })
+    }
+}
+
+/// The file of a game, by an ID from `GAMES`. `None` if Dolphin doesn't have it.
+pub fn find_game(
+    dolphin_ini: &Path,
+    dolphin_folder: &Path,
+    id: &str,
+) -> Result<Option<PathBuf>, String> {
+    let files = GameFiles::look(dolphin_ini, dolphin_folder)?.files;
+    Ok(files
+        .into_iter()
+        .find(|path| disc::wii_game_id(path).is_some_and(|disc| disc.starts_with(id))))
+}
+
+/// Everything in Dolphin's game folders that could be a game.
+struct GameFiles {
+    folders: Vec<PathBuf>,
+    unavailable: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+impl GameFiles {
+    fn look(dolphin_ini: &Path, dolphin_folder: &Path) -> Result<Self, String> {
+        let settings = Ini::load(dolphin_ini)?;
+        let depth = match settings.get(SUBFOLDERS_TOO) {
+            Some(value) if value.eq_ignore_ascii_case("true") || value == "1" => usize::MAX,
+            _ => 0,
+        };
+        let folders = game_folders(&settings, dolphin_folder);
+        let mut files = Vec::new();
+        let unavailable = folders
+            .iter()
+            .filter(|folder| files::find(folder, depth, &disc::EXTENSIONS, &mut files).is_err())
+            .cloned()
+            .collect();
+        Ok(Self {
+            folders,
+            unavailable,
+            files,
         })
     }
 }
@@ -115,6 +149,10 @@ mod tests {
             GameLibrary::look(&self.0.path().join("Dolphin.ini"), self.0.path()).unwrap()
         }
 
+        fn find(&self, id: &str) -> Option<PathBuf> {
+            find_game(&self.0.path().join("Dolphin.ini"), self.0.path(), id).unwrap()
+        }
+
         fn found(&self) -> Vec<&str> {
             let games = self.look().games;
             games.iter().filter(|it| it.found).map(|it| it.id).collect()
@@ -133,6 +171,11 @@ mod tests {
         dolphin.add("Elsewhere/giants.iso", &wii_disc("SKYE52"));
 
         assert_eq!(dolphin.found(), ["SSP", "SK8"]);
+        assert_eq!(
+            dolphin.find("SK8"),
+            Some(dolphin.0.path().join("More/europe.iso"))
+        );
+        assert_eq!(dolphin.find("SKY"), None);
         assert_eq!(
             serde_json::to_value(&dolphin.look().games[..2]).unwrap(),
             serde_json::json!([

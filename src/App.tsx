@@ -7,7 +7,12 @@ import { PortalSetup } from "@/components/portal-setup";
 import { Sidebar, type View } from "@/components/sidebar";
 import { useDolphin, useLastGame, useRunningDolphin } from "@/lib/dolphin";
 import { useGameCovers } from "@/lib/library";
-import { useDriver, usePortalGames, useSkylauncherPortal } from "@/lib/portal";
+import {
+  useDriver,
+  useFigurePictures,
+  usePortalGames,
+  useSkylauncherPortal,
+} from "@/lib/portal";
 
 export function App() {
   const dolphin = useDolphin();
@@ -19,9 +24,10 @@ export function App() {
   const portalSupported =
     driver.error !== null ||
     (driver.status !== null && driver.status.state !== "unsupported");
-  const games = usePortalGames(
-    portalSupported && dolphin.status?.state === "ready" ? dolphin.status.path : null,
-  );
+  const portalDolphin =
+    portalSupported && dolphin.status?.state === "ready" ? dolphin.status.path : null;
+  const games = usePortalGames(portalDolphin);
+  const pictures = useFigurePictures(portalDolphin);
   const covers = useGameCovers();
   const [selectedGame, setSelectedGame] = useState<string | null>(null);
   const [view, setView] = useState<View>("library");
@@ -68,6 +74,7 @@ export function App() {
           (portalReady ? (
             <PortalScreen
               portal={portal}
+              pictures={pictures}
               dolphin={dolphin}
               running={running}
               playing={lastGame ?? games.list?.find((game) => game.usesPortal)?.id ?? null}

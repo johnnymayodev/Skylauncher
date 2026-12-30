@@ -7,6 +7,7 @@ import type { Dolphin, RunningDolphin } from "@/lib/dolphin";
 import {
   useFigureLibrary,
   type FigureFile,
+  type FigurePictures,
   type PlacedFigure,
   type PortalGames,
   type PortalState,
@@ -19,6 +20,7 @@ const either = new Intl.ListFormat("en", { type: "disjunction" });
 /** Where figures are placed on, swapped on and removed from the portal. */
 export function PortalScreen({
   portal,
+  pictures,
   dolphin,
   running,
   playing,
@@ -27,6 +29,7 @@ export function PortalScreen({
   locked,
 }: {
   portal: SkylauncherPortal;
+  pictures: FigurePictures;
   dolphin: Dolphin;
   running: RunningDolphin | null;
   /** The game whose portal to show. */
@@ -100,7 +103,7 @@ export function PortalScreen({
             color={state.light}
             className="w-[min(100cqw,100cqh*var(--portal-aspect),56rem)]"
           >
-            <Standing figures={state.figures} />
+            <Standing figures={state.figures} pictures={pictures} />
           </Portal>
         </div>
 
@@ -189,7 +192,7 @@ export function PortalScreen({
           ) : (
             <Figures
               figures={figures.library.figures}
-             
+              pictures={pictures}
               placed={placed}
               action={swapping ? "Swap in" : "Place"}
               busy={busy}
@@ -203,13 +206,19 @@ export function PortalScreen({
 }
 
 /** The figures on the portal, in rows. They get smaller as it fills up. */
-function Standing({ figures }: { figures: PlacedFigure[] }) {
+function Standing({
+  figures,
+  pictures,
+}: {
+  figures: PlacedFigure[];
+  pictures: FigurePictures;
+}) {
   const count = figures.length;
   const size =
     count <= 2 ? "w-[29%]" : count === 3 ? "w-[24%]" : count <= 8 ? "w-[20%]" : "w-[11%]";
   return (
     <div className="flex size-full flex-wrap content-end items-end justify-center gap-[1.5%] *:shrink-0">
-      {figures.map(({ slot, id, name }) => (
+      {figures.map(({ slot, id, name, character }) => (
         <div
           key={`${slot} ${id}`}
           className={cn(
@@ -220,6 +229,7 @@ function Standing({ figures }: { figures: PlacedFigure[] }) {
           <span className="absolute inset-x-[12%] -bottom-[7%] h-[16%] rounded-[50%] bg-black/45 blur-[3px]" />
           <FigurePicture
             name={name}
+            picture={pictures(character)}
             className="relative border-[0.14rem] border-white bg-neutral-800 text-white"
           />
         </div>
@@ -337,6 +347,7 @@ function NoGame({
 /** Every figure in the folder, with a search box and a filter for the folders inside it. */
 function Figures({
   figures,
+  pictures,
   placed,
   action,
   busy,
@@ -344,6 +355,7 @@ function Figures({
   onChoose,
 }: {
   figures: FigureFile[];
+  pictures: FigurePictures;
   placed: Set<string>;
   action: "Place" | "Swap in";
   busy: boolean;
@@ -399,7 +411,8 @@ function Figures({
       ) : (
         // The padding leaves room for the outlines, which scrolling would cut off.
         <ul className="-mx-1.5 mt-3 grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] content-start gap-x-2 gap-y-3 p-1.5 md:min-h-0 md:flex-1 md:overflow-y-auto">
-          {found.map(({ id, name, group, usable }) => {
+          {found.map((figure) => {
+            const { id, name, group, usable } = figure;
             const isPlaced = placed.has(id);
             const status = !usable ? "Not a figure file" : isPlaced ? "On the portal" : null;
             return (
@@ -413,6 +426,7 @@ function Figures({
                 >
                   <FigurePicture
                     name={name}
+                    picture={usable ? pictures(figure.character) : undefined}
                     className={cn(
                       "w-full max-w-28 group-hover:group-not-aria-disabled:bg-background",
                       isPlaced && "outline-2 outline-offset-2 outline-primary",

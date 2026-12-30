@@ -52,8 +52,10 @@ The Skylauncher portal is a virtual Portal of Power. Users place, swap and remov
 - The user turns the portal on for each Skylanders game in Settings. After that it doesn't matter how or when they open Dolphin, and they can plug the portal in while the game runs. A game that was already running when it was turned on needs a restart, but Dolphin doesn't.
 - A Dolphin save state brings back the game as it was, including which portal it was using, so the game may not see this one after loading an older state. If that happens, start the game normally and make a new state. Saves made inside the game aren't affected.
 
-### Portal pictures
+### Pictures
 
+- The figures' pictures are the portraits from Spyro's Adventure. Skylauncher reads them from the user's own copy of the game, with the `DolphinTool.exe` that comes with Dolphin, and only keeps them in memory. **Never commit pictures from a game.**
+- A figure's file has a number for its character, so its name doesn't matter. There are pictures for the 32 characters of Spyro's Adventure and five of their Dark and Legendary versions. Other figures show their initials, and so does every figure if there's no copy of the game or no `DolphinTool.exe`.
 - The Portal screen shows the portal that came with the game that's running, or with the last one that ran. Skylauncher reads the game's ID from Dolphin's window title. If the user has turned off **Show Active Title in Window Title** in Dolphin, it can't tell, and the picture stays as it was.
 - The portals are in `src/assets/portals`, with the background and cable cut away. Each has a second picture ending in `-light`: only the parts that light up, in gray, which the app gives the color that the game sets. `src/components/portal.tsx` also has where figures stand on each one. There aren't any for Spyro's Adventure and Giants, so figures stand on a plain surface there.
 - The portal pictures come from the [Nintendo Wiki](https://nintendo.fandom.com) (Swap Force and Trap Team) and the [Skylanders Wiki](https://skylanders.fandom.com) (SuperChargers). **Don't add pictures from shops or individual creators**: use game databases, or read them from the user's own game.
@@ -96,9 +98,14 @@ To move to another driver version, update `installer` in `src-tauri/src/driver/m
 | `src-tauri/src/driver/` | Installing, removing and using the USB driver |
 | `src-tauri/src/games.rs` | Turning the portal on and off for games, in Dolphin's settings |
 | `src-tauri/src/figures.rs` | Finding figure files. The frontend gets IDs, never paths |
+| `src-tauri/src/pictures.rs`, `lzma.rs` | Reading the figures' pictures from the game, and unpacking its files |
+| `src-tauri/src/models/`, `dolphin_tool.rs` | Reading the game's archives and textures, and running `DolphinTool.exe` |
 | `src/components/portal-screen.tsx`, `portal-setup.tsx` | The Portal screen and the setup step |
 | `src/components/portal-games.tsx` | The list of games in Settings |
 
 To see the locked state on your own PC, start the driver with the security setting `D:P(A;;GA;;;SY)(A;;GA;;;BA)` on its device, `ROOT\USB\0000`, and clear the setting afterwards.
 
-`cargo test` never installs or removes the driver. One test is skipped because it needs the real installer. To check a downloaded copy against the pinned hash and signature, set `SKYLAUNCHER_DRIVER_INSTALLER` to its path and run `cargo test -- --ignored`.
+`cargo test` never installs or removes the driver. It skips two tests that need real files:
+
+- To check a downloaded driver installer against the pinned hash and signature, set `SKYLAUNCHER_DRIVER_INSTALLER` to its path and run `cargo test -- --ignored installer`.
+- To read the portraits from a real copy of Spyro's Adventure, set `SKYLAUNCHER_GAME` to the game's file and `SKYLAUNCHER_DOLPHIN` to `Dolphin.exe`, then run `cargo test --release -- --ignored real_game`. To look at them, set `SKYLAUNCHER_PICTURES` to an empty folder outside the repository.

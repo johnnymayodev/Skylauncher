@@ -21,7 +21,8 @@ use crate::{
     driver::{self, Change, Computer, DriverChange, DriverStatus, Step, ThisComputer},
     figures::{FigureLibrary, KnownFigures},
     games::{GameSettings, PortalGame},
-    library::GameLibrary,
+    library::{self, GameLibrary},
+    pictures::{self, FigurePictures, Pictures},
     portal::{PortalService, PortalState},
     settings::Settings,
     user_folder::{Places, UserFolder},
@@ -366,6 +367,30 @@ pub fn set_portal_game(
 #[tauri::command(async)]
 pub fn figure_library(app: AppHandle, known: State<KnownFigures>) -> Result<FigureLibrary, String> {
     Ok(known.look(Settings::load(&config_dir(&app)?).figures_folder))
+}
+
+/// The characters' pictures, by the number in their figures. Empty without a copy of
+/// Spyro's Adventure to get them from.
+#[tauri::command(async)]
+pub fn figure_pictures(
+    app: AppHandle,
+    pictures: State<FigurePictures>,
+) -> Result<Pictures, String> {
+    let dolphin = usable_dolphin(&app)?;
+    let disc = library::find_game(
+        &user_folder(&app, &dolphin)?.dolphin_ini(),
+        dolphin.parent().unwrap_or(Path::new("")),
+        pictures::GAME,
+    )?;
+    let Some(disc) = disc else {
+        return Ok(Pictures::default());
+    };
+    let temporary = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| format!("The cache folder couldn't be found: {error}"))?
+        .join("pictures");
+    Ok(pictures.of_disc(disc, &dolphin, &temporary))
 }
 
 /// Lets the user pick their figures folder. Returns `None` if they close the dialog.

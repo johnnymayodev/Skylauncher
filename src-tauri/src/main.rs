@@ -5,12 +5,16 @@ mod commands;
 mod covers;
 mod disc;
 mod dolphin;
+mod dolphin_tool;
 mod driver;
 mod figures;
 mod files;
 mod games;
 mod ini;
 mod library;
+mod lzma;
+mod models;
+mod pictures;
 mod portal;
 #[cfg(windows)]
 mod processes;
@@ -39,6 +43,7 @@ fn main() {
         .manage(portal::PortalService::default())
         .manage(driver::DriverChange::default())
         .manage(figures::KnownFigures::default())
+        .manage(pictures::FigurePictures::default())
         .invoke_handler(tauri::generate_handler![
             commands::dolphin_status,
             commands::use_detected_dolphin,
@@ -60,6 +65,7 @@ fn main() {
             commands::portal_games,
             commands::set_portal_game,
             commands::figure_library,
+            commands::figure_pictures,
             commands::choose_figures_folder,
             commands::place_figure,
             commands::swap_figure,
