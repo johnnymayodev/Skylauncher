@@ -27,8 +27,8 @@ use figure::Figure;
 
 use crate::{
     driver::{self, Attachment},
-    figures::{figure_id, figure_name},
-    lock,
+    figures::figure_id,
+    files, lock,
 };
 
 /// Light can fade through many colours a second, so the app is told at most this often.
@@ -151,7 +151,7 @@ impl PortalService {
                 .map(|(slot, figure)| PlacedFigure {
                     slot,
                     id: figure_id(figure.path()),
-                    name: figure_name(figure.path()),
+                    name: files::stem(figure.path()),
                 })
                 .collect(),
             save_error: portal.save_error().map(str::to_owned),

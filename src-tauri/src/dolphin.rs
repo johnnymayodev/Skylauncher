@@ -11,7 +11,7 @@ use std::{
 
 use serde::Serialize;
 
-const FLATPAK_ID: &str = "org.DolphinEmu.dolphin-emu";
+pub const FLATPAK_ID: &str = "org.DolphinEmu.dolphin-emu";
 
 /// How long to watch a new Dolphin process for an immediate failure.
 const STARTUP_WATCH: Duration = Duration::from_millis(1500);

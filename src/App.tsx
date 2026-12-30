@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { DolphinSetup } from "@/components/dolphin-setup";
-import { Portal } from "@/components/portal";
+import { LibraryScreen } from "@/components/library-screen";
 import { PortalGamesSettings } from "@/components/portal-games";
 import { PortalScreen } from "@/components/portal-screen";
 import { PortalSetup } from "@/components/portal-setup";
 import { Button } from "@/components/ui/button";
-import { useDolphin, type Dolphin } from "@/lib/dolphin";
+import { useDolphin } from "@/lib/dolphin";
 import { useDriver, usePortalGames, useSkylauncherPortal } from "@/lib/portal";
 
 type View = "library" | "portal" | "settings";
@@ -64,7 +64,7 @@ export function App() {
         </nav>
       </header>
       <main className="flex flex-1 flex-col pt-6 pb-12">
-        {view === "library" && <Library dolphin={dolphin} />}
+        {view === "library" && <LibraryScreen dolphin={dolphin} />}
         {view === "portal" &&
           (portalReady ? (
             <PortalScreen
@@ -113,29 +113,5 @@ function NavButton({
 }) {
   return (
     <Button variant="ghost" aria-current={current ? "page" : undefined} {...props} />
-  );
-}
-
-function Library({ dolphin }: { dolphin: Dolphin }) {
-  const { pending, error } = dolphin;
-  return (
-    <div className="m-auto flex max-w-md flex-col items-center text-center">
-      <Portal lit className="w-64" />
-      <h1 className="mt-8 font-display text-3xl font-semibold tracking-tight">
-        No games here yet
-      </h1>
-      <p className="mt-3 leading-relaxed text-muted-foreground">
-        Skylauncher can't list your games yet. Until it can, open Dolphin and
-        start them from there.
-      </p>
-      <Button className="mt-6" onClick={dolphin.open} disabled={pending !== null}>
-        {pending === "open" ? "Opening Dolphin…" : "Open Dolphin"}
-      </Button>
-      {error && (
-        <p role="alert" className="mt-5 leading-relaxed text-destructive">
-          {error}
-        </p>
-      )}
-    </div>
   );
 }
