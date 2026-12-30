@@ -5,16 +5,21 @@
 //! Figures work the same way: they come from the folder the user picked, and the
 //! frontend only knows them by an ID.
 
-use std::{path::PathBuf, process::Command, thread};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+};
 
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
-    dolphin::{self, DolphinStatus, Platform, PortalCopies, RunningDolphin, SearchLocations},
+    dolphin::{self, DolphinStatus, Platform, SearchLocations},
     driver::{self, Change, Computer, DriverChange, DriverStatus, Step, ThisComputer},
     figures::{FigureLibrary, KnownFigures},
-    portal::{self, PortalService, PortalState},
+    games::{self, GameSettings, PortalGame},
+    portal::{PortalService, PortalState},
     settings::Settings,
 };
 
@@ -42,6 +47,13 @@ fn current_status(app: &AppHandle) -> Result<DolphinStatus, String> {
         .collect();
         SearchLocations::for_platform(platform, home.as_deref(), &user_folders).find(platform)
     }))
+}
+
+fn usable_dolphin(app: &AppHandle) -> Result<PathBuf, String> {
+    current_status(app)?
+        .usable_path()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "Dolphin couldn't be found. Choose where it is first.".into())
 }
 
 fn save_dolphin(app: &AppHandle, path: PathBuf) -> Result<DolphinStatus, String> {
@@ -96,31 +108,13 @@ pub fn choose_dolphin(
 }
 
 #[tauri::command(async)]
-pub fn launch_dolphin(
-    app: AppHandle,
-    portal: State<PortalService>,
-    portal_copies: State<PortalCopies>,
-) -> Result<(), String> {
-    let status = current_status(&app)?;
-    let path = status
-        .usable_path()
-        .ok_or("Dolphin couldn't be found. Choose where it is first.")?;
-    let with_portal = portal.is_connected();
-    let arguments: &[&str] = if with_portal {
-        &portal::DOLPHIN_ARGUMENTS
-    } else {
-        &[]
-    };
-    dolphin::launch(path, Platform::current(), arguments, |id| {
-        if with_portal {
-            portal_copies.add(id);
-        }
-    })
+pub fn launch_dolphin(app: AppHandle) -> Result<(), String> {
+    dolphin::launch(&usable_dolphin(&app)?, Platform::current())
 }
 
 #[tauri::command(async)]
-pub fn running_dolphin(portal_copies: State<PortalCopies>) -> RunningDolphin {
-    portal_copies.running()
+pub fn is_dolphin_open() -> bool {
+    dolphin::is_open()
 }
 
 #[tauri::command(async)]
@@ -278,6 +272,35 @@ fn set_portal_unplugged(app: &AppHandle, unplugged: bool) -> Result<(), String> 
     Settings::update(&config_dir(app)?, |settings| {
         settings.portal_unplugged = unplugged;
     })
+}
+
+fn game_settings(app: &AppHandle) -> Result<GameSettings, String> {
+    let paths = app.path();
+    // Dolphin's roaming folder is what Tauri calls the config folder on Windows.
+    let folder = games::user_folder(
+        &usable_dolphin(app)?,
+        paths.document_dir().ok(),
+        paths.config_dir().ok(),
+    )?;
+    GameSettings::open(&folder)
+}
+
+/// The Skylanders games, and whether each one uses the portal.
+#[tauri::command(async)]
+pub fn portal_games(app: AppHandle) -> Result<Vec<PortalGame>, String> {
+    game_settings(&app)?.games()
+}
+
+/// Adds the portal to a game, or removes it.
+#[tauri::command(async)]
+pub fn set_portal_game(
+    app: AppHandle,
+    id: &str,
+    uses_portal: bool,
+) -> Result<Vec<PortalGame>, String> {
+    let settings = game_settings(&app)?;
+    settings.set(id, uses_portal)?;
+    settings.games()
 }
 
 #[tauri::command(async)]

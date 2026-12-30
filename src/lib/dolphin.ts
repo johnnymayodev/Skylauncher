@@ -8,9 +8,6 @@ export type DolphinStatus =
   | { state: "missing"; savedPath: string; detected: string | null }
   | { state: "notFound" };
 
-/** Mirrors `RunningDolphin` in src-tauri/src/dolphin.rs. */
-export type RunningDolphin = "none" | "withPortal" | "withoutPortal";
-
 export type DolphinAction = "check" | "accept" | "choose" | "open" | "download";
 
 export type Dolphin = ReturnType<typeof useDolphin>;
@@ -81,15 +78,15 @@ export function useDolphin() {
   };
 }
 
-/** Which Dolphin is open. `null` until it's known. */
-export function useRunningDolphin() {
-  const [running, setRunning] = useState<RunningDolphin | null>(null);
+/** Whether Dolphin is open. `null` until it's known. */
+export function useDolphinOpen() {
+  const [open, setOpen] = useState<boolean | null>(null);
   useEffect(() => {
     let stopped = false;
     const look = async () => {
       try {
-        const now = await invoke<RunningDolphin>("running_dolphin");
-        if (!stopped) setRunning(now);
+        const now = await invoke<boolean>("is_dolphin_open");
+        if (!stopped) setOpen(now);
       } catch {
         // Only a hint depends on this, so the last answer stays.
       }
@@ -102,5 +99,5 @@ export function useRunningDolphin() {
       clearInterval(timer);
     };
   }, []);
-  return running;
+  return open;
 }

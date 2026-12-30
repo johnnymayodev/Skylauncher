@@ -5,14 +5,11 @@ use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
     process::{Child, Command},
-    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
 
 use serde::Serialize;
-
-use crate::lock;
 
 const FLATPAK_ID: &str = "org.DolphinEmu.dolphin-emu";
 
@@ -299,81 +296,35 @@ fn is_executable(_path: &Path) -> bool {
 }
 
 /// Starts Dolphin and leaves it running. Fails if it can't start, or if it exits with
-/// an error straight away, which is how a missing system library shows up. `started` gets
-/// the ID of its process as soon as there is one.
-pub fn launch(
-    path: &Path,
-    platform: Platform,
-    arguments: &[&str],
-    started: impl FnOnce(u32),
-) -> Result<(), String> {
+/// an error straight away, which is how a missing system library shows up.
+pub fn launch(path: &Path, platform: Platform) -> Result<(), String> {
     let mut command = if platform == Platform::MacOs {
         let mut open = Command::new("open");
         open.arg(path);
-        if !arguments.is_empty() {
-            open.arg("--args");
-        }
         open
     } else {
         Command::new(path)
     };
-    command.args(arguments);
     if let (Platform::Windows, Some(folder)) = (platform, path.parent()) {
         command.current_dir(folder);
     }
     let child = command
         .spawn()
         .map_err(|error| format!("Dolphin couldn't be opened: {error}"))?;
-    started(child.id());
     watch_startup(child, STARTUP_WATCH)
         .map_err(|error| format!("Dolphin's status couldn't be checked: {error}"))?
 }
 
-/// Whether Dolphin is open, and whether it can use the Skylauncher portal. A Dolphin that
-/// was opened any other way doesn't look for it, and may use its own emulated portal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum RunningDolphin {
-    None,
-    WithPortal,
-    WithoutPortal,
-}
-
-/// The processes of the copies of Dolphin that were told to use the portal.
-#[derive(Default)]
-pub struct PortalCopies(Mutex<Vec<u32>>);
-
-impl PortalCopies {
-    pub fn add(&self, id: u32) {
-        lock(&self.0).push(id);
-    }
-
-    pub fn running(&self) -> RunningDolphin {
-        #[cfg(windows)]
-        let running: Vec<u32> = crate::processes::running()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|it| it.name.eq_ignore_ascii_case("Dolphin.exe"))
-            .map(|it| it.id)
-            .collect();
-        // The portal isn't available elsewhere yet.
-        #[cfg(not(windows))]
-        let running = Vec::new();
-        self.among(&running)
-    }
-
-    fn among(&self, running: &[u32]) -> RunningDolphin {
-        let mut copies = lock(&self.0);
-        // Windows can give the ID of one that has closed to another program.
-        copies.retain(|id| running.contains(id));
-        if running.is_empty() {
-            RunningDolphin::None
-        } else if running.iter().all(|id| copies.contains(id)) {
-            RunningDolphin::WithPortal
-        } else {
-            RunningDolphin::WithoutPortal
-        }
-    }
+/// Whether any copy of Dolphin is open, however it was opened.
+pub fn is_open() -> bool {
+    #[cfg(windows)]
+    return crate::processes::running()
+        .unwrap_or_default()
+        .iter()
+        .any(|it| it.name.eq_ignore_ascii_case("Dolphin.exe"));
+    // Only the portal needs to know, and it isn't available elsewhere yet.
+    #[cfg(not(windows))]
+    false
 }
 
 fn watch_startup(mut child: Child, watch_for: Duration) -> io::Result<Result<(), String>> {
@@ -416,23 +367,6 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         }
         path
-    }
-
-    #[test]
-    fn a_dolphin_that_does_not_know_the_portal_is_noticed() {
-        let copies = PortalCopies::default();
-        assert_eq!(copies.among(&[]), RunningDolphin::None);
-        assert_eq!(copies.among(&[1]), RunningDolphin::WithoutPortal);
-        copies.add(2);
-        assert_eq!(copies.among(&[2]), RunningDolphin::WithPortal);
-        assert_eq!(copies.among(&[1, 2]), RunningDolphin::WithoutPortal);
-        // It closed, and another program got its ID.
-        assert_eq!(copies.among(&[]), RunningDolphin::None);
-        assert_eq!(copies.among(&[2]), RunningDolphin::WithoutPortal);
-        assert_eq!(
-            serde_json::to_value(RunningDolphin::WithoutPortal).unwrap(),
-            "withoutPortal"
-        );
     }
 
     #[test]
@@ -634,13 +568,7 @@ mod tests {
     #[test]
     fn a_program_that_cannot_start_is_reported() {
         let dir = TempDir::new();
-        let error = launch(
-            &dir.path().join("Dolphin.exe"),
-            Platform::Windows,
-            &[],
-            |_| {},
-        )
-        .unwrap_err();
+        let error = launch(&dir.path().join("Dolphin.exe"), Platform::Windows).unwrap_err();
         assert!(error.starts_with("Dolphin couldn't be opened"), "{error}");
     }
 }
