@@ -11,8 +11,8 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
-    dolphin::{self, DolphinStatus, Platform, SearchLocations},
-    driver::{self, Change, DriverChange, DriverStatus, Step, ThisComputer},
+    dolphin::{self, DolphinStatus, Platform, PortalCopies, RunningDolphin, SearchLocations},
+    driver::{self, Change, Computer, DriverChange, DriverStatus, Step, ThisComputer},
     figures::{FigureLibrary, KnownFigures},
     portal::{self, PortalService, PortalState},
     settings::Settings,
@@ -96,17 +96,31 @@ pub fn choose_dolphin(
 }
 
 #[tauri::command(async)]
-pub fn launch_dolphin(app: AppHandle, portal: State<PortalService>) -> Result<(), String> {
+pub fn launch_dolphin(
+    app: AppHandle,
+    portal: State<PortalService>,
+    portal_copies: State<PortalCopies>,
+) -> Result<(), String> {
     let status = current_status(&app)?;
     let path = status
         .usable_path()
         .ok_or("Dolphin couldn't be found. Choose where it is first.")?;
-    let arguments: &[&str] = if portal.is_connected() {
+    let with_portal = portal.is_connected();
+    let arguments: &[&str] = if with_portal {
         &portal::DOLPHIN_ARGUMENTS
     } else {
         &[]
     };
-    dolphin::launch(path, Platform::current(), arguments)
+    dolphin::launch(path, Platform::current(), arguments, |id| {
+        if with_portal {
+            portal_copies.add(id);
+        }
+    })
+}
+
+#[tauri::command(async)]
+pub fn running_dolphin(portal_copies: State<PortalCopies>) -> RunningDolphin {
+    portal_copies.running()
 }
 
 #[tauri::command(async)]
@@ -128,7 +142,8 @@ pub fn open_dolphin_download_page() -> Result<(), String> {
     }
 }
 
-/// Keeps the frontend up to date on the portal, and plugs it in if it's set up.
+/// Keeps the frontend up to date on the portal, and plugs it in if it's set up. A locked
+/// driver waits for the user, so that starting Skylauncher never causes a prompt.
 pub fn start_portal(app: &AppHandle) {
     let watched = app.clone();
     thread::spawn(move || {
@@ -140,7 +155,7 @@ pub fn start_portal(app: &AppHandle) {
     thread::spawn(move || {
         let wanted = config_dir(&app).is_ok_and(|dir| !Settings::load(&dir).portal_unplugged);
         if wanted && matches!(driver_status(app.clone()), Ok(DriverStatus::Ready { .. })) {
-            app.state::<PortalService>().connect();
+            app.state::<PortalService>().connect(None);
         }
     });
 }
@@ -159,8 +174,12 @@ pub fn driver_status(app: AppHandle) -> Result<DriverStatus, String> {
     if let Some(changing) = app.state::<DriverChange>().status() {
         return Ok(changing);
     }
-    let pending = Settings::load(&config_dir(&app)?).driver_restart;
-    Ok(driver::status(&this_computer(&app, 0)?, pending.as_ref()))
+    let settings = Settings::load(&config_dir(&app)?);
+    Ok(driver::status(
+        &this_computer(&app, 0)?,
+        settings.driver_restart.as_ref(),
+        settings.own_driver,
+    ))
 }
 
 /// Downloads and installs the driver. Progress is sent as `driver-changed` events.
@@ -176,20 +195,24 @@ pub fn remove_driver(app: AppHandle, window: WebviewWindow) -> Result<(), String
     portal.disconnect();
     let result = change_driver(&app, &window, Change::Remove);
     if result.is_err() && was_connected {
-        portal.connect();
+        portal.connect(None);
     }
     result
 }
 
-fn change_driver(app: &AppHandle, window: &WebviewWindow, change: Change) -> Result<(), String> {
+/// The window, as Windows' permission prompt needs it.
+fn window_handle(window: &WebviewWindow) -> isize {
     #[cfg(windows)]
-    let handle = window.hwnd().map_or(0, |window| window.0 as isize);
+    return window.hwnd().map_or(0, |window| window.0 as isize);
     #[cfg(not(windows))]
-    let handle = {
+    {
         let _ = window;
         0
-    };
-    let computer = this_computer(app, handle)?;
+    }
+}
+
+fn change_driver(app: &AppHandle, window: &WebviewWindow, change: Change) -> Result<(), String> {
+    let computer = this_computer(app, window_handle(window))?;
     let notify = || {
         if let Ok(status) = driver_status(app.clone()) {
             let _ = app.emit("driver-changed", status);
@@ -204,10 +227,16 @@ fn change_driver(app: &AppHandle, window: &WebviewWindow, change: Change) -> Res
         .run(change, first_step, notify, |report| {
             let pending = match change {
                 Change::Install => driver::install(&computer, report),
-                Change::Remove => driver::remove(&computer, report),
+                Change::Remove => {
+                    let own = Settings::load(&config_dir(app)?).own_driver;
+                    driver::remove(&computer, own, report)
+                }
             }?;
+            // What's there now is Skylauncher's own, or nothing after a removal.
+            let own = computer.installed().map(|driver| driver.recorded_at);
             Settings::update(&config_dir(app)?, |settings| {
                 settings.driver_restart = Some(pending);
+                settings.own_driver = own;
             })
         });
     notify();
@@ -228,9 +257,13 @@ pub fn portal_state(portal: State<PortalService>) -> PortalState {
 }
 
 #[tauri::command(async)]
-pub fn plug_in_portal(app: AppHandle, portal: State<PortalService>) -> Result<(), String> {
+pub fn plug_in_portal(
+    app: AppHandle,
+    window: WebviewWindow,
+    portal: State<PortalService>,
+) -> Result<(), String> {
     set_portal_unplugged(&app, false)?;
-    portal.connect();
+    portal.connect(Some(window_handle(&window)));
     Ok(())
 }
 

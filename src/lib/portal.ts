@@ -33,8 +33,9 @@ export type DriverStatus =
   | { state: "notInstalled" }
   | { state: "changing"; change: DriverChange; step: DriverStep }
   | { state: "restartNeeded"; change: DriverChange }
-  | { state: "ready"; version: string }
-  | { state: "notResponding"; version: string };
+  | { state: "ready"; version: string; removable: boolean }
+  | { state: "locked"; version: string }
+  | { state: "notResponding"; version: string; reason: string; removable: boolean };
 
 export type DriverChange = "install" | "remove";
 export type DriverStep = "downloading" | "checking" | "approval" | "working";

@@ -49,8 +49,12 @@ export function App() {
       <main className="flex flex-1 flex-col pt-6 pb-12">
         {view === "library" && <Library dolphin={dolphin} />}
         {view === "portal" &&
-          (driver.status?.state === "ready" ? (
-            <PortalScreen portal={portal} />
+          (driver.status?.state === "ready" || driver.status?.state === "locked" ? (
+            <PortalScreen
+              portal={portal}
+              dolphin={dolphin}
+              locked={driver.status.state === "locked"}
+            />
           ) : (
             <div className="my-auto">
               <PortalSetup driver={driver} heading="h1" />

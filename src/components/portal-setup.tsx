@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { SetupPanel } from "@/components/setup-panel";
 import { Button } from "@/components/ui/button";
 import type { Driver, DriverChange, DriverStep } from "@/lib/portal";
@@ -27,9 +27,17 @@ export function PortalSetup({
   heading: "h1" | "h2";
 }) {
   const { status, busy, error } = driver;
+  const [checkedAt, setCheckedAt] = useState<string | null>(null);
 
   const checkAgain = (
-    <Button variant="outline" onClick={driver.check} disabled={busy}>
+    <Button
+      variant="outline"
+      onClick={async () => {
+        await driver.check();
+        setCheckedAt(new Date().toLocaleTimeString());
+      }}
+      disabled={busy}
+    >
       Check again
     </Button>
   );
@@ -37,6 +45,13 @@ export function PortalSetup({
     <Button variant="outline" onClick={driver.remove} disabled={busy}>
       Remove the driver
     </Button>
+  );
+
+  const notOurs = (
+    <p>
+      Skylauncher didn't install this driver, so it won't remove it. If no other program
+      needs it, you can remove USBip in Windows Settings under Installed apps.
+    </p>
   );
 
   let title: string;
@@ -123,26 +138,49 @@ export function PortalSetup({
             Its USB driver, usbip-win2 {status.version}, is installed. While it is,
             any program on this PC can plug in virtual USB devices without asking you.
           </p>
-          <p>
-            If you remove it, you can't use the Skylauncher portal until you set it up
-            again. Removing it needs a restart.
-          </p>
+          {status.removable ? (
+            <p>
+              If you remove it, you can't use the Skylauncher portal until you set it up
+              again, and neither can any other program that uses this driver. Removing it
+              needs a restart.
+            </p>
+          ) : (
+            notOurs
+          )}
         </>
       );
-      actions = remove;
+      actions = status.removable && remove;
+      break;
+    case "locked":
+      title = "The Skylauncher portal is ready";
+      body = (
+        <>
+          <p>
+            Another program on this PC has locked the portal's USB driver, usbip-win2{" "}
+            {status.version}, so that only administrators can use it. Windows asks for
+            permission each time you plug in the portal.
+          </p>
+          <p>Skylauncher leaves the driver and its lock as they are.</p>
+        </>
+      );
       break;
     case "notResponding":
       title = "The portal's driver isn't responding";
       body = (
-        <p>
-          Restart your PC, then check again. If that doesn't help, remove the driver
-          and set it up again.
-        </p>
+        <>
+          <p>
+            Restart your PC, then check again.
+            {status.removable &&
+              " If that doesn't help, remove the driver and set it up again."}
+          </p>
+          {!status.removable && notOurs}
+          <p className="text-foreground wrap-anywhere select-text">{status.reason}</p>
+        </>
       );
       actions = (
         <>
           {checkAgain}
-          {remove}
+          {status.removable && remove}
         </>
       );
       break;
@@ -155,7 +193,13 @@ export function PortalSetup({
       body={body}
       actions={actions}
       error={error}
-      lit={status?.state === "ready"}
+      // Without this, a check that comes to the same result looks like nothing happened.
+      note={
+        checkedAt && status?.state === "notResponding"
+          ? `Checked again at ${checkedAt}. It still isn't responding.`
+          : null
+      }
+      lit={status?.state === "ready" || status?.state === "locked"}
       className={!status && !error ? "animate-appear-late" : undefined}
     />
   );
