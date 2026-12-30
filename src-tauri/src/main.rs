@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod covers;
 mod disc;
 mod dolphin;
 mod driver;
@@ -53,6 +54,9 @@ fn main() {
             commands::plug_in_portal,
             commands::unplug_portal,
             commands::game_library,
+            commands::own_covers,
+            commands::choose_cover,
+            commands::reset_cover,
             commands::portal_games,
             commands::set_portal_game,
             commands::figure_library,

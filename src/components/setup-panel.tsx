@@ -32,7 +32,7 @@ export function SetupPanel({
     >
       <div className="max-w-xl">
         <div role="status">
-          <Heading className="font-display text-4xl font-semibold tracking-tight text-balance">
+          <Heading className="text-4xl font-semibold tracking-tight text-balance">
             {title}
           </Heading>
           <div className="mt-4 space-y-3 leading-relaxed text-muted-foreground">

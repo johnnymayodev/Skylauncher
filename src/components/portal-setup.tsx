@@ -31,7 +31,7 @@ export function PortalSetup({
 
   const checkAgain = (
     <Button
-      variant="outline"
+      variant="secondary"
       onClick={async () => {
         await driver.check();
         setCheckedAt(new Date().toLocaleTimeString());
@@ -42,7 +42,7 @@ export function PortalSetup({
     </Button>
   );
   const remove = (
-    <Button variant="outline" onClick={driver.remove} disabled={busy}>
+    <Button variant="secondary" onClick={driver.remove} disabled={busy}>
       Remove the driver
     </Button>
   );

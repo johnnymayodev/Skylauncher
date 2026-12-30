@@ -31,14 +31,15 @@ Finding, checking and starting Dolphin happens in `src-tauri/src/dolphin.rs`. Th
 
 ### Game library
 
-The Library shows the five Skylanders games for the original Wii: Spyro's Adventure, Giants, Swap Force, Trap Team and SuperChargers Racing. The ones in Dolphin's game folders are in color, and the others are gray. Skylauncher never changes those folders.
+The Library shows the five Skylanders games for the original Wii: Spyro's Adventure, Giants, Swap Force, Trap Team and SuperChargers Racing. The ones in Dolphin's game folders are in color, and the others are gray. Skylauncher never changes those folders. Users can also turn the portal on for a game here.
 
 - It reads the folders from `Dolphin.ini`, and looks inside subfolders only if Dolphin does. It looks again when Skylauncher's window gets focus and when Dolphin opens or closes. On macOS and Linux it only notices the window getting focus.
 - Dolphin saves a new folder when its Settings window or Dolphin itself closes. Until then Skylauncher can't see it, and says so while Dolphin is open.
 - It reads the start of each file to tell what game it is, so file names don't matter, and any region counts. It can read ISO, GCM, BIN, CISO, GCZ, WBFS, WIA and RVZ files.
-- The pictures are drawn for Skylauncher, in `src/components/game-portal.tsx`. The app has no artwork from the games.
+- The covers are in `src/assets/covers`, all 900×1200. They come from [IGDB](https://www.igdb.com). It only has small ones for Spyro's Adventure and Swap Force, so the fine detail in those comes from larger official pictures on [LaunchBox](https://gamesdb.launchbox-app.com) and the [Skylanders Wiki](https://skylanders.fandom.com). `imaginators.jpg` isn't used yet.
+- Users can choose their own cover instead. Skylauncher keeps a copy in `covers` in its config folder.
 
-`src-tauri/src/library.rs` looks for the games, `games.rs` has the list of them, `disc.rs` reads the files and `user_folder.rs` finds Dolphin's settings.
+`src-tauri/src/library.rs` looks for the games, `games.rs` has the list of them, `disc.rs` reads the files, `covers.rs` keeps the covers that users choose and `user_folder.rs` finds Dolphin's settings.
 
 ## Skylauncher portal
 

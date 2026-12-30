@@ -26,7 +26,7 @@ export function PortalGamesSettings({
         id="portal-games-heading"
         ref={heading}
         tabIndex={-1}
-        className="scroll-mt-8 outline-none font-display text-4xl font-semibold tracking-tight text-balance"
+        className="scroll-mt-8 outline-none text-4xl font-semibold tracking-tight text-balance"
       >
         Games that use the portal
       </h2>

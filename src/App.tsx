@@ -4,11 +4,10 @@ import { LibraryScreen } from "@/components/library-screen";
 import { PortalGamesSettings } from "@/components/portal-games";
 import { PortalScreen } from "@/components/portal-screen";
 import { PortalSetup } from "@/components/portal-setup";
-import { Button } from "@/components/ui/button";
+import { Sidebar, type View } from "@/components/sidebar";
 import { useDolphin } from "@/lib/dolphin";
+import { useGameCovers } from "@/lib/library";
 import { useDriver, usePortalGames, useSkylauncherPortal } from "@/lib/portal";
-
-type View = "library" | "portal" | "settings";
 
 export function App() {
   const dolphin = useDolphin();
@@ -21,6 +20,8 @@ export function App() {
   const games = usePortalGames(
     portalSupported && dolphin.status?.state === "ready" ? dolphin.status.path : null,
   );
+  const covers = useGameCovers();
+  const [selectedGame, setSelectedGame] = useState<string | null>(null);
   const [view, setView] = useState<View>("library");
   /** Whether Settings was opened to choose games, so it starts there. */
   const [choosingGames, setChoosingGames] = useState(false);
@@ -40,50 +41,46 @@ export function App() {
   const showGames = portalReady || games.list?.some((game) => game.usesPortal);
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-5xl flex-col px-8">
-      <header className="flex items-center justify-between py-5">
-        <p className="font-display text-lg font-semibold">Skylauncher</p>
-        <nav className="-mr-4 flex">
-          <NavButton current={view === "library"} onClick={() => setView("library")}>
-            Library
-          </NavButton>
-          {portalSupported && (
-            <NavButton current={view === "portal"} onClick={() => setView("portal")}>
-              Portal
-            </NavButton>
-          )}
-          <NavButton
-            current={view === "settings"}
-            onClick={() => {
-              setChoosingGames(false);
-              setView("settings");
-            }}
-          >
-            Settings
-          </NavButton>
-        </nav>
-      </header>
-      <main className="flex flex-1 flex-col pt-6 pb-12">
-        {view === "library" && <LibraryScreen dolphin={dolphin} />}
-        {view === "portal" &&
-          (portalReady ? (
-            <PortalScreen
-              portal={portal}
-              dolphin={dolphin}
-              games={games}
-              onChooseGames={() => {
-                setChoosingGames(true);
-                setView("settings");
-              }}
-              locked={driver.status?.state === "locked"}
-            />
-          ) : (
-            <div className="my-auto">
+    <div className="grid h-dvh grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[13rem_minmax(0,1fr)] md:grid-rows-1">
+      <Sidebar
+        views={portalSupported ? ["library", "portal", "settings"] : ["library", "settings"]}
+        current={view}
+        portal={portalReady ? portal.state : null}
+        onGo={(view) => {
+          setChoosingGames(false);
+          setView(view);
+        }}
+      />
+      <main className="min-w-0 overflow-y-auto px-5 py-6 md:px-10 md:pb-8">
+        {view === "library" && (
+          <LibraryScreen
+            dolphin={dolphin}
+            covers={covers}
+            portalGames={portalSupported && showGames ? games : null}
+            selected={selectedGame}
+            onSelect={setSelectedGame}
+          />
+        )}
+        {view === "portal" && (
+          <div className="mx-auto max-w-5xl">
+            {portalReady ? (
+              <PortalScreen
+                portal={portal}
+                dolphin={dolphin}
+                games={games}
+                onChooseGames={() => {
+                  setChoosingGames(true);
+                  setView("settings");
+                }}
+                locked={driver.status?.state === "locked"}
+              />
+            ) : (
               <PortalSetup driver={driver} heading="h1" />
-            </div>
-          ))}
+            )}
+          </div>
+        )}
         {view === "settings" && (
-          <>
+          <div className="mx-auto max-w-5xl">
             <h1 className="sr-only">Settings</h1>
             <DolphinSetup dolphin={dolphin} heading="h2" />
             {portalSupported && showGames && (
@@ -96,22 +93,9 @@ export function App() {
                 <PortalSetup driver={driver} heading="h2" />
               </div>
             )}
-          </>
+          </div>
         )}
       </main>
     </div>
-  );
-}
-
-function NavButton({
-  current,
-  ...props
-}: {
-  current: boolean;
-  onClick: () => void;
-  children: string;
-}) {
-  return (
-    <Button variant="ghost" aria-current={current ? "page" : undefined} {...props} />
   );
 }

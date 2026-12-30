@@ -6,6 +6,7 @@
 //! frontend only knows them by an ID.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -15,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
+    covers::{self, OwnCovers},
     dolphin::{self, DolphinStatus, Platform, SearchLocations},
     driver::{self, Change, Computer, DriverChange, DriverStatus, Step, ThisComputer},
     figures::{FigureLibrary, KnownFigures},
@@ -299,6 +301,44 @@ pub fn game_library(app: AppHandle) -> Result<GameLibrary, String> {
         &user_folder(&app, &dolphin)?.dolphin_ini(),
         dolphin.parent().unwrap_or(Path::new("")),
     )
+}
+
+fn covers(app: &AppHandle) -> Result<OwnCovers, String> {
+    Ok(OwnCovers(config_dir(app)?.join("covers")))
+}
+
+/// The covers that the user chose, by game ID.
+#[tauri::command(async)]
+pub fn own_covers(app: AppHandle) -> Result<HashMap<&'static str, String>, String> {
+    Ok(covers(&app)?.all())
+}
+
+/// Lets the user pick their own cover. Returns `None` if they close the dialog.
+#[tauri::command(async)]
+pub fn choose_cover(
+    app: AppHandle,
+    window: WebviewWindow,
+    id: &str,
+) -> Result<Option<String>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Choose a cover")
+        .set_parent(&window)
+        .add_filter("Pictures", &covers::EXTENSIONS)
+        .blocking_pick_file();
+    let Some(file) = picked else {
+        return Ok(None);
+    };
+    let path = file
+        .into_path()
+        .map_err(|error| format!("That file can't be used: {error}"))?;
+    covers(&app)?.choose(id, &path).map(Some)
+}
+
+#[tauri::command(async)]
+pub fn reset_cover(app: AppHandle, id: &str) -> Result<(), String> {
+    covers(&app)?.reset(id)
 }
 
 fn game_settings(app: &AppHandle) -> Result<GameSettings, String> {

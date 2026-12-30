@@ -2,14 +2,17 @@
 
 /* `color-scheme` is set in index.html, so light-dark() follows the system setting. */
 :root {
+  /* Type and spacing grow with the window, so a bigger window is a bigger app. */
+  font-size: clamp(14px, 10px + 0.4vw, 24px);
+
   --background: light-dark(#ffffff, #000000);
   --foreground: light-dark(#000000, #ffffff);
-  --muted: light-dark(#eef1f6, #1b2029);
-  --muted-foreground: light-dark(#515b6b, #a3aec0);
-  --border: light-dark(#cdd4e0, #343c4a);
-  --primary: light-dark(#000000, #ffffff);
+  --muted: light-dark(#e2e4e8, #26282b);
+  --muted-foreground: light-dark(#5c6066, #a0a4ab);
+  --border: light-dark(#dcdfe3, #2a2c30);
+  --primary: light-dark(#0b62d6, #4a9eff);
   --primary-foreground: light-dark(#ffffff, #000000);
-  --ring: light-dark(#0067d6, #58c4ff);
+  --ring: light-dark(#0b62d6, #4a9eff);
   --destructive: light-dark(#b42318, #ff8a75);
 
   --portal-stone: light-dark(#c3cbd8, #262d39);
@@ -20,9 +23,7 @@
 }
 
 @theme inline {
-  --font-sans: system-ui, sans-serif;
-  /* The DIN-style face that ships with Windows, and its closest match on macOS. */
-  --font-display: Bahnschrift, "DIN Alternate", system-ui, sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);

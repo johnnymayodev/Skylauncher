@@ -62,7 +62,7 @@ export function PortalScreen({
           id="portal-heading"
           ref={heading}
           tabIndex={-1}
-          className="mt-6 font-display text-3xl font-semibold tracking-tight outline-none"
+          className="mt-6 text-3xl font-semibold tracking-tight outline-none"
         >
           Skylauncher portal
         </h1>
@@ -107,7 +107,7 @@ export function PortalScreen({
         )}
         {(error ?? state.saveError) && <Alert>{error ?? state.saveError}</Alert>}
         {state.connection === "connected" && (
-          <Button variant="outline" className="mt-6" onClick={portal.unplug} disabled={busy}>
+          <Button variant="secondary" className="mt-6" onClick={portal.unplug} disabled={busy}>
             Unplug
           </Button>
         )}
@@ -115,11 +115,11 @@ export function PortalScreen({
 
       <section aria-labelledby="figures-heading">
         <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <h2 id="figures-heading" className="font-display text-2xl font-semibold tracking-tight">
+          <h2 id="figures-heading" className="text-2xl font-semibold tracking-tight">
             {swapping ? `Swap ${swapping.name} for…` : "Your figures"}
           </h2>
           {swapping ? (
-            <Button variant="outline" onClick={() => setSwappingSlot(null)}>
+            <Button variant="secondary" onClick={() => setSwappingSlot(null)}>
               Cancel
             </Button>
           ) : (
@@ -280,7 +280,7 @@ function NoGame({
             {opening ? "Opening Dolphin…" : "Open Dolphin"}
           </Button>
         )}
-        <Button variant="outline" onClick={onChooseGames}>
+        <Button variant="secondary" onClick={onChooseGames}>
           Choose games
         </Button>
       </div>
@@ -325,7 +325,7 @@ function FigureList({
               {group && <p className="text-sm text-muted-foreground">{group}</p>}
             </div>
             <Button
-              variant={label === action ? "outline" : "ghost"}
+              variant={label === action ? "secondary" : "ghost"}
               aria-label={label === action ? `${action} ${name}` : `${name}: ${label}`}
               // What a figure's row says must stay readable, unlike a button that's off.
               className={label === action ? undefined : "aria-disabled:opacity-100"}

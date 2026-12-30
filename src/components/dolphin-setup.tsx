@@ -19,12 +19,12 @@ export function DolphinSetup({
       Use this copy
     </Button>
   );
-  const open = (variant: "default" | "outline") => (
+  const open = (variant: "default" | "secondary") => (
     <Button variant={variant} onClick={dolphin.open} disabled={busy}>
       {pending === "open" ? "Opening Dolphin…" : "Open Dolphin"}
     </Button>
   );
-  const choose = (variant: "default" | "outline", label = "Choose Dolphin") => (
+  const choose = (variant: "default" | "secondary", label = "Choose Dolphin") => (
     <Button variant={variant} onClick={dolphin.choose} disabled={busy}>
       {label}
     </Button>
@@ -32,7 +32,7 @@ export function DolphinSetup({
   const recover = (
     <>
       {choose("default")}
-      <Button variant="outline" onClick={dolphin.getDolphin} disabled={busy}>
+      <Button variant="secondary" onClick={dolphin.getDolphin} disabled={busy}>
         Get Dolphin
       </Button>
       <Button variant="ghost" onClick={dolphin.check} disabled={busy}>
@@ -62,7 +62,7 @@ export function DolphinSetup({
       actions = (
         <>
           {open("default")}
-          {choose("outline", "Choose another")}
+          {choose("secondary", "Choose another")}
         </>
       );
       break;
@@ -77,8 +77,8 @@ export function DolphinSetup({
       actions = (
         <>
           {accept}
-          {choose("outline", "Choose another")}
-          {open("outline")}
+          {choose("secondary", "Choose another")}
+          {open("secondary")}
         </>
       );
       break;
@@ -101,8 +101,8 @@ export function DolphinSetup({
       actions = status.detected ? (
         <>
           {accept}
-          {choose("outline", "Choose another")}
-          {open("outline")}
+          {choose("secondary", "Choose another")}
+          {open("secondary")}
         </>
       ) : (
         recover
