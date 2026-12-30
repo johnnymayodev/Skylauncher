@@ -66,7 +66,7 @@ export function useDolphin() {
     open: () =>
       run("open", async () => {
         try {
-          await invoke("launch_dolphin");
+          await invoke("open_dolphin");
           setOpened(true);
         } finally {
           // The saved copy may have been moved or deleted since the last check.

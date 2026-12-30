@@ -25,6 +25,8 @@ Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo 
 
 Skylauncher runs games with the [Dolphin](https://dolphin-emu.org) emulator, which users install themselves. On first run it looks for a copy in the usual places for the OS, or lets the user choose one. The choice is saved in `settings.json` in the app's config folder (`%APPDATA%\com.skylauncher.desktop` on Windows) and checked again at every start. Delete that file to go through setup again.
 
+**Open Dolphin** brings Dolphin to the front if the chosen copy is already open. On Linux it always starts Dolphin again, because there's no way to do this that works on every desktop.
+
 Finding, checking and starting Dolphin happens in `src-tauri/src/dolphin.rs`. The frontend never sends file paths; it only asks for the actions in `src-tauri/src/commands.rs`.
 
 ## Skylauncher portal

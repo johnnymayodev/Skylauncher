@@ -107,9 +107,10 @@ pub fn choose_dolphin(
     save_dolphin(&app, path).map(Some)
 }
 
+/// Opens Dolphin, or brings it to the front if it's already open.
 #[tauri::command(async)]
-pub fn launch_dolphin(app: AppHandle) -> Result<(), String> {
-    dolphin::launch(&usable_dolphin(&app)?, Platform::current())
+pub fn open_dolphin(app: AppHandle) -> Result<(), String> {
+    dolphin::open(&usable_dolphin(&app)?, Platform::current())
 }
 
 #[tauri::command(async)]

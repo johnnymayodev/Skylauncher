@@ -16,6 +16,10 @@ const FLATPAK_ID: &str = "org.DolphinEmu.dolphin-emu";
 /// How long to watch a new Dolphin process for an immediate failure.
 const STARTUP_WATCH: Duration = Duration::from_millis(1500);
 
+/// How long a running Dolphin may take to show its window, or to finish closing.
+#[cfg(windows)]
+const WINDOW_WAIT: Duration = Duration::from_secs(3);
+
 /// The rules for what counts as Dolphin differ per OS. Passing the platform in,
 /// instead of using `#[cfg]`, lets every platform's rules be tested on any machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,9 +299,66 @@ fn is_executable(_path: &Path) -> bool {
     true
 }
 
+/// Brings this copy of Dolphin to the front if it's already open, and starts it if not.
+pub fn open(path: &Path, platform: Platform) -> Result<(), String> {
+    // On macOS, starting an app that's already open does this by itself. Linux has no
+    // way to do it that works on every desktop.
+    #[cfg(windows)]
+    if let Some(window) = open_window(path, WINDOW_WAIT) {
+        return if window.bring_to_front() {
+            Ok(())
+        } else {
+            Err(
+                "Dolphin is already open, but Windows didn't let Skylauncher bring it to \
+                 the front. Choose it on the taskbar."
+                    .into(),
+            )
+        };
+    }
+    launch(path, platform)
+}
+
+/// The window of this copy of Dolphin, or `None` if it isn't open. A copy that has no
+/// window yet is starting, and one that has none any more is closing, so this waits to see.
+#[cfg(windows)]
+fn open_window(path: &Path, wait: Duration) -> Option<crate::windows::Window> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let ids = running_copies(path);
+        if ids.is_empty() {
+            return None;
+        }
+        let window = crate::windows::frontmost(&ids);
+        if window.is_some() || Instant::now() >= deadline {
+            return window;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The process IDs of this copy. Other copies have their own settings, and KDE's file
+/// manager has the same file name.
+#[cfg(windows)]
+fn running_copies(path: &Path) -> Vec<u32> {
+    let (Some(name), Ok(path)) = (path.file_name(), path.canonicalize()) else {
+        return Vec::new();
+    };
+    let is_this_copy = |id| {
+        crate::processes::path(id)
+            .and_then(|running| running.canonicalize())
+            .is_ok_and(|running| running == path)
+    };
+    crate::processes::running()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|it| name.eq_ignore_ascii_case(&it.name) && is_this_copy(it.id))
+        .map(|it| it.id)
+        .collect()
+}
+
 /// Starts Dolphin and leaves it running. Fails if it can't start, or if it exits with
 /// an error straight away, which is how a missing system library shows up.
-pub fn launch(path: &Path, platform: Platform) -> Result<(), String> {
+fn launch(path: &Path, platform: Platform) -> Result<(), String> {
     let mut command = if platform == Platform::MacOs {
         let mut open = Command::new("open");
         open.arg(path);
@@ -563,6 +624,18 @@ mod tests {
         let watch_for = Duration::from_secs(10);
         assert!(watch_startup(exits_with("3"), watch_for).unwrap().is_err());
         assert!(watch_startup(exits_with("0"), watch_for).unwrap().is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_same_copy_counts_as_running() {
+        let own = std::env::current_exe().unwrap();
+        assert_eq!(running_copies(&own), [std::process::id()]);
+
+        let dir = TempDir::new();
+        let other = dir.path().join(own.file_name().unwrap());
+        fs::write(&other, "").unwrap();
+        assert!(running_copies(&other).is_empty());
     }
 
     #[test]

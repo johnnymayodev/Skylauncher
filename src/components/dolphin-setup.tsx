@@ -135,7 +135,7 @@ export function DolphinSetup({
       body={body}
       actions={actions}
       error={error}
-      note={opened ? "Dolphin opened." : null}
+      note={opened ? "Dolphin is open." : null}
       lit={lit}
       className={!status && !error ? "animate-appear-late" : undefined}
     />
