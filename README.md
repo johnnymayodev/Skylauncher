@@ -35,8 +35,25 @@ The Skylauncher portal is a virtual Portal of Power. Users place, swap and remov
 
 - Figures are `.sky` files. The user chooses a folder, and Skylauncher lists every figure in it and in the folders inside it. The choice is saved in `settings.json`.
 - The game saves progress straight to the figure's file, so users should keep a backup. It saves in its own time, about 20 seconds after collecting gold in Spyro's Adventure. Progress it hasn't saved is lost when the figure is removed, as with a real portal.
-- Open Dolphin from Skylauncher after plugging in the portal. A Dolphin that's already open, or opened any other way, doesn't use it, and the Portal screen says so. While the portal is plugged in, opening Dolphin turns off Dolphin's own emulated portal and gives Dolphin the Skylauncher portal, for that session only. It also replaces the user's own list of USB devices passed through to games for that session. Nothing is written to Dolphin's settings.
+- The user turns the portal on for each Skylanders game in Settings. After that it doesn't matter how or when they open Dolphin, and they can plug the portal in while the game runs. A game that was already running when it was turned on needs a restart, but Dolphin doesn't.
 - A Dolphin save state brings back the game as it was, including which portal it was using, so the game may not see this one after loading an older state. If that happens, start the game normally and make a new state. Saves made inside the game aren't affected.
+
+### Games in Dolphin
+
+Dolphin only shows a game the USB devices on a list in its settings. It also has settings for single games, in the `GameSettings` folder of its user folder, and reads them each time that game starts. Turning on a game puts this in the file for all its regions, such as `SSP.ini` for Spyro's Adventure:
+
+```ini
+[Dolphin.USBPassthrough]
+Devices = 1430:0150
+[Dolphin.EmulatedUSBDevices]
+EmulateSkylanderPortal = False
+```
+
+- A game's own list replaces the user's list for every game, so Skylauncher copies those devices into it. Devices the user adds to that list later don't reach the game until they turn it off and on again.
+- Dolphin's own emulated portal is off in games that are turned on, because a game would use that one instead.
+- Files for one region or version, such as `SSPE52.ini`, win over the shared one. Skylauncher changes those too if they already have these settings.
+- Turning off a game takes the settings out again. Everything else in the files stays as it was.
+- Skylauncher finds the user folder with the same rules as Dolphin, for the copy chosen in Skylauncher. A different portable copy, or a Dolphin started with `-u`, has its own settings.
 
 ### The USB driver
 
@@ -57,8 +74,10 @@ To move to another driver version, update `installer` in `src-tauri/src/driver/m
 | --- | --- |
 | `src-tauri/src/portal/` | The portal, its figures, and offering it as a USB device over USB/IP on `127.0.0.1` |
 | `src-tauri/src/driver/` | Installing, removing and using the USB driver |
+| `src-tauri/src/games.rs` | Turning the portal on and off for games, in Dolphin's settings |
 | `src-tauri/src/figures.rs` | Finding figure files. The frontend gets IDs, never paths |
 | `src/components/portal-screen.tsx`, `portal-setup.tsx` | The Portal screen and the setup step |
+| `src/components/portal-games.tsx` | The list of games in Settings |
 
 To see the locked state on your own PC, start the driver with the security setting `D:P(A;;GA;;;SY)(A;;GA;;;BA)` on its device, `ROOT\USB\0000`, and clear the setting afterwards.
 

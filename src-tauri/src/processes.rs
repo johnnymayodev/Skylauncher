@@ -14,7 +14,6 @@ use windows_sys::Win32::{
 };
 
 pub struct RunningProcess {
-    pub id: u32,
     /// The process that started it, which may have ended since.
     pub parent: u32,
     /// The program's file name, such as `Dolphin.exe`.
@@ -39,7 +38,6 @@ pub fn running() -> io::Result<Vec<RunningProcess>> {
     while found {
         let name = entry.szExeFile.split(|&character| character == 0).next();
         processes.push(RunningProcess {
-            id: entry.th32ProcessID,
             parent: entry.th32ParentProcessID,
             name: String::from_utf16_lossy(name.unwrap_or_default()),
         });
@@ -61,7 +59,6 @@ mod tests {
         let own = std::env::current_exe().unwrap();
         let name = own.file_name().unwrap().to_str().unwrap();
         let processes = running().unwrap();
-        let found = processes.iter().find(|it| it.id == std::process::id());
-        assert_eq!(found.unwrap().name, name);
+        assert!(processes.iter().any(|it| it.name == name));
     }
 }

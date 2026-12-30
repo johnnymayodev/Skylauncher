@@ -1,23 +1,29 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Portal } from "@/components/portal";
 import { Button } from "@/components/ui/button";
-import { useRunningDolphin, type Dolphin } from "@/lib/dolphin";
+import { useDolphinOpen, type Dolphin } from "@/lib/dolphin";
 import {
   useFigureLibrary,
   type FigureFile,
+  type PortalGames,
   type PortalState,
   type SkylauncherPortal,
 } from "@/lib/portal";
-import { cn } from "@/lib/utils";
+
+const either = new Intl.ListFormat("en", { type: "disjunction" });
 
 /** Where figures are placed on, swapped on and removed from the portal. */
 export function PortalScreen({
   portal,
   dolphin,
+  games,
+  onChooseGames,
   locked,
 }: {
   portal: SkylauncherPortal;
   dolphin: Dolphin;
+  games: PortalGames;
+  onChooseGames: () => void;
   /** Whether Windows asks for permission each time the portal is plugged in. */
   locked: boolean;
 }) {
@@ -60,7 +66,9 @@ export function PortalScreen({
         >
           Skylauncher portal
         </h1>
-        <Connection portal={portal} dolphin={dolphin} state={state} locked={locked} />
+        <Connection portal={portal} state={state} locked={locked}>
+          <NoGame dolphin={dolphin} games={games} onChooseGames={onChooseGames} />
+        </Connection>
 
         {state.figures.length > 0 ? (
           <ul aria-label="On the portal" className="mt-6 divide-y border-y">
@@ -175,14 +183,15 @@ export function PortalScreen({
 
 function Connection({
   portal,
-  dolphin,
   state,
   locked,
+  children,
 }: {
   portal: SkylauncherPortal;
-  dolphin: Dolphin;
   state: PortalState;
   locked: boolean;
+  /** Shown while it's plugged in and no game is using it. */
+  children: ReactNode;
 }) {
   if (state.connection === "connected") {
     return state.inGame ? (
@@ -190,7 +199,7 @@ function Connection({
         A game is using the portal.
       </p>
     ) : (
-      <NoGame dolphin={dolphin} />
+      children
     );
   }
   const connecting = state.connection === "connecting";
@@ -219,35 +228,62 @@ function Connection({
 }
 
 /** Gets from a plugged-in portal to a game that uses it. */
-function NoGame({ dolphin }: { dolphin: Dolphin }) {
-  const running = useRunningDolphin();
+function NoGame({
+  dolphin,
+  games,
+  onChooseGames,
+}: {
+  dolphin: Dolphin;
+  games: PortalGames;
+  onChooseGames: () => void;
+}) {
+  const isOpen = useDolphinOpen();
   const opening = dolphin.pending === "open";
+  if (!games.list) {
+    return (
+      <>
+        <p role="status" className="mt-2 leading-relaxed text-muted-foreground">
+          Plugged in.
+        </p>
+        {games.error && <Alert>{games.error}</Alert>}
+      </>
+    );
+  }
+  const names = games.list.filter((game) => game.usesPortal).map((game) => game.name);
+  if (names.length === 0) {
+    return (
+      <>
+        <p role="status" className="mt-2 leading-relaxed text-muted-foreground">
+          Plugged in, but none of your games use it yet.
+        </p>
+        <Button className="mt-4" onClick={onChooseGames}>
+          Choose games
+        </Button>
+      </>
+    );
+  }
   return (
     <>
-      <p
-        role="status"
-        className={cn(
-          "mt-2 leading-relaxed",
-          running === "withoutPortal" ? "text-foreground" : "text-muted-foreground",
-        )}
-      >
-        {running === "withoutPortal"
-          ? "Dolphin is open, but it doesn't use this portal. It only does if you open it here while the portal is plugged in. Save your game, close Dolphin, then open it here."
-          : running === "withPortal"
-            ? "Plugged in, and Dolphin is open. Start your game."
-            : "Plugged in. Open Dolphin here, then start your game."}
+      <p role="status" className="mt-2 leading-relaxed text-muted-foreground">
+        Plugged in. Start {either.format(names)} in Dolphin.
       </p>
-      {running === "withPortal" && (
+      {isOpen && (
         <p className="mt-2 leading-relaxed text-muted-foreground">
-          Loaded a save state? If the game doesn't see the portal, start the game normally instead.
+          Already playing? Restart the game if you only just turned on the portal for it, or
+          if you loaded a save state.
         </p>
       )}
       {dolphin.error && <Alert>{dolphin.error}</Alert>}
-      {(running === "none" || opening) && (
-        <Button className="mt-4" onClick={dolphin.open} disabled={dolphin.pending !== null}>
-          {opening ? "Opening Dolphin…" : "Open Dolphin"}
+      <div className="mt-4 flex flex-wrap gap-3">
+        {(isOpen === false || opening) && (
+          <Button onClick={dolphin.open} disabled={dolphin.pending !== null}>
+            {opening ? "Opening Dolphin…" : "Open Dolphin"}
+          </Button>
+        )}
+        <Button variant="outline" onClick={onChooseGames}>
+          Choose games
         </Button>
-      )}
+      </div>
     </>
   );
 }

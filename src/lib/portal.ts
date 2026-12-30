@@ -27,6 +27,9 @@ export type FigureFile = {
   usable: boolean;
 };
 
+/** Mirrors `PortalGame` in src-tauri/src/games.rs. */
+export type PortalGame = { id: string; name: string; usesPortal: boolean };
+
 /** Mirrors `DriverStatus` in src-tauri/src/driver/mod.rs. */
 export type DriverStatus =
   | { state: "unsupported" }
@@ -123,6 +126,35 @@ export function useSkylauncherPortal() {
     swap: (slot: number, id: string) =>
       run(() => invoke("swap_figure", { slot, id })),
     remove: (slot: number) => run(() => invoke("remove_figure", { slot })),
+  };
+}
+
+export type PortalGames = ReturnType<typeof usePortalGames>;
+
+/** Which games use the portal. `dolphinPath` is `null` while there's no Dolphin to ask. */
+export function usePortalGames(dolphinPath: string | null) {
+  /** `null` until the first answer. */
+  const [list, setList] = useState<PortalGame[] | null>(null);
+  const { busy, error, run } = useCommands();
+
+  useEffect(() => {
+    if (dolphinPath === null) return;
+    const look = () =>
+      run(async () => setList(await invoke<PortalGame[]>("portal_games")));
+    void look();
+    // Dolphin's settings may have changed while its window was in use.
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [dolphinPath, run]);
+
+  return {
+    list,
+    busy,
+    error,
+    set: (id: string, usesPortal: boolean) =>
+      run(async () =>
+        setList(await invoke<PortalGame[]>("set_portal_game", { id, usesPortal })),
+      ),
   };
 }
 

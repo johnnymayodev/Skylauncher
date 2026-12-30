@@ -31,15 +31,6 @@ use crate::{
     lock,
 };
 
-/// Makes Dolphin use a portal plugged into the computer, for one run only. Dolphin
-/// doesn't save options given this way, so the user's own settings stay as they are.
-pub const DOLPHIN_ARGUMENTS: [&str; 4] = [
-    "-C",
-    "Dolphin.EmulatedUSBDevices.EmulateSkylanderPortal=False",
-    "-C",
-    "Dolphin.USBPassthrough.Devices=1430:0150",
-];
-
 /// Light can fade through many colours a second, so the app is told at most this often.
 const NEWS_INTERVAL: Duration = Duration::from_millis(100);
 /// How often to check whether the game has gone quiet.

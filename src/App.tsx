@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { DolphinSetup } from "@/components/dolphin-setup";
 import { Portal } from "@/components/portal";
+import { PortalGamesSettings } from "@/components/portal-games";
 import { PortalScreen } from "@/components/portal-screen";
 import { PortalSetup } from "@/components/portal-setup";
 import { Button } from "@/components/ui/button";
 import { useDolphin, type Dolphin } from "@/lib/dolphin";
-import { useDriver, useSkylauncherPortal } from "@/lib/portal";
+import { useDriver, usePortalGames, useSkylauncherPortal } from "@/lib/portal";
 
 type View = "library" | "portal" | "settings";
 
@@ -13,7 +14,16 @@ export function App() {
   const dolphin = useDolphin();
   const driver = useDriver();
   const portal = useSkylauncherPortal();
+  // Hidden until it's known, so that it never shows up only to go away.
+  const portalSupported =
+    driver.error !== null ||
+    (driver.status !== null && driver.status.state !== "unsupported");
+  const games = usePortalGames(
+    portalSupported && dolphin.status?.state === "ready" ? dolphin.status.path : null,
+  );
   const [view, setView] = useState<View>("library");
+  /** Whether Settings was opened to choose games, so it starts there. */
+  const [choosingGames, setChoosingGames] = useState(false);
 
   // Nothing else works without Dolphin, so setup takes over until it's ready.
   if (dolphin.status?.state !== "ready") {
@@ -24,9 +34,10 @@ export function App() {
     );
   }
 
-  // Hidden until it's known, so that it never shows up only to go away.
-  const portalSupported =
-    driver.error !== null || (driver.status && driver.status.state !== "unsupported");
+  const portalReady =
+    driver.status?.state === "ready" || driver.status?.state === "locked";
+  // Without the driver there's nothing to turn on, but there may be games to turn off.
+  const showGames = portalReady || games.list?.some((game) => game.usesPortal);
 
   return (
     <div className="mx-auto flex min-h-screen max-w-5xl flex-col px-8">
@@ -41,7 +52,13 @@ export function App() {
               Portal
             </NavButton>
           )}
-          <NavButton current={view === "settings"} onClick={() => setView("settings")}>
+          <NavButton
+            current={view === "settings"}
+            onClick={() => {
+              setChoosingGames(false);
+              setView("settings");
+            }}
+          >
             Settings
           </NavButton>
         </nav>
@@ -49,11 +66,16 @@ export function App() {
       <main className="flex flex-1 flex-col pt-6 pb-12">
         {view === "library" && <Library dolphin={dolphin} />}
         {view === "portal" &&
-          (driver.status?.state === "ready" || driver.status?.state === "locked" ? (
+          (portalReady ? (
             <PortalScreen
               portal={portal}
               dolphin={dolphin}
-              locked={driver.status.state === "locked"}
+              games={games}
+              onChooseGames={() => {
+                setChoosingGames(true);
+                setView("settings");
+              }}
+              locked={driver.status?.state === "locked"}
             />
           ) : (
             <div className="my-auto">
@@ -64,6 +86,11 @@ export function App() {
           <>
             <h1 className="sr-only">Settings</h1>
             <DolphinSetup dolphin={dolphin} heading="h2" />
+            {portalSupported && showGames && (
+              <div className="mt-16 border-t pt-16">
+                <PortalGamesSettings games={games} goTo={choosingGames} />
+              </div>
+            )}
             {portalSupported && (
               <div className="mt-16 border-t pt-16">
                 <PortalSetup driver={driver} heading="h2" />
