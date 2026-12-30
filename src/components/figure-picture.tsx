@@ -51,7 +51,7 @@ export function FigurePicture({
   );
 }
 
-function initials(name: string) {
+export function initials(name: string) {
   const words = name.match(/[\p{L}\p{N}]+/gu) ?? [];
   return words
     .slice(0, 2)

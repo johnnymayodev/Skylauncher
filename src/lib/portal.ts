@@ -42,6 +42,8 @@ export type FigureFile = {
 export type ModelStatus = {
   games: { id: string; found: boolean; used: boolean }[];
   pictures: string[];
+  /** The names of the pictures that have a 3D model too. */
+  models: string[];
   madeAt: number;
   outdated: boolean;
   /** `total` is zero while the game is being read. */
@@ -160,7 +162,7 @@ export function usePortalGames(dolphinPath: string | null) {
 
 export type FigureModels = ReturnType<typeof useFigureModels>;
 
-/** The pictures of whole figures that the user can make from their own game. */
+/** The pictures and models of whole figures that the user can make from their own game. */
 export function useFigureModels() {
   const { value: status, error: loadError, refresh } =
     useLive<ModelStatus>("figure_models", "figure-models-changed");
@@ -182,7 +184,10 @@ export function useFigureModels() {
 }
 
 /** `null` while it's not known yet, and `undefined` if there is none. */
-export type Picture = { url: string; whole: boolean } | null | undefined;
+export type Picture =
+  | { url: string; whole: boolean; /** The address of its 3D model. */ model?: string }
+  | null
+  | undefined;
 
 export type FigurePictures = ReturnType<typeof useFigurePictures>;
 
@@ -202,7 +207,12 @@ export function useFigurePictures(models: FigureModels, dolphinPath: string | nu
     );
     if (status && name) {
       // The time makes the window load it again when it was made again.
-      return { url: `${convertFileSrc(name, "figures")}?made=${status.madeAt}`, whole: true };
+      const url = (file: string) => `${convertFileSrc(file, "figures")}?made=${status.madeAt}`;
+      return {
+        url: url(name),
+        whole: true,
+        model: status.models.includes(name) ? url(`${name}.glb`) : undefined,
+      };
     }
     const url = portrait(character);
     return typeof url === "string" ? { url, whole: false } : url;

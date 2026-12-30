@@ -2,7 +2,7 @@ import { Progress } from "@base-ui/react/progress";
 import { Button } from "@/components/ui/button";
 import type { FigureModels } from "@/lib/portal";
 
-/** Where the user makes pictures of the figures from their own copy of the game. */
+/** Where the user makes pictures and 3D models of the figures from their own copy of the game. */
 export function FigureModelsSettings({ models }: { models: FigureModels }) {
   const { status, busy, error } = models;
   const making = status?.making ?? null;
@@ -19,12 +19,12 @@ export function FigureModelsSettings({ models }: { models: FigureModels }) {
       </h2>
       <div className="mt-4 space-y-3 leading-relaxed text-muted-foreground">
         <p>
-          Skylauncher can make pictures of the whole figures from your copy of Spyro's
-          Adventure, so that they stand on the portal. Figures that aren't in that game keep
-          their initials.
+          Skylauncher can make pictures and 3D models of the figures from your copy of
+          Spyro's Adventure, so that they stand on the portal. Figures that aren't in that
+          game keep their initials.
         </p>
         <p>
-          The pictures stay on this PC. Making them needs about 1 GB of free space for a
+          They stay on this PC. Making them needs about 1 GB of free space for a
           moment.
         </p>
       </div>
@@ -54,8 +54,8 @@ export function FigureModelsSettings({ models }: { models: FigureModels }) {
         made && (
           <p role="status" className="mt-5 leading-relaxed">
             {status.outdated
-              ? "This version of Skylauncher can make better pictures than the ones you have."
-              : `${status.pictures.length} pictures are ready.`}
+              ? "Make them again to get the 3D models that this version of Skylauncher can show."
+              : `${status.pictures.length} figures are ready.`}
           </p>
         )
       )}

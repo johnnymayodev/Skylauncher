@@ -19,7 +19,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: figures: http://figures.localhost; connect-src 'self' ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: figures: http://figures.localhost; connect-src 'self' ipc: http://ipc.localhost figures: http://figures.localhost"
     }
   },
   "bundle": {

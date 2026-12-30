@@ -13,7 +13,7 @@ const FINER: usize = 3;
 const TURN: f32 = 0.3;
 const FROM_ABOVE: f32 = 0.3;
 /// Textures have holes where they're more see-through than this.
-const HOLE: f32 = 0.4;
+pub const HOLE: f32 = 0.4;
 
 pub struct Picture {
     pub width: usize,

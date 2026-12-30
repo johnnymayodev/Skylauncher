@@ -399,7 +399,7 @@ pub fn figure_pictures(
     Ok(pictures.of_disc(disc, &dolphin, &temporary))
 }
 
-/// The pictures of whole figures, which only exist once the user has made them.
+/// The pictures and models of whole figures, which only exist once the user has made them.
 #[tauri::command(async)]
 pub fn figure_models(app: AppHandle, models: State<FigureModels>) -> Result<ModelStatus, String> {
     // Without Dolphin there are no games, but there may be pictures from before.
@@ -478,7 +478,8 @@ pub fn clean_up_models(app: &AppHandle) {
     }
 }
 
-/// Answers the frontend's requests for the pictures, such as `figures://localhost/16`.
+/// Answers the frontend's requests for the pictures and models, such as
+/// `figures://localhost/16` and `figures://localhost/16.glb`.
 pub fn serve_figure_model<R: Runtime>(
     context: UriSchemeContext<'_, R>,
     request: Request<Vec<u8>>,
@@ -487,16 +488,27 @@ pub fn serve_figure_model<R: Runtime>(
     let folder = models_folder(context.app_handle());
     tauri::async_runtime::spawn_blocking(move || {
         let name = request.uri().path().trim_start_matches('/');
-        let picture = folder
+        let made = folder
             .ok()
-            .and_then(|folder| models::picture_file(&folder, name))
-            .and_then(|file| fs::read(file).ok());
+            .and_then(|folder| models::made_file(&folder, name))
+            .and_then(|(file, kind)| Some((fs::read(file).ok()?, kind)));
         let mut response = Response::new(Vec::new());
-        match picture {
-            Some(picture) => {
-                let headers = response.headers_mut();
-                headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
-                *response.body_mut() = picture;
+        // Models are fetched, which needs permission because this isn't the app's own
+        // address. Only the app's window can use it.
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+        match made {
+            Some((file, kind)) => {
+                response.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static(match kind {
+                        models::Kind::Picture => "image/png",
+                        models::Kind::Model => "model/gltf-binary",
+                    }),
+                );
+                *response.body_mut() = file;
             }
             None => *response.status_mut() = StatusCode::NOT_FOUND,
         }

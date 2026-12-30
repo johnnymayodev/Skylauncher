@@ -1,0 +1,693 @@
+import { loadModel, type Shape } from "@/lib/glb";
+
+/** Something on the portal. */
+export type Stander = {
+  key: string;
+  /** The address of its model, if it has one. */
+  model: string | null;
+  /** Draws a flat picture of it, for when there's no model or it can't be loaded. */
+  picture: () => Promise<HTMLCanvasElement>;
+};
+
+// Everything is in meters, with the middle of the surface that figures stand on at zero.
+const PORTAL_RADIUS = 0.075;
+const PORTAL_BOTTOM = -0.046;
+const SURFACE_RADIUS = 0.0579;
+/** How tall a figure is when it's alone. Real ones are about this size. */
+const FIGURE_HEIGHT = 0.072;
+/** How tall most of the game's characters are, in the game's own unit. */
+const USUAL_HEIGHT = 2.6;
+
+/** Half of the angle that the view takes in, from top to bottom, as a slope. */
+const VIEW = Math.tan((13 * Math.PI) / 180);
+const TILT = { start: 0.56, least: 0.12, most: 1.25 };
+
+const VERTEX = `#version 300 es
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec2 place;
+uniform mat4 camera, model;
+out vec3 at, facing;
+out vec2 spot;
+void main() {
+  vec4 world = model * vec4(position, 1.0);
+  at = world.xyz;
+  facing = mat3(model) * normal;
+  spot = place;
+  gl_Position = camera * world;
+}`;
+
+const FRAGMENT = `#version 300 es
+precision highp float;
+in vec3 at, facing;
+in vec2 spot;
+uniform int kind;
+uniform sampler2D picture, glow;
+uniform vec3 color, light, eye;
+uniform float lit, cutoff, strength;
+out vec4 result;
+
+const int PORTAL = 0, SURFACE = 1, FIGURE = 2, FLAT = 3, SHADOW = 4;
+
+void main() {
+  if (kind == SHADOW) {
+    float edge = clamp(1.0 - length(spot * 2.0 - 1.0), 0.0, 1.0);
+    result = vec4(0.0, 0.0, 0.0, strength * edge * edge * (3.0 - 2.0 * edge));
+    return;
+  }
+  vec4 base = texture(picture, spot);
+  if (kind == FLAT) {
+    if (base.a < 0.02) discard;
+    result = base;
+    return;
+  }
+  if (base.a < cutoff) discard;
+  base.rgb *= color;
+
+  // The same light as the pictures from src-tauri/src/models/draw.rs.
+  vec3 toEye = normalize(eye - at);
+  vec3 n = normalize(facing);
+  if (dot(n, toEye) < 0.0) n = -n;
+  float day = 0.6 + 0.6 * max(0.0, dot(n, normalize(vec3(-0.45, 0.8, 0.65))));
+  float edge = pow(1.0 - max(0.0, dot(n, toEye)), 3.0);
+  float middle = length(at.xz) / ${SURFACE_RADIUS};
+
+  vec3 shown;
+  if (kind == SURFACE) {
+    vec3 bright = mix(light, vec3(1.0), 0.62 * exp(-2.6 * middle * middle));
+    shown = mix(base.rgb * (0.86 - 0.12 * middle), bright, lit * 0.94);
+    // The rim is in the way of some of the light.
+    shown *= 1.0 - 0.45 * smoothstep(0.88, 1.0, middle);
+  } else if (kind == PORTAL) {
+    // It shines on the inside of the rim too.
+    float near = exp(-max(0.0, middle - 1.0) * 14.0) * step(-0.004, at.y);
+    shown = base.rgb * (day * 0.95 + light * lit * near * 0.8);
+    float mask = texture(glow, spot).r;
+    shown = mix(shown, mix(light, vec3(1.0), 0.12) * (0.55 + 0.6 * base.g), mask * lit);
+  } else {
+    shown = base.rgb * (day + 0.25 * edge) * 1.1;
+    float below = 0.5 - 0.5 * n.y;
+    shown += (base.rgb * 0.75 + 0.08) * light * lit * below * below * exp(-at.y * 38.0);
+  }
+  result = vec4(min(shown, 1.0), 1.0);
+}`;
+
+const KINDS = { portal: 0, surface: 1, figure: 2, flat: 3, shadow: 4 };
+
+/** A part of a model that the graphics card has. */
+type Loaded = {
+  shape: WebGLVertexArrayObject;
+  corners: number;
+  size: GLenum;
+  picture: WebGLTexture;
+  glow: WebGLTexture;
+  color: number[];
+  glows: boolean;
+  cutoff: number;
+};
+
+type Model = {
+  parts: Loaded[];
+  /** What's in its middle, where its weight is. */
+  center: [x: number, z: number];
+  bottom: number;
+  height: number;
+  /** How far it reaches from there to any side. */
+  reach: number;
+};
+
+type Body = { model: Model } | { flat: WebGLTexture; aspect: number };
+
+type Placed = {
+  key: string;
+  body: Body | null;
+  /** Where it is, how high above the surface, and how big. */
+  now: Spot | null;
+  goal: Spot;
+};
+
+type Spot = { x: number; y: number; z: number; size: number };
+
+let portal: Promise<Shape[]> | null = null;
+
+/** The portal in 3D with figures on it. It only draws when something changes. */
+export class PortalScene {
+  readonly canvas = document.createElement("canvas");
+  private readonly gl: WebGL2RenderingContext;
+  private readonly uniforms = new Map<string, WebGLUniformLocation | null>();
+  private readonly white: WebGLTexture;
+  private readonly square: WebGLVertexArrayObject;
+  private readonly watcher: ResizeObserver;
+  private readonly still = matchMedia("(prefers-reduced-motion: reduce)");
+  private readonly models = new Map<string, Promise<Model>>();
+  private portal: Loaded[] = [];
+  private placed: Placed[] = [];
+  private frame = 0;
+  private last = 0;
+  private closed = false;
+
+  private turn = 0;
+  private tilt = TILT.start;
+  /** Where it's turning to by itself, or how fast it still glides after a drag. */
+  private goal: { turn: number; tilt: number } | null = null;
+  private speed = 0;
+  private held = false;
+  private lit = { now: 0, goal: 0 };
+  private light = { now: [1, 1, 1], goal: [1, 1, 1] };
+  /** How high and how far out the figures are, which the view leaves room for. */
+  private room = { height: 0, reach: 0 };
+
+  /** Throws if this PC can't draw it. `onFail` is for problems after that. */
+  constructor(
+    private readonly parent: HTMLElement,
+    private readonly onFail: () => void,
+  ) {
+    const gl = this.canvas.getContext("webgl2", { antialias: true });
+    if (!gl) throw new Error("There's no WebGL 2.");
+    this.gl = gl;
+    this.canvas.addEventListener("webglcontextlost", this.fail);
+    this.canvas.className = "absolute inset-0 size-full";
+
+    const program = gl.createProgram();
+    for (const [type, source] of [
+      [gl.VERTEX_SHADER, VERTEX],
+      [gl.FRAGMENT_SHADER, FRAGMENT],
+    ] as const) {
+      const shader = gl.createShader(type)!;
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(program) ?? "The shaders don't work.");
+    }
+    gl.useProgram(program);
+    for (const name of [
+      ...["camera", "model", "kind", "picture", "glow", "color"],
+      ...["light", "eye", "lit", "cutoff", "strength"],
+    ]) {
+      this.uniforms.set(name, gl.getUniformLocation(program, name));
+    }
+    gl.uniform1i(this.at("glow"), 1);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    this.white = this.texture(new ImageData(new Uint8ClampedArray([255, 255, 255, 255]), 1, 1));
+    // Upright, one wide and one tall, standing on zero.
+    this.square = this.shape(
+      new Float32Array([-0.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, -0.5, 1, 0]),
+      new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]),
+      new Uint16Array([0, 1, 2, 0, 2, 3]),
+    );
+    this.watcher = new ResizeObserver(() => this.resize());
+    this.watcher.observe(parent);
+  }
+
+  /** Shows the portal once it's loaded. The next time that's right away. */
+  async load(url: string) {
+    portal ??= loadModel(url);
+    try {
+      const parts = await portal;
+      if (this.closed) return;
+      this.portal = parts.map((part) => this.part(part));
+    } catch {
+      portal = null;
+      this.fail();
+      return;
+    }
+    this.parent.append(this.canvas);
+    this.resize();
+  }
+
+  close() {
+    this.closed = true;
+    cancelAnimationFrame(this.frame);
+    this.watcher.disconnect();
+    this.canvas.removeEventListener("webglcontextlost", this.fail);
+    this.canvas.remove();
+    this.gl.getExtension("WEBGL_lose_context")?.loseContext();
+  }
+
+  setLight(lit: boolean, color: number[]) {
+    this.lit.goal = lit ? 1 : 0;
+    this.light.goal = color;
+    // There's nothing to fade from while it's off.
+    if (this.lit.now === 0) this.light.now = color;
+    this.draw();
+  }
+
+  setFigures(standers: Stander[]) {
+    const before = new Map(this.placed.map((figure) => [figure.key, figure]));
+    this.placed = standers.map((stander) => {
+      const known = before.get(stander.key);
+      if (known) return known;
+      const figure: Placed = {
+        key: stander.key,
+        body: null,
+        now: null,
+        goal: { x: 0, y: 0, z: 0, size: 0 },
+      };
+      void this.body(stander).then((body) => {
+        if (this.closed) return;
+        figure.body = body;
+        this.arrange();
+      }, this.fail);
+      return figure;
+    });
+    // Models stay loaded, because the same ones often come back.
+    const kept = new Set(this.placed);
+    for (const figure of before.values()) {
+      if (!kept.has(figure) && figure.body && "flat" in figure.body) {
+        this.gl.deleteTexture(figure.body.flat);
+      }
+    }
+    this.arrange();
+  }
+
+  /** Turns it along with the pointer. The distances are parts of the view's width. */
+  drag(right: number, down: number, seconds: number) {
+    this.held = true;
+    this.goal = null;
+    const turn = right * 4.5;
+    this.turn += turn;
+    this.tilt = clamp(this.tilt + down * 2.5, TILT.least, TILT.most);
+    this.speed = seconds > 0 ? this.speed * 0.6 + (turn / seconds) * 0.4 : this.speed;
+    this.draw();
+  }
+
+  hold() {
+    this.held = true;
+    this.speed = 0;
+    this.goal = null;
+  }
+
+  /** `idle` is how long the pointer was still before letting go. */
+  release(idle: number) {
+    this.held = false;
+    if (idle > 0.08 || this.still.matches) this.speed = 0;
+    this.speed = clamp(this.speed, -9, 9);
+    this.draw();
+  }
+
+  turnBy(degrees: number) {
+    this.speed = 0;
+    const from = this.goal ?? { turn: this.turn, tilt: this.tilt };
+    this.goal = { ...from, turn: from.turn + (degrees * Math.PI) / 180 };
+    this.draw();
+  }
+
+  /** Back to how it was at first, the short way around. */
+  reset() {
+    this.speed = 0;
+    this.turn -= Math.round(this.turn / (2 * Math.PI)) * 2 * Math.PI;
+    this.goal = { turn: 0, tilt: TILT.start };
+    this.draw();
+  }
+
+  /** How far it's turned, or will be, in degrees from 0 to 359. */
+  get turned() {
+    const degrees = Math.round(((this.goal?.turn ?? this.turn) * 180) / Math.PI);
+    return ((degrees % 360) + 360) % 360;
+  }
+
+  private readonly fail = () => {
+    if (!this.closed) this.onFail();
+  };
+
+  private at(name: string) {
+    return this.uniforms.get(name) ?? null;
+  }
+
+  private async body({ model, picture }: Stander): Promise<Body> {
+    if (model !== null) {
+      let loading = this.models.get(model);
+      if (!loading) {
+        loading = loadModel(model).then((parts) => this.model(parts));
+        this.models.set(model, loading);
+      }
+      try {
+        return { model: await loading };
+      } catch {
+        // The picture will do.
+      }
+    }
+    const drawn = await picture();
+    return { flat: this.texture(drawn, true), aspect: drawn.width / drawn.height };
+  }
+
+  private model(shapes: Shape[]): Model {
+    const least = [Infinity, Infinity, Infinity];
+    const most = [-Infinity, -Infinity, -Infinity];
+    const middle = [0, 0, 0];
+    let weight = 0;
+    for (const { positions, triangles } of shapes) {
+      for (let at = 0; at < positions.length; at++) {
+        least[at % 3] = Math.min(least[at % 3], positions[at]);
+        most[at % 3] = Math.max(most[at % 3], positions[at]);
+      }
+      for (const corner of triangles) {
+        for (let axis = 0; axis < 3; axis++) middle[axis] += positions[corner * 3 + axis];
+      }
+      weight += triangles.length;
+    }
+    const center: Model["center"] = [middle[0] / weight, middle[2] / weight];
+    let reach = 0;
+    for (const { positions } of shapes) {
+      for (let at = 0; at < positions.length; at += 3) {
+        const away = Math.hypot(positions[at] - center[0], positions[at + 2] - center[1]);
+        reach = Math.max(reach, away);
+      }
+    }
+    return {
+      parts: this.closed ? [] : shapes.map((shape) => this.part(shape)),
+      center,
+      bottom: least[1],
+      height: most[1] - least[1],
+      reach,
+    };
+  }
+
+  private part(shape: Shape): Loaded {
+    const { gl } = this;
+    return {
+      shape: this.shape(shape.positions, shape.normals, shape.places, shape.triangles),
+      corners: shape.triangles.length,
+      size: shape.triangles instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT,
+      picture: shape.texture ? this.texture(shape.texture) : this.white,
+      glow: shape.glow ? this.texture(shape.glow) : this.white,
+      color: shape.color,
+      glows: shape.glows && !shape.glow,
+      cutoff: shape.cutoff,
+    };
+  }
+
+  private shape(
+    positions: Float32Array<ArrayBuffer>,
+    normals: Float32Array<ArrayBuffer>,
+    places: Float32Array<ArrayBuffer> | null,
+    triangles: Uint16Array<ArrayBuffer> | Uint32Array<ArrayBuffer>,
+  ) {
+    const { gl } = this;
+    const shape = gl.createVertexArray();
+    gl.bindVertexArray(shape);
+    for (const [index, data] of [positions, normals, places].entries()) {
+      if (!data) continue;
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(index);
+      gl.vertexAttribPointer(index, index === 2 ? 2 : 3, gl.FLOAT, false, 0, 0);
+    }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    return shape;
+  }
+
+  private texture(picture: TexImageSource, once = false) {
+    const { gl } = this;
+    const texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, picture);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    if (once) {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    const sharper = gl.getExtension("EXT_texture_filter_anisotropic");
+    if (sharper) gl.texParameterf(gl.TEXTURE_2D, sharper.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+    return texture;
+  }
+
+  /** Gives every figure its spot. They get smaller as the portal fills up. */
+  private arrange() {
+    const spots = spread(this.placed.length);
+    for (const [index, figure] of this.placed.entries()) {
+      const { x, z, space } = spots[index];
+      if (!figure.body) continue;
+      const tall = Math.min(FIGURE_HEIGHT, space * 3.2);
+      let size;
+      if ("model" in figure.body) {
+        const { height, reach } = figure.body.model;
+        // Halfway between what fits and the same scale for all, so that they look like they
+        // belong together. Wings and tails may go over the edge of the spot.
+        const fits = Math.min(tall / height, (space * 1.5) / reach);
+        size = Math.sqrt(fits * (tall / USUAL_HEIGHT));
+      } else {
+        size = Math.min(tall * 0.75, space * 1.4);
+      }
+      figure.goal = { x, y: 0, z, size };
+      // New ones come from just above it.
+      figure.now ??= this.still.matches ? { ...figure.goal } : { x, y: 0.035, z, size };
+    }
+    this.draw();
+  }
+
+  private resize() {
+    const { canvas, parent } = this;
+    const scale = Math.min(devicePixelRatio, 2);
+    const width = Math.round(parent.clientWidth * scale);
+    const height = Math.round(parent.clientHeight * scale);
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    // Right away, because changing the size clears it.
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    this.render(performance.now());
+  }
+
+  private draw() {
+    if (this.closed || this.frame !== 0) return;
+    this.frame = requestAnimationFrame((time) => {
+      this.frame = 0;
+      this.render(time);
+    });
+  }
+
+  /** Moves everything closer to where it's going. Whether anything still moves. */
+  private move(seconds: number) {
+    let moving = false;
+    const closer = (now: number, goal: number, speed: number, done: number) => {
+      if (this.still.matches || Math.abs(goal - now) < done) return goal;
+      moving = true;
+      return goal + (now - goal) * Math.exp(-seconds * speed);
+    };
+    this.lit.now = closer(this.lit.now, this.lit.goal, 6, 0.004);
+    this.light.now = this.light.now.map((now, i) => closer(now, this.light.goal[i], 9, 0.004));
+    const room = { height: 0, reach: 0 };
+    for (const { body, now, goal } of this.placed) {
+      if (!body || !now) continue;
+      for (const part of ["x", "y", "z", "size"] as const) {
+        now[part] = closer(now[part], goal[part], 13, part === "size" ? goal.size * 0.002 : 5e-5);
+      }
+      const { height, reach } = "model" in body ? body.model : { height: 1, reach: 0.5 };
+      room.height = Math.max(room.height, goal.size * height);
+      room.reach = Math.max(room.reach, goal.size * reach + Math.hypot(goal.x, goal.z));
+    }
+    this.room = {
+      height: closer(this.room.height, room.height, 9, 2e-4),
+      reach: closer(this.room.reach, room.reach, 9, 2e-4),
+    };
+    if (this.goal) {
+      this.turn = closer(this.turn, this.goal.turn, 11, 0.002);
+      this.tilt = closer(this.tilt, this.goal.tilt, 11, 0.002);
+      if (this.turn === this.goal.turn && this.tilt === this.goal.tilt) this.goal = null;
+    } else if (!this.held && this.speed !== 0) {
+      this.turn += this.speed * seconds;
+      this.speed *= Math.exp(-seconds * 5);
+      if (Math.abs(this.speed) < 0.02) this.speed = 0;
+      else moving = true;
+    }
+    return moving;
+  }
+
+  private render(time: number) {
+    const { gl, canvas, tilt } = this;
+    if (this.portal.length === 0 || canvas.width === 0 || canvas.height === 0) return;
+    // After a pause it starts moving now, and not from the last time it was drawn.
+    const seconds = this.last === 0 ? 0.016 : clamp((time - this.last) / 1000, 0, 0.05);
+    const moving = this.move(seconds);
+    this.last = moving ? time : 0;
+
+    const { camera, eye } = look(tilt, canvas.width / canvas.height, this.room);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.uniformMatrix4fv(this.at("camera"), false, camera);
+    gl.uniform3fv(this.at("eye"), eye);
+    gl.uniform3fv(this.at("light"), this.light.now);
+    gl.uniform1f(this.at("lit"), this.lit.now);
+
+    // What the portal stands on is in the way of nothing.
+    this.shadow(0, PORTAL_BOTTOM - 0.001, 0, PORTAL_RADIUS * 1.2, 0.6);
+    const [sin, cos] = [Math.sin(this.turn), Math.cos(this.turn)];
+    this.parts(this.portal, turned(sin, cos, 1, 0, 0, 0), false);
+
+    const standing = this.placed.flatMap(({ body, now }) => {
+      if (!body || !now) return [];
+      const x = now.x * cos + now.z * sin;
+      const z = now.z * cos - now.x * sin;
+      return [{ body, x, y: now.y, z, size: now.size }];
+    });
+    for (const { body, x, y, z, size } of standing) {
+      const wide = "model" in body ? Math.min(body.model.reach, body.model.height * 0.45) : 0.4;
+      this.shadow(x, 0.0004, z, size * wide * 1.25, 0.5 * clamp(1 - y * 20, 0, 1));
+    }
+    for (const { body, x, y, z, size } of standing) {
+      if (!("model" in body)) continue;
+      const { parts, center, bottom } = body.model;
+      const [left, front] = [center[0] * size, center[1] * size];
+      this.parts(
+        parts,
+        turned(
+          sin,
+          cos,
+          size,
+          x - (left * cos + front * sin),
+          y - bottom * size,
+          z - (front * cos - left * sin),
+        ),
+        true,
+      );
+    }
+    // Flat ones always face the view, and have soft edges, so the closest comes last.
+    gl.enable(gl.BLEND);
+    gl.uniform1i(this.at("kind"), KINDS.flat);
+    for (const { body, x, y, z, size } of standing.sort((a, b) => a.z - b.z)) {
+      if (!("flat" in body)) continue;
+      const [up, back] = [Math.cos(tilt) * size, Math.sin(tilt) * size];
+      gl.uniformMatrix4fv(this.at("model"), false, [
+        ...[size * body.aspect, 0, 0, 0],
+        ...[0, up, -back, 0],
+        ...[0, back, up, 0],
+        ...[x, y + 0.001, z + back * 0.35, 1],
+      ]);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, body.flat);
+      gl.bindVertexArray(this.square);
+      gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+    }
+    gl.disable(gl.BLEND);
+    if (moving) this.draw();
+  }
+
+  private parts(parts: Loaded[], place: number[], figure: boolean) {
+    const { gl } = this;
+    gl.uniformMatrix4fv(this.at("model"), false, place);
+    for (const part of parts) {
+      const kind = figure ? KINDS.figure : part.glows ? KINDS.surface : KINDS.portal;
+      gl.uniform1i(this.at("kind"), kind);
+      gl.uniform3fv(this.at("color"), part.color);
+      gl.uniform1f(this.at("cutoff"), part.cutoff);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, part.glow);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, part.picture);
+      gl.bindVertexArray(part.shape);
+      gl.drawElements(gl.TRIANGLES, part.corners, part.size, 0);
+    }
+  }
+
+  private shadow(x: number, y: number, z: number, radius: number, strength: number) {
+    const { gl } = this;
+    gl.enable(gl.BLEND);
+    gl.depthMask(false);
+    gl.uniform1i(this.at("kind"), KINDS.shadow);
+    gl.uniform1f(this.at("strength"), strength);
+    // The square, lying down.
+    gl.uniformMatrix4fv(this.at("model"), false, [
+      ...[radius * 2, 0, 0, 0],
+      ...[0, 0, -radius * 2, 0],
+      ...[0, 1, 0, 0],
+      ...[x, y, z + radius, 1],
+    ]);
+    gl.bindVertexArray(this.square);
+    gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+  }
+}
+
+/** Spots for a number of figures, and how much space each has around it. */
+function spread(count: number) {
+  // In a circle, and in two of them when it gets crowded.
+  const inside = count <= 6 ? 0 : count <= 8 ? 1 : Math.round(count * 0.3);
+  const circle = (count: number, edge: number) => {
+    if (count === 1) return [{ x: 0, z: 0, space: edge }];
+    const half = Math.sin(Math.PI / count);
+    const away = edge / (1 + half);
+    return Array.from({ length: count }, (_, index) => {
+      // Two are at the front, and the sides mirror each other.
+      const angle = ((index + 0.5) * 2 * Math.PI) / count;
+      return { x: -Math.sin(angle) * away, z: Math.cos(angle) * away, space: away * half };
+    });
+  };
+  const outer = circle(count - inside, SURFACE_RADIUS * 0.96);
+  if (inside === 0) return outer;
+  const left = Math.hypot(outer[0].x, outer[0].z) - outer[0].space;
+  // Neither circle's figures should be much bigger than the other's.
+  return [
+    ...outer,
+    ...circle(inside, left).map((spot) => ({
+      ...spot,
+      space: Math.min(spot.space, outer[0].space * 1.25),
+    })),
+  ];
+}
+
+/** Turned around the middle, made bigger and moved. */
+function turned(sin: number, cos: number, size: number, x: number, y: number, z: number) {
+  return [
+    ...[cos * size, 0, -sin * size, 0],
+    ...[0, size, 0, 0],
+    ...[sin * size, 0, cos * size, 0],
+    ...[x, y, z, 1],
+  ];
+}
+
+/** The closest view that has the whole portal in it, and the room for the figures. */
+function look(tilt: number, aspect: number, room: { height: number; reach: number }) {
+  const [sin, cos] = [Math.sin(tilt), Math.cos(tilt)];
+  // How far away it must be for the top, the bottom and the sides to fit.
+  let [top, bottom, sides] = [-Infinity, -Infinity, -Infinity];
+  const rings = [
+    { radius: PORTAL_RADIUS, y: PORTAL_BOTTOM },
+    { radius: PORTAL_RADIUS, y: 0.008 },
+    { radius: SURFACE_RADIUS * 0.6, y: room.height },
+    { radius: room.reach, y: room.height / 2 },
+  ];
+  for (const { radius, y } of rings) {
+    for (let step = 0; step < 32; step++) {
+      const angle = (step * Math.PI) / 16;
+      const [x, z] = [Math.sin(angle) * radius, Math.cos(angle) * radius];
+      const [up, near] = [y * cos - z * sin, y * sin + z * cos];
+      top = Math.max(top, near + up / VIEW);
+      bottom = Math.max(bottom, near - up / VIEW);
+      sides = Math.max(sides, near + Math.abs(x) / (VIEW * aspect));
+    }
+  }
+  const middle = ((top - bottom) * VIEW) / 2;
+  const away = Math.max((top + bottom) / 2, sides) * 1.03;
+  const [close, far] = [away - 0.2, away + 0.2];
+  const [flat, tall] = [1 / (VIEW * aspect), 1 / VIEW];
+  const [a, b] = [(far + close) / (close - far), (2 * far * close) / (close - far)];
+  // The tilt, then the distance, then the perspective.
+  const camera = [
+    ...[flat, 0, 0, 0],
+    ...[0, cos * tall, sin * a, -sin],
+    ...[0, -sin * tall, cos * a, -cos],
+    ...[0, -middle * tall, -away * a + b, away],
+  ];
+  const eye = [0, middle * cos + away * sin, away * cos - middle * sin];
+  return { camera, eye };
+}
+
+function clamp(value: number, least: number, most: number) {
+  return Math.min(Math.max(value, least), most);
+}

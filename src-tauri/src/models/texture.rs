@@ -80,6 +80,11 @@ impl Texture {
         }
     }
 
+    /// As a PNG file.
+    pub fn png(&self) -> Option<Vec<u8>> {
+        super::png(self.width, self.height, self.pixels.as_flattened())
+    }
+
     /// The color at a place on the texture, which repeats. It's mixed from the four
     /// closest pixels, each part from 0 to 1.
     pub fn at(&self, u: f32, v: f32) -> [f32; 4] {

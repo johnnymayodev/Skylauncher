@@ -1,7 +1,8 @@
 import { Button as ButtonPrimitive } from "@base-ui/react/button";
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
 import { FigurePicture } from "@/components/figure-picture";
-import { Portal } from "@/components/portal";
+import { isOriginal, Portal } from "@/components/portal";
+import { Portal3D } from "@/components/portal-3d";
 import { Button } from "@/components/ui/button";
 import type { Dolphin, RunningDolphin } from "@/lib/dolphin";
 import {
@@ -42,6 +43,8 @@ export function PortalScreen({
   const { state, busy, error } = portal;
   const figures = useFigureLibrary();
   const [swappingSlot, setSwappingSlot] = useState<number | null>(null);
+  const [only2D, setOnly2D] = useState(false);
+  const use2D = useCallback(() => setOnly2D(true), []);
   const heading = useRef<HTMLHeadingElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
 
@@ -97,14 +100,25 @@ export function PortalScreen({
 
         {/* As big as fits, whichever of the width and the height runs out first. */}
         <div className="@container-size my-4 grid min-h-56 flex-1 place-items-center max-md:h-72 max-md:flex-none">
-          <Portal
-            game={playing}
-            lit={state.connection === "connected"}
-            color={state.light}
-            className="w-[min(100cqw,100cqh*var(--portal-aspect),56rem)]"
-          >
-            <Standing figures={state.figures} pictures={pictures} />
-          </Portal>
+          {isOriginal(playing) && !only2D ? (
+            <Portal3D
+              lit={state.connection === "connected"}
+              color={state.light}
+              figures={state.figures}
+              pictures={pictures}
+              onFail={use2D}
+              className="size-full"
+            />
+          ) : (
+            <Portal
+              game={playing}
+              lit={state.connection === "connected"}
+              color={state.light}
+              className="w-[min(100cqw,100cqh*var(--portal-aspect),56rem)]"
+            >
+              <Standing figures={state.figures} pictures={pictures} />
+            </Portal>
+          )}
         </div>
 
         {state.figures.length > 0 ? (

@@ -47,6 +47,11 @@ const LOOKS: Record<string, Look | undefined> = {
   },
 };
 
+/** Whether to show the portal from Spyro's Adventure, which there's a 3D model of. */
+export function isOriginal(game: string | null) {
+  return !LOOKS[game ?? ""];
+}
+
 /**
  * The portal that came with a game, lit when it can be used, or a plain surface if
  * there's no picture of it. Decorative: the text says the same. `children` stand on it.

@@ -1,12 +1,14 @@
-//! Pictures of whole figures, made from the characters in the user's own games.
+//! Pictures and 3D models of whole figures, made from the characters in the user's own
+//! games.
 //!
 //! The games have every character as a shape with textures, and the pose of its figure.
-//! Skylauncher makes the pictures on the user's computer when they ask for it, and keeps
-//! them there. It doesn't come with any, and neither does its repository.
+//! Skylauncher makes them on the user's computer when they ask for it, and keeps them
+//! there. It doesn't come with any, and neither does its repository.
 
 mod archive;
 mod body;
 mod draw;
+mod glb;
 mod havok;
 mod scene;
 mod space;
@@ -38,8 +40,8 @@ use crate::{dolphin_tool, files, lock};
 pub const GAMES: [&str; 1] = ["SSP"];
 /// The folder with the characters, on the discs.
 const FOLDER: &str = "character";
-/// Goes up when the pictures get better, so that users can make them again.
-const VERSION: u32 = 1;
+/// Goes up when the pictures or models get better, so that users can make them again.
+const VERSION: u32 = 2;
 const RECORD: &str = "made.json";
 
 /// Which picture a figure has. Some characters have a figure with other colors too.
@@ -182,6 +184,9 @@ pub struct ModelStatus {
     games: Vec<ModelGame>,
     /// The names of the pictures there are.
     pictures: Vec<String>,
+    /// The names of the pictures that have a 3D model too. The first version of
+    /// Skylauncher that made pictures didn't make any.
+    models: Vec<String>,
     /// Changes with the pictures, so that old ones aren't shown.
     made_at: u64,
     /// Whether this version of Skylauncher makes better ones.
@@ -209,10 +214,14 @@ impl FigureModels {
             .ok()
             .and_then(|record| serde_json::from_slice::<Record>(&record).ok())
             .unwrap_or_default();
-        let mut paths = Vec::new();
-        let _ = files::find(folder, 0, &["png"], &mut paths);
-        let mut pictures: Vec<_> = paths.iter().map(|path| files::stem(path)).collect();
-        pictures.sort();
+        let names = |extension| {
+            let mut paths = Vec::new();
+            let _ = files::find(folder, 0, &[extension], &mut paths);
+            let mut names: Vec<_> = paths.iter().map(|path| files::stem(path)).collect();
+            names.sort();
+            names
+        };
+        let pictures = names("png");
         let made_at = fs::metadata(folder.join(RECORD))
             .and_then(|record| record.modified())
             .ok()
@@ -229,6 +238,7 @@ impl FigureModels {
                 .collect(),
             outdated: !pictures.is_empty() && record.version < VERSION,
             pictures,
+            models: names("glb"),
             made_at,
             making: lock(&self.0).clone(),
         }
@@ -378,7 +388,7 @@ fn characters(folder: &Path) -> BTreeMap<Model, PathBuf> {
     characters
 }
 
-/// Makes a picture of every character it can. The others keep their portrait or initials.
+/// Makes a picture and a model of every character it can. The others keep their portrait or initials.
 fn make_pictures(
     characters: &BTreeMap<Model, PathBuf>,
     folder: &Path,
@@ -397,8 +407,8 @@ fn make_pictures(
                 {
                     let saved = fs::read(path)
                         .ok()
-                        .and_then(|file| picture(&file, model.character))
-                        .and_then(|png| fs::write(folder.join(model.name() + ".png"), png).ok());
+                        .and_then(|file| Made::new(&file, model.character))
+                        .and_then(|made| made.save(folder, &model.name()).ok());
                     if saved.is_some() {
                         lock(&made).push(**model);
                     }
@@ -410,11 +420,29 @@ fn make_pictures(
     made.into_inner().unwrap_or_default()
 }
 
-/// A picture of the character in a file from a disc, as a PNG file.
-fn picture(file: &[u8], character: u16) -> Option<Vec<u8>> {
-    let scene = scene::Scene::new(unpack_largest(file)?)?;
-    let picture = draw::draw(&body::read(&scene, character)?)?;
-    png(picture.width, picture.height, &picture.pixels)
+/// The files of one figure.
+struct Made {
+    png: Vec<u8>,
+    glb: Vec<u8>,
+}
+
+impl Made {
+    /// From a file with a character from a disc.
+    fn new(file: &[u8], character: u16) -> Option<Self> {
+        let scene = scene::Scene::new(unpack_largest(file)?)?;
+        let parts = body::read(&scene, character)?;
+        let picture = draw::draw(&parts)?;
+        Some(Self {
+            png: png(picture.width, picture.height, &picture.pixels)?,
+            glb: glb::save(&parts)?,
+        })
+    }
+
+    fn save(&self, folder: &Path, name: &str) -> std::io::Result<()> {
+        fs::write(folder.join(format!("{name}.glb")), &self.glb)?;
+        // Last, because this is the one that counts as made.
+        fs::write(folder.join(format!("{name}.png")), &self.png)
+    }
 }
 
 /// `pixels` has the red, green, blue and opacity of each.
@@ -433,12 +461,23 @@ pub fn png(width: usize, height: usize, pixels: &[u8]) -> Option<Vec<u8>> {
     Some(file)
 }
 
-/// The file of a picture. `None` for anything that isn't the name of one, because the
-/// name comes from the frontend.
-pub fn picture_file(folder: &Path, name: &str) -> Option<PathBuf> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Picture,
+    Model,
+}
+
+/// The file of a picture, or of a model if the name ends in `.glb`. `None` for anything
+/// that isn't the name of one, because the name comes from the frontend.
+pub fn made_file(folder: &Path, name: &str) -> Option<(PathBuf, Kind)> {
+    let (name, kind, extension) = match name.strip_suffix(".glb") {
+        Some(name) => (name, Kind::Model, "glb"),
+        None => (name, Kind::Picture, "png"),
+    };
     let safe =
         |letter: u8| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == b'-';
-    (!name.is_empty() && name.bytes().all(safe)).then(|| folder.join(format!("{name}.png")))
+    (!name.is_empty() && name.bytes().all(safe))
+        .then(|| (folder.join(format!("{name}.{extension}")), kind))
 }
 
 #[cfg(test)]
@@ -499,8 +538,12 @@ mod tests {
     fn only_names_of_pictures_lead_to_a_file() {
         let folder = Path::new("figures");
         assert_eq!(
-            picture_file(folder, "16-special"),
-            Some(folder.join("16-special.png"))
+            made_file(folder, "16-special"),
+            Some((folder.join("16-special.png"), Kind::Picture))
+        );
+        assert_eq!(
+            made_file(folder, "16.glb"),
+            Some((folder.join("16.glb"), Kind::Model))
         );
         for name in [
             "",
@@ -509,9 +552,12 @@ mod tests {
             "a\\b",
             "C:",
             "made.json",
+            ".glb",
+            "../16.glb",
+            "16.glb.glb",
             "%2e%2e",
         ] {
-            assert_eq!(picture_file(folder, name), None, "{name}");
+            assert_eq!(made_file(folder, name), None, "{name}");
         }
     }
 
@@ -521,7 +567,8 @@ mod tests {
         let (folder, temporary) = (dir.path().join("figures"), dir.path().join("temporary"));
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("16.png"), "a picture").unwrap();
-        fs::write(folder.join(RECORD), r#"{"version":1,"games":["SSP"]}"#).unwrap();
+        let record = format!(r#"{{"version":{VERSION},"games":["SSP"]}}"#);
+        fs::write(folder.join(RECORD), record).unwrap();
         let models = FigureModels::default();
         let dolphin = dir.path().join("Dolphin.exe");
         let discs = [("SSP", dir.path().join("game.iso"))];
@@ -542,6 +589,7 @@ mod tests {
 
         let status = models.status(&folder, &["SSP"]);
         assert_eq!(status.pictures, ["16"]);
+        assert!(status.models.is_empty());
         assert_eq!(status.making, None);
         assert!(!status.outdated && status.made_at > 0);
         let games = status.games.iter().map(|it| (it.id, it.found, it.used));
@@ -634,5 +682,6 @@ mod tests {
         assert!(status.games.iter().all(|game| game.used));
         let tried: usize = lock(&last).values().map(|(_, total)| total).sum();
         assert_eq!(status.pictures.len(), tried);
+        assert_eq!(status.models, status.pictures);
     }
 }
