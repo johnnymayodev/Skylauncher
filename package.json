@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
+    "build:quick": "tauri build --no-bundle -- --profile quick",
     "typecheck": "tsc --noEmit",
     "web:dev": "vite",
     "web:build": "tsc --noEmit && vite build",
