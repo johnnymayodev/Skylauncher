@@ -3,14 +3,8 @@ import { SetupPanel } from "@/components/setup-panel";
 import { Button } from "@/components/ui/button";
 import type { Dolphin } from "@/lib/dolphin";
 
-/** Shows where Dolphin is and lets the user fix it. Used for first-run setup and in Settings. */
-export function DolphinSetup({
-  dolphin,
-  heading,
-}: {
-  dolphin: Dolphin;
-  heading: "h1" | "h2";
-}) {
+/** Shows where Dolphin is and lets the user fix it, until it's ready. */
+export function DolphinSetup({ dolphin }: { dolphin: Dolphin }) {
   const { status, pending, error, opened } = dolphin;
   const busy = pending !== null;
 
@@ -19,12 +13,12 @@ export function DolphinSetup({
       Use this copy
     </Button>
   );
-  const open = (variant: "default" | "outline") => (
-    <Button variant={variant} onClick={dolphin.open} disabled={busy}>
+  const open = (
+    <Button variant="secondary" onClick={dolphin.open} disabled={busy}>
       {pending === "open" ? "Opening Dolphin…" : "Open Dolphin"}
     </Button>
   );
-  const choose = (variant: "default" | "outline", label = "Choose Dolphin") => (
+  const choose = (variant: "default" | "secondary", label = "Choose Dolphin") => (
     <Button variant={variant} onClick={dolphin.choose} disabled={busy}>
       {label}
     </Button>
@@ -32,7 +26,7 @@ export function DolphinSetup({
   const recover = (
     <>
       {choose("default")}
-      <Button variant="outline" onClick={dolphin.getDolphin} disabled={busy}>
+      <Button variant="secondary" onClick={dolphin.getDolphin} disabled={busy}>
         Get Dolphin
       </Button>
       <Button variant="ghost" onClick={dolphin.check} disabled={busy}>
@@ -52,20 +46,7 @@ export function DolphinSetup({
       actions = error ? recover : null;
       break;
     case "ready":
-      title = "Dolphin is ready";
-      body = (
-        <>
-          <p>Skylauncher runs your games with this copy.</p>
-          <FilePath path={status.path} />
-        </>
-      );
-      actions = (
-        <>
-          {open("default")}
-          {choose("outline", "Choose another")}
-        </>
-      );
-      break;
+      return null;
     case "detected":
       title = "Found Dolphin";
       body = (
@@ -77,8 +58,8 @@ export function DolphinSetup({
       actions = (
         <>
           {accept}
-          {choose("outline", "Choose another")}
-          {open("outline")}
+          {choose("secondary", "Choose another")}
+          {open}
         </>
       );
       break;
@@ -101,8 +82,8 @@ export function DolphinSetup({
       actions = status.detected ? (
         <>
           {accept}
-          {choose("outline", "Choose another")}
-          {open("outline")}
+          {choose("secondary", "Choose another")}
+          {open}
         </>
       ) : (
         recover
@@ -126,17 +107,13 @@ export function DolphinSetup({
       break;
   }
 
-  const lit = status?.state === "ready" || status?.state === "detected";
-
   return (
     <SetupPanel
-      heading={heading}
       title={title}
       body={body}
       actions={actions}
       error={error}
       note={opened ? "Dolphin is open." : null}
-      lit={lit}
       className={!status && !error ? "animate-appear-late" : undefined}
     />
   );

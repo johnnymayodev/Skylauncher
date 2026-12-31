@@ -2,15 +2,20 @@
 
 use std::{
     collections::HashMap,
-    fs,
+    fs::{self, File},
     hash::{DefaultHasher, Hash, Hasher},
+    io::Read,
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
 use serde::Serialize;
 
-use crate::{files, lock, portal::FIGURE_SIZE};
+use crate::{
+    files, lock,
+    models::picture_name,
+    portal::{CHARACTER_AT, FIGURE_SIZE, VERSION_AT},
+};
 
 /// How many folders deep to look. Collections are often sorted by game and element.
 const MAX_DEPTH: usize = 4;
@@ -25,6 +30,10 @@ pub struct FigureFile {
     group: Option<String>,
     /// Whether the file has the right size to be a figure.
     usable: bool,
+    /// Who it is, as a number that games know them by.
+    character: Option<u16>,
+    /// The name of its picture in `models`, if one was made.
+    model: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -61,11 +70,16 @@ impl KnownFigures {
         paths.sort_by_cached_key(|path| (files::stem(path).to_lowercase(), path.clone()));
         let figures = paths
             .iter()
-            .map(|path| FigureFile {
-                id: figure_id(path),
-                name: files::stem(path),
-                group: group(&folder, path),
-                usable: fs::metadata(path).is_ok_and(|file| file.len() == FIGURE_SIZE as u64),
+            .map(|path| {
+                let who = who(path);
+                FigureFile {
+                    id: figure_id(path),
+                    name: files::stem(path),
+                    group: group(&folder, path),
+                    usable: fs::metadata(path).is_ok_and(|file| file.len() == FIGURE_SIZE as u64),
+                    character: who.map(|(character, _)| character),
+                    model: who.map(|(character, version)| picture_name(character, version)),
+                }
             })
             .collect();
         *lock(&self.0) = paths
@@ -89,6 +103,15 @@ pub fn figure_id(path: &Path) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// The character and its version. Reads only the start of the file, because a collection
+/// can have hundreds.
+fn who(path: &Path) -> Option<(u16, u16)> {
+    let mut start = [0; VERSION_AT + 2];
+    File::open(path).ok()?.read_exact(&mut start).ok()?;
+    let number = |at: usize| u16::from_le_bytes([start[at], start[at + 1]]);
+    Some((number(CHARACTER_AT), number(VERSION_AT)))
+}
+
 fn group(folder: &Path, figure: &Path) -> Option<String> {
     let folders: Vec<_> = figure
         .strip_prefix(folder)
@@ -110,7 +133,10 @@ mod tests {
         let dir = TempDir::new();
         let fire = dir.path().join("Giants").join("Fire");
         fs::create_dir_all(&fire).unwrap();
-        write_figure(dir.path(), "spyro", 0x10);
+        let spyro = write_figure(dir.path(), "spyro", 0x10);
+        let mut legendary = fs::read(&spyro).unwrap();
+        legendary[VERSION_AT..][..2].copy_from_slice(&[0x03, 0x24]);
+        fs::write(&spyro, legendary).unwrap();
         let hot_dog = write_figure(&fire, "Hot Dog", 0x68);
         fs::write(dir.path().join("Broken.SKY"), "too short").unwrap();
         fs::write(dir.path().join("Spyro.sky.tmp"), "").unwrap();
@@ -122,14 +148,17 @@ mod tests {
         };
         let shown: Vec<_> = figures
             .iter()
-            .map(|f| (f.name.as_str(), f.group.as_deref(), f.usable))
+            .map(|f| {
+                let group = f.group.as_deref();
+                (f.name.as_str(), group, f.usable, f.model.as_deref())
+            })
             .collect();
         assert_eq!(
             shown,
             [
-                ("Broken", None, false),
-                ("Hot Dog", Some("Giants / Fire"), true),
-                ("spyro", None, true),
+                ("Broken", None, false, None),
+                ("Hot Dog", Some("Giants / Fire"), true, Some("104")),
+                ("spyro", None, true, Some("16-legendary")),
             ]
         );
         assert_eq!(known.path(&figures[1].id), Ok(hot_dog));

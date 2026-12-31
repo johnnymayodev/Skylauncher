@@ -31,6 +31,15 @@ pub const GAMES: [(&str, &str); 5] = [
     ("SKN", "SuperChargers Racing"),
 ];
 
+/// Checks an ID that came from the frontend.
+pub fn known_game(id: &str) -> Result<&'static str, String> {
+    GAMES
+        .into_iter()
+        .map(|(known, _)| known)
+        .find(|known| *known == id)
+        .ok_or_else(|| "Skylauncher doesn't know that game.".into())
+}
+
 /// The portal's USB vendor and product, as Dolphin writes them.
 const PORTAL: &str = "1430:0150";
 
@@ -136,10 +145,7 @@ impl GameSettings {
         // Changes happen one at a time so that none gets lost.
         static CHANGING: Mutex<()> = Mutex::new(());
         let _changing = lock(&CHANGING);
-        let (id, _) = GAMES
-            .into_iter()
-            .find(|(known, _)| *known == id)
-            .ok_or("Skylauncher doesn't know that game.")?;
+        let id = known_game(id)?;
         if use_portal {
             self.add(id)
         } else {

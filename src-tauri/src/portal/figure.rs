@@ -12,6 +12,10 @@ use std::{
 pub const BLOCK_SIZE: usize = 16;
 pub const BLOCK_COUNT: usize = 64;
 pub const FIGURE_SIZE: usize = BLOCK_SIZE * BLOCK_COUNT;
+/// Where the number of the character is, in two bytes with the lowest first.
+pub const CHARACTER_AT: usize = BLOCK_SIZE;
+/// Where the number of the character's version is, in the same way.
+pub const VERSION_AT: usize = BLOCK_SIZE + 12;
 
 pub type Block = [u8; BLOCK_SIZE];
 
@@ -33,6 +37,18 @@ impl Figure {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn character(&self) -> u16 {
+        self.number(CHARACTER_AT)
+    }
+
+    pub fn version(&self) -> u16 {
+        self.number(VERSION_AT)
+    }
+
+    fn number(&self, at: usize) -> u16 {
+        u16::from_le_bytes([self.data[at], self.data[at + 1]])
     }
 
     pub fn block(&self, number: usize) -> &[u8] {

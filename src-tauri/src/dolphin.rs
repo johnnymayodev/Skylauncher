@@ -11,6 +11,8 @@ use std::{
 
 use serde::Serialize;
 
+use crate::games::GAMES;
+
 pub const FLATPAK_ID: &str = "org.DolphinEmu.dolphin-emu";
 
 /// How long to watch a new Dolphin process for an immediate failure.
@@ -376,16 +378,45 @@ fn launch(path: &Path, platform: Platform) -> Result<(), String> {
         .map_err(|error| format!("Dolphin's status couldn't be checked: {error}"))?
 }
 
-/// Whether any copy of Dolphin is open, however it was opened.
-pub fn is_open() -> bool {
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RunningDolphin {
+    open: bool,
+    /// The Skylanders game it's running, by its ID in `GAMES`.
+    game: Option<&'static str>,
+}
+
+/// Looks at every copy of Dolphin, however it was opened.
+pub fn running() -> RunningDolphin {
     #[cfg(windows)]
-    return crate::processes::running()
-        .unwrap_or_default()
-        .iter()
-        .any(|it| it.name.eq_ignore_ascii_case("Dolphin.exe"));
+    {
+        let ids: Vec<u32> = crate::processes::running()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|it| it.name.eq_ignore_ascii_case("Dolphin.exe"))
+            .map(|it| it.id)
+            .collect();
+        RunningDolphin {
+            open: !ids.is_empty(),
+            game: crate::windows::find_title(&ids, game_in_title),
+        }
+    }
     // Only the portal needs to know, and it isn't available elsewhere yet.
     #[cfg(not(windows))]
-    false
+    RunningDolphin::default()
+}
+
+/// Dolphin ends the game's window title with its name and ID, such as
+/// `Dolphin 2612 | JIT64 SC | … | Skylanders: Spyro's Adventure (SSPE52)`. Users can turn
+/// that off, and then there's no telling.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn game_in_title(title: &str) -> Option<&'static str> {
+    let (_, id) = title.trim_end().strip_suffix(')')?.rsplit_once('(')?;
+    // Three letters for the game, one for the region and two for the publisher.
+    let code = id.get(..3).filter(|_| id.len() == 6)?;
+    GAMES
+        .into_iter()
+        .map(|(known, _)| known)
+        .find(|known| *known == code)
 }
 
 fn watch_startup(mut child: Child, watch_for: Duration) -> io::Result<Result<(), String>> {
@@ -412,6 +443,30 @@ fn watch_startup(mut child: Child, watch_for: Duration) -> io::Result<Result<(),
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+
+    #[test]
+    fn finds_the_game_in_a_window_title() {
+        for (title, game) in [
+            (
+                "Dolphin 2612 | JIT64 SC | Direct3D 11 | HLE | Skylanders: Spyro's Adventure (SSPE52)",
+                Some("SSP"),
+            ),
+            ("Dolphin 2412 | Skylanders Trap Team (SK8P52)", Some("SK8")),
+            (
+                "Dolphin 2612 | JIT64 SC | Direct3D 11 | HLE | Wii Sports (RSPE01)",
+                None,
+            ),
+            // While nothing runs, and with the game's name turned off.
+            ("Dolphin 2612", None),
+            ("Dolphin 2612 | JIT64 SC | Direct3D 11 | HLE", None),
+            ("Skylanders (SSP)", None),
+            ("SSPE52", None),
+            ("(ééé)", None),
+            ("", None),
+        ] {
+            assert_eq!(game_in_title(title), game, "{title}");
+        }
+    }
 
     fn extract_windows_copy(folder: PathBuf) -> PathBuf {
         fs::create_dir_all(folder.join("Sys")).unwrap();

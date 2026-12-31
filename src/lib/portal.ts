@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import { useCommands } from "@/lib/commands";
@@ -13,7 +13,22 @@ export type PortalState = {
   saveError: string | null;
 };
 
-export type PlacedFigure = { slot: number; id: string; name: string };
+export type PlacedFigure = {
+  slot: number;
+  id: string;
+  name: string;
+  character: number;
+  model: string;
+  /** What the real figure stands on, if that's known. */
+  base: FigureBase | null;
+};
+
+/** Mirrors `Base` in src-tauri/src/models/base.rs. */
+export type FigureBase = {
+  element: "air" | "earth" | "fire" | "water" | "magic" | "tech" | "life" | "undead";
+  /** The game whose color its plastic has. */
+  plastic: "spyrosAdventure" | "giants" | "swapForce" | "trapTeam" | "elite";
+};
 
 /** Mirrors `FigureLibrary` in src-tauri/src/figures.rs. */
 export type FigureLibrary =
@@ -26,6 +41,22 @@ export type FigureFile = {
   name: string;
   group: string | null;
   usable: boolean;
+  /** Who it is, as a number that games know them by. */
+  character: number | null;
+  /** The name of its picture in `ModelStatus`, if one was made. */
+  model: string | null;
+};
+
+/** Mirrors `ModelStatus` in src-tauri/src/models/mod.rs. */
+export type ModelStatus = {
+  games: { id: string; found: boolean; used: boolean }[];
+  pictures: string[];
+  /** The names of the pictures that have a 3D model too. */
+  models: string[];
+  madeAt: number;
+  outdated: boolean;
+  /** `total` is zero while the game is being read. */
+  making: { game: string; done: number; total: number } | null;
 };
 
 /** Mirrors `PortalGame` in src-tauri/src/games.rs. */
@@ -111,10 +142,16 @@ export function useSkylauncherPortal() {
 
 export type PortalGames = ReturnType<typeof usePortalGames>;
 
-/** Which games use the portal. `dolphinPath` is `null` while there's no Dolphin to ask. */
-export function usePortalGames(dolphinPath: string | null) {
+/**
+ * Which games use the portal. `dolphinPath` is `null` while there's no Dolphin to ask, and
+ * `running` is the ID of the game that's running.
+ */
+export function usePortalGames(dolphinPath: string | null, running: string | null) {
   /** `null` until the first answer. */
   const [list, setList] = useState<PortalGame[] | null>(null);
+  /** The running game, if it was changed since it started, and what it started with. */
+  const [changed, setChanged] = useState<Omit<PortalGame, "name"> | null>(null);
+  if (changed && changed.id !== running) setChanged(null);
   const { busy, error, run } = useCommands();
 
   useEffect(() => {
@@ -131,11 +168,97 @@ export function usePortalGames(dolphinPath: string | null) {
     list,
     busy,
     error,
+    /** Whether the game is running with another setting, because it only reads it as it starts. */
+    needsRestart: ({ id, usesPortal }: PortalGame) =>
+      changed?.id === id && changed.usesPortal !== usesPortal,
     set: (id: string, usesPortal: boolean) =>
-      run(async () =>
-        setList(await invoke<PortalGame[]>("set_portal_game", { id, usesPortal })),
-      ),
+      run(async () => {
+        setList(await invoke<PortalGame[]>("set_portal_game", { id, usesPortal }));
+        if (id === running) setChanged((first) => first ?? { id, usesPortal: !usesPortal });
+      }),
   };
+}
+
+export type FigureModels = ReturnType<typeof useFigureModels>;
+
+/** The pictures and models of whole figures that the user can make from their own game. */
+export function useFigureModels() {
+  const { value: status, error: loadError, refresh } =
+    useLive<ModelStatus>("figure_models", "figure-models-changed");
+  const { busy, error, run } = useCommands();
+
+  useEffect(() => {
+    // The game may have been added while another window was in use.
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [refresh]);
+
+  return {
+    status,
+    busy,
+    error: error ?? loadError,
+    make: () => run(() => invoke("make_figure_models")),
+    remove: () => run(() => invoke("remove_figure_models")),
+  };
+}
+
+/** `null` while it's not known yet, and `undefined` if there is none. */
+export type Picture =
+  | { url: string; whole: boolean; /** The address of its 3D model. */ model?: string }
+  | null
+  | undefined;
+
+export type FigurePictures = ReturnType<typeof useFigurePictures>;
+
+/**
+ * Finds a figure's picture: the whole figure if the user has made those, or else its
+ * portrait from the game.
+ */
+export function useFigurePictures(models: FigureModels, dolphinPath: string | null) {
+  const portrait = usePortraits(dolphinPath);
+  const { status, error } = models;
+
+  return ({ character, model }: Pick<FigureFile, "character" | "model">): Picture => {
+    if (status === null && error === null) return null;
+    // A version that has no picture of its own looks like the usual one here.
+    const name = [model, model?.split("-")[0]].find(
+      (name) => name != null && status?.pictures.includes(name),
+    );
+    if (status && name) {
+      // The time makes the window load it again when it was made again.
+      const url = (file: string) => `${convertFileSrc(file, "figures")}?made=${status.madeAt}`;
+      return {
+        url: url(name),
+        whole: true,
+        model: status.models.includes(name) ? url(`${name}.glb`) : undefined,
+      };
+    }
+    const url = portrait(character);
+    return typeof url === "string" ? { url, whole: false } : url;
+  };
+}
+
+/** By character number. `dolphinPath` is `null` while there's no Dolphin to ask. */
+function usePortraits(dolphinPath: string | null) {
+  /** By character number. */
+  const [pictures, setPictures] = useState<Record<string, string | undefined> | null>(null);
+  const complete = pictures !== null && Object.keys(pictures).length > 0;
+
+  useEffect(() => {
+    if (dolphinPath === null || complete) return;
+    const look = () =>
+      invoke<Record<string, string>>("figure_pictures").then(setPictures, () =>
+        // Everything works without them, and the Library shows what's wrong with Dolphin.
+        setPictures({}),
+      );
+    void look();
+    // The game may have been added while another window was in use.
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [dolphinPath, complete]);
+
+  return (character: number | null) =>
+    pictures === null ? null : character === null ? undefined : pictures[character];
 }
 
 export function useFigureLibrary() {

@@ -2,14 +2,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod covers;
 mod disc;
 mod dolphin;
+mod dolphin_tool;
 mod driver;
 mod figures;
 mod files;
 mod games;
 mod ini;
 mod library;
+mod lzma;
+mod models;
+mod pictures;
 mod portal;
 #[cfg(windows)]
 mod processes;
@@ -38,12 +43,15 @@ fn main() {
         .manage(portal::PortalService::default())
         .manage(driver::DriverChange::default())
         .manage(figures::KnownFigures::default())
+        .manage(pictures::FigurePictures::default())
+        .manage(models::FigureModels::default())
+        .register_asynchronous_uri_scheme_protocol("figures", commands::serve_figure_model)
         .invoke_handler(tauri::generate_handler![
             commands::dolphin_status,
             commands::use_detected_dolphin,
             commands::choose_dolphin,
             commands::open_dolphin,
-            commands::is_dolphin_open,
+            commands::running_dolphin,
             commands::open_dolphin_download_page,
             commands::driver_status,
             commands::install_driver,
@@ -53,9 +61,16 @@ fn main() {
             commands::plug_in_portal,
             commands::unplug_portal,
             commands::game_library,
+            commands::own_covers,
+            commands::choose_cover,
+            commands::reset_cover,
             commands::portal_games,
             commands::set_portal_game,
             commands::figure_library,
+            commands::figure_pictures,
+            commands::figure_models,
+            commands::make_figure_models,
+            commands::remove_figure_models,
             commands::choose_figures_folder,
             commands::place_figure,
             commands::swap_figure,
@@ -63,6 +78,7 @@ fn main() {
         ])
         .setup(|app| {
             commands::start_portal(app.handle());
+            commands::clean_up_models(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())

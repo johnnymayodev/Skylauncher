@@ -78,17 +78,25 @@ export function useDolphin() {
   };
 }
 
-/** Whether Dolphin is open. `null` until it's known. */
-export function useDolphinOpen() {
-  const [open, setOpen] = useState<boolean | null>(null);
+/** Mirrors `RunningDolphin` in src-tauri/src/dolphin.rs. */
+export type RunningDolphin = { open: boolean; game: string | null };
+
+/** Whether Dolphin is open, and which Skylanders game it's running. `null` until it's known. */
+export function useRunningDolphin() {
+  const [running, setRunning] = useState<RunningDolphin | null>(null);
   useEffect(() => {
     let stopped = false;
     const look = async () => {
       try {
-        const now = await invoke<boolean>("is_dolphin_open");
-        if (!stopped) setOpen(now);
+        const now = await invoke<RunningDolphin>("running_dolphin");
+        // Keeping the same object when nothing changed saves drawing the app each time.
+        if (!stopped) {
+          setRunning((last) =>
+            last?.open === now.open && last.game === now.game ? last : now,
+          );
+        }
       } catch {
-        // Only a hint depends on this, so the last answer stays.
+        // Only hints and pictures depend on this, so the last answer stays.
       }
     };
     void look();
@@ -99,5 +107,18 @@ export function useDolphinOpen() {
       clearInterval(timer);
     };
   }, []);
-  return open;
+  return running;
+}
+
+const LAST_GAME = "last-game";
+
+/** The game that's running, or the one that ran last. `null` if there hasn't been one. */
+export function useLastGame(running: RunningDolphin | null) {
+  const [last, setLast] = useState(() => localStorage.getItem(LAST_GAME));
+  const game = running?.game ?? null;
+  if (game !== null && game !== last) setLast(game);
+  useEffect(() => {
+    if (game !== null) localStorage.setItem(LAST_GAME, game);
+  }, [game]);
+  return last;
 }

@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from "react";
+import { RemoveDriver } from "@/components/remove-driver";
 import { SetupPanel } from "@/components/setup-panel";
 import { Button } from "@/components/ui/button";
 import type { Driver, DriverChange, DriverStep } from "@/lib/portal";
 
-const steps: Record<DriverChange, Partial<Record<DriverStep, string>>> = {
+export const driverSteps: Record<DriverChange, Partial<Record<DriverStep, string>>> = {
   install: {
     downloading: "Downloading the driver. It's about 26 MB.",
     checking: "Checking that the download is the genuine driver.",
@@ -18,20 +19,14 @@ const steps: Record<DriverChange, Partial<Record<DriverStep, string>>> = {
   },
 };
 
-/** Installs, checks and removes the portal's driver. Used on the portal screen and in Settings. */
-export function PortalSetup({
-  driver,
-  heading,
-}: {
-  driver: Driver;
-  heading: "h1" | "h2";
-}) {
+/** Installs the portal's driver, and helps when it doesn't work. Shown until the portal is ready. */
+export function PortalSetup({ driver }: { driver: Driver }) {
   const { status, busy, error } = driver;
   const [checkedAt, setCheckedAt] = useState<string | null>(null);
 
   const checkAgain = (
     <Button
-      variant="outline"
+      variant="secondary"
       onClick={async () => {
         await driver.check();
         setCheckedAt(new Date().toLocaleTimeString());
@@ -41,11 +36,7 @@ export function PortalSetup({
       Check again
     </Button>
   );
-  const remove = (
-    <Button variant="outline" onClick={driver.remove} disabled={busy}>
-      Remove the driver
-    </Button>
-  );
+  const remove = <RemoveDriver driver={driver} />;
 
   const notOurs = (
     <p>
@@ -104,7 +95,7 @@ export function PortalSetup({
     case "changing":
       title =
         status.change === "install" ? "Installing the driver" : "Removing the driver";
-      body = <p>{steps[status.change][status.step]}</p>;
+      body = <p>{driverSteps[status.change][status.step]}</p>;
       break;
     case "restartNeeded":
       title =
@@ -131,39 +122,8 @@ export function PortalSetup({
       );
       break;
     case "ready":
-      title = "The Skylauncher portal is ready";
-      body = (
-        <>
-          <p>
-            Its USB driver, usbip-win2 {status.version}, is installed. While it is,
-            any program on this PC can plug in virtual USB devices without asking you.
-          </p>
-          {status.removable ? (
-            <p>
-              If you remove it, you can't use the Skylauncher portal until you set it up
-              again, and neither can any other program that uses this driver. Removing it
-              needs a restart.
-            </p>
-          ) : (
-            notOurs
-          )}
-        </>
-      );
-      actions = status.removable && remove;
-      break;
     case "locked":
-      title = "The Skylauncher portal is ready";
-      body = (
-        <>
-          <p>
-            Another program on this PC has locked the portal's USB driver, usbip-win2{" "}
-            {status.version}, so that only administrators can use it. Windows asks for
-            permission each time you plug in the portal.
-          </p>
-          <p>Skylauncher leaves the driver and its lock as they are.</p>
-        </>
-      );
-      break;
+      return null;
     case "notResponding":
       title = "The portal's driver isn't responding";
       body = (
@@ -188,7 +148,6 @@ export function PortalSetup({
 
   return (
     <SetupPanel
-      heading={heading}
       title={title}
       body={body}
       actions={actions}
@@ -199,7 +158,6 @@ export function PortalSetup({
           ? `Checked again at ${checkedAt}. It still isn't responding.`
           : null
       }
-      lit={status?.state === "ready" || status?.state === "locked"}
       className={!status && !error ? "animate-appear-late" : undefined}
     />
   );
