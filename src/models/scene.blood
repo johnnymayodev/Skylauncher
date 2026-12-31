@@ -1,0 +1,255 @@
+namespace skylauncher.models
+
+/// How deep lists of lists can go, in case a damaged file has a loop.
+priv const MAX_LISTS: u64 = 6
+
+/// One of the games' files with characters. They're a copy of the console's memory: objects
+/// that point to each other, with lists of which types there are and where the pointers are.
+pub struct Scene {
+    data: Vec<u8>
+    pub version: u32 = 0
+    /// Where each part of the file starts.
+    priv sections: Vec<u64> = []
+    priv types: Vec<str> = []
+    /// How long the objects of each type are.
+    priv sizes: Vec<u64> = []
+    /// The type of every object, by where it is.
+    priv objects: Map<u64, u64>
+    /// Where they are, in order.
+    priv order: Vec<u64> = []
+    /// Where the pointers are.
+    priv pointers: Set<u64>
+    /// Where the big parts are, such as pictures and shapes, and how long they are.
+    priv blobs: Vec<(u64, u64)> = []
+}
+
+/// One of the file's lists, by a number in older files and by letters in newer ones.
+priv struct List {
+    key: u32
+    count: u64
+    start: u64
+    end: u64
+}
+
+pub fn Scene.new(move data: Vec<u8>) -> Option<Scene> {
+    if !has_at(data, 0, "IGZ\x01") { return .None }
+    let scene = Scene { data: move data, objects: Map.new(), pointers: Set.new() }
+    scene.version = scene.number(4)?
+    let table: u64 = match scene.version {
+        // Spyro's Adventure and Giants.
+        5 | 6 => 0x10
+        // Trap Team.
+        8 => 0x18
+        _ => return .None
+    }
+    for section in 0..32 {
+        let start = scene.number(table + section * 16) ?? 0
+        if start == 0 { break }
+        scene.sections.push(start.to_u64())
+    }
+    let lists = scene.lists()?
+
+    scene.types = scene.texts(find_list(lists, 0, "TEMT")?)?
+    let sizes = find_list(lists, 12, "ZSTM")?.start
+    for at in 0..scene.types.len() { scene.sizes.push(scene.number(sizes + at * 4)?.to_u64()) }
+    for place in scene.places(find_list(lists, 5, "BTVR")?)? {
+        let object = scene.pointer(place)?
+        let kind = scene.number(object)?.to_u64()
+        if !scene.objects.contains(object) { scene.order.push(object) }
+        scene.objects.insert(object, kind)
+    }
+    scene.order.sort()
+    for place in scene.places(find_list(lists, 6, "SFOR")?)? {
+        if scene.pointer(place) is .Some(at) { scene.pointers.insert(at) }
+    }
+    let blobs = find_list(lists, 10, "NHMT")?
+    let room = if blobs.end > blobs.start { (blobs.end - blobs.start) / 8 } else { 0 }
+    for at in 0..std.num.min(blobs.count, room) {
+        let size = scene.number(blobs.start + at * 8)? & 0x07FF_FFFF
+        let start = scene.number(blobs.start + at * 8 + 4)?
+        scene.blobs.push((scene.pointer(start)?, size.to_u64()))
+    }
+    .Some(scene)
+}
+
+priv fn find_list(lists: Vec<List>, number: u32, letters: str) -> Option<List> {
+    let key = std.bytes.load_u32_be(std.bytes.of_str(letters), 0)
+    for list in lists {
+        if list.key == number || list.key == key {
+            return .Some(.{ key: list.key, count: list.count, start: list.start, end: list.end })
+        }
+    }
+    .None
+}
+
+priv fn Scene.lists(scene: Scene) -> Option<Vec<List>> {
+    let start = if scene.sections.is_empty() { return .None } else { scene.sections[0] }
+    let is_older = scene.version <= 6
+    let count = if is_older { scene.number(start + 0x10)? } else { scene.number(0x10)? }
+    let at = if is_older { start + 0x1C } else { start }
+    // Older files have two more numbers in each header.
+    let numbers: u64 = if is_older { 12 } else { 4 }
+    let lists: Vec<List> = []
+    for _ in 0..std.num.min(count, 64) {
+        let list = List {
+            key: scene.number(at)?
+            count: scene.number(at + numbers)?.to_u64()
+            start: at + scene.number(at + numbers + 8)?.to_u64()
+            end: at + scene.number(at + numbers + 4)?.to_u64()
+        }
+        at = list.end
+        lists.push(list)
+    }
+    .Some(lists)
+}
+
+priv fn Scene.texts(scene: Scene, list: List) -> Option<Vec<str>> {
+    if list.end < list.start || list.end > scene.data.len() { return .None }
+    let at: u64 = 0
+    let texts: Vec<str> = []
+    for _ in 0..list.count {
+        let end = list.start + at
+        while end < list.end && scene.data[end] != 0 { end += 1 }
+        if end >= list.end { return .None }
+        texts.push(std.text.from_utf8_lossy(scene.data.view_range(list.start + at, end)))
+        at = end + 1 - list.start
+        if scene.version > 7 { at = round_up(at, 2) }
+    }
+    .Some(texts)
+}
+
+/// Places in the file, as the distance from one to the next. Each is in groups of three bits,
+/// with a fourth that says whether there's more.
+priv fn Scene.places(scene: Scene, list: List) -> Option<Vec<u32>> {
+    if list.end < list.start || list.end > scene.data.len() { return .None }
+    let places: Vec<u32> = []
+    let half_at = list.start * 2
+    let place: u64 = 0
+    for _ in 0..list.count {
+        let distance: u32 = 0
+        let shift: u32 = 0
+        loop {
+            if half_at >= list.end * 2 || shift >= 32 { return .None }
+            let byte = scene.data[half_at / 2]
+            let half = (if half_at % 2 == 0 { byte & 15 } else { byte >> 4 }).to_u32()
+            half_at += 1
+            distance |= (half & 7) << shift
+            shift += 3
+            if half & 8 == 0 { break }
+        }
+        place += distance.to_u64() * 4 + 4
+        if place > 0xFFFF_FFFF { return .None }
+        places.push(place.to_u32())
+    }
+    .Some(places)
+}
+
+/// Turns a pointer from the file into a place in it.
+priv fn Scene.pointer(scene: Scene, pointer: u32) -> Option<u64> {
+    let shift: u32 = if scene.version <= 6 { 24 } else { 27 }
+    let section = (pointer >> shift).to_u64() + 1
+    if section >= scene.sections.len() { return .None }
+    .Some(scene.sections[section] + (pointer & ((1 << shift) - 1)).to_u64())
+}
+
+pub fn Scene.number(scene: Scene, at: u64) -> Option<u32> { be32(scene.data, at) }
+
+pub fn Scene.short(scene: Scene, at: u64) -> Option<u16> { be16(scene.data, at) }
+
+pub fn Scene.point(scene: Scene, at: u64) -> Option<[f32; 3]> { be_point(scene.data, at) }
+
+/// What the pointer at `at` points to.
+pub fn Scene.follow(scene: Scene, at: u64) -> Option<u64> {
+    let pointer = scene.number(at)?
+    if pointer == 0 { .None } else { scene.pointer(pointer) }
+}
+
+/// A size with a pointer after it, as `at` has them.
+pub fn Scene.sized(scene: Scene, at: u64) -> Option<Vec<u8>> {
+    let size = scene.number(at)? & 0x00FF_FFFF
+    part(scene.data, scene.follow(at + 4)?, size.to_u64())
+}
+
+/// The pointers in a list object that lead somewhere.
+pub fn Scene.list(scene: Scene, object: u64, pointer: u64) -> Option<Vec<u64>> {
+    let count = scene.number(object + 8)?.to_u64()
+    if count == 0 { return .Some([]) }
+    let start = scene.follow(object + pointer)?
+    if start + count * 4 > scene.data.len() { return .None }
+    let all: Vec<u64> = []
+    for at in 0..count {
+        if scene.follow(start + at * 4) is .Some(it) { all.push(it) }
+    }
+    .Some(all)
+}
+
+/// The name of an object, if it's of a type that has one.
+pub fn Scene.name(scene: Scene, object: u64) -> Option<str> { scene.text_of(object + 8) }
+
+/// The text that the pointer at `at` points to.
+pub fn Scene.text_of(scene: Scene, at: u64) -> Option<str> { text_in(scene.data, scene.follow(at)?) }
+
+/// One of the big parts. `None` for those that the file mentions but doesn't have.
+pub fn Scene.blob(scene: Scene, number: u32) -> Option<(u64, u64)> {
+    if number.to_u64() >= scene.blobs.len() { return .None }
+    let (start, size) = scene.blobs[number.to_u64()]
+    .Some((start, size))
+}
+
+pub fn Scene.is(scene: Scene, object: u64, kind: str) -> bool {
+    let .Some(its) = scene.objects.lookup(object) else { return false }
+    its < scene.types.len() && scene.types[its] == kind
+}
+
+/// Every object of a type, in the file's order.
+pub fn Scene.all(scene: Scene, kind: str) -> Vec<u64> {
+    let .Some(number) = scene.types.find_index({ it => it == kind }) else { return [] }
+    [object for object in scene.order if scene.objects.lookup(object) == .Some(number)]
+}
+
+/// The objects that an object points to, also through lists.
+pub fn Scene.parts(scene: Scene, object: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if scene.objects.lookup(object) is .Some(kind) && kind < scene.sizes.len() {
+        scene.add_parts(object, scene.sizes[kind], MAX_LISTS, mut found)
+    }
+    found
+}
+
+priv fn Scene.add_parts(scene: Scene, start: u64, size: u64, depth: u64, mut found: Vec<u64>) {
+    let end = std.num.min(start + size, scene.data.len())
+    let at = start
+    while at < end {
+        let place = at
+        at += 4
+        if !scene.pointers.contains(place) { continue }
+        let .Some(target) = scene.follow(place) else { continue }
+        if scene.objects.contains(target) {
+            found.push(target)
+        } else if depth > 0 && place >= 4 {
+            let length = (scene.number(place - 4) ?? 0xFFFF_FFFF) & 0x07FF_FFFF
+            if length < 0x20000 { scene.add_parts(target, length.to_u64(), depth - 1, mut found) }
+        }
+    }
+}
+
+/// The objects of a type that can be reached from another object, the closest to the start
+/// of the file's lists first. It doesn't look inside the ones it finds.
+pub fn Scene.under(scene: Scene, object: u64, kind: str) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let seen: Set<u64> = Set.new()
+    let waiting = scene.parts(object)
+    waiting.reverse()
+    loop {
+        let .Some(next) = waiting.try_pop() else { return found }
+        if seen.contains(next) { continue }
+        seen.insert(next)
+        if scene.is(next, kind) {
+            found.push(next)
+        } else {
+            let parts = scene.parts(next)
+            parts.reverse()
+            waiting.append_copy(parts)
+        }
+    }
+}

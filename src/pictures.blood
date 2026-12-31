@@ -1,0 +1,92 @@
+/// Pictures of the figures, from the user's own copy of Spyro's Adventure.
+///
+/// The game shows a portrait of every character it knows on its collection screen.
+/// Skylauncher reads them from there, so it doesn't have to come with any. Dolphin's own tool
+/// takes the file off the disc, because it can open every kind of disc file.
+namespace skylauncher.pictures
+
+/// The game with the pictures, by its ID.
+pub const GAME: str = "SSP"
+/// The collection screen, on the disc.
+priv const SCREEN: str = "misc/UI_Collection_Champions.bld"
+/// Whose portraits it has, by the number in their figures. They're in this order.
+pub const CHARACTERS: [u16; 37] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 29, 30, 31, 32, // The rest are special versions.
+    404, 28, 416, 419, 430
+]
+
+/// How many pixels a portrait has on every side.
+pub const SIDE: u64 = 128
+/// The Wii's compressed pictures take half a byte for each pixel.
+priv const BYTES: u64 = 8192
+
+/// A square picture, as red, green, blue and opacity.
+pub struct Portrait {
+    pub character: u16
+    pub pixels: Vec<u8>
+}
+
+/// Empty if they can't be read. Figures without a picture are normal, since games only know
+/// the ones from their own time, so that's no reason to bother the user.
+pub fn of_disc(disc: str, dolphin: str, temporary: str) -> Vec<Portrait> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(screen) = take_screen(disc, dolphin, temporary) else { return [] }
+    portraits(screen) ?? []
+}
+
+priv fn take_screen(disc: str, dolphin: str, temporary: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Process } {
+    let tool = skylauncher.dolphin_tool.beside(dolphin)?
+    skylauncher.dolphin_tool.with_files<Vec<u8>>(tool, disc, SCREEN, temporary, { files =>
+        let found: Vec<str> = []
+        skylauncher.files.find(files, 5, ["bld"], mut found) ?? ()
+        if found.is_empty() {
+            .None
+        } else {
+            match try std.sys.Fs.read(found[0]) {
+                .Ok(screen) => .Some(screen)
+                .Err(_) => .None
+            }
+        }
+    })
+}
+
+/// Part of every picture's description, right after its width and height.
+priv const DESCRIPTION: [u8; 12] = [0, 1, 0, 1, 0, 1, 0, 0, 0x80, 0, 0, 0]
+/// Where the file's list of parts says the pictures are.
+priv const PICTURES: u64 = 0x40
+priv const PADDING: u64 = 0x20
+
+pub fn portraits(archive: Vec<u8>) -> Option<Vec<Portrait>> {
+    let screen = skylauncher.models.unpack_largest(archive)?
+    if screen.len() < 8 || screen.slice(0, 8) != [0x49, 0x47, 0x5A, 1, 0, 0, 0, 5] { return .None }
+    // Each portrait is two pictures: its colors, and then its opacity as shades of gray. They
+    // come before all others, so check that it's really them.
+    let wanted = CHARACTERS.len() * 2
+    let found: u64 = 0
+    let at: u64 = 4
+    while found < wanted {
+        if at + DESCRIPTION.len() > screen.len() { return .None }
+        if screen[at + 8] == 0x80 && screen.view_range(at, at + DESCRIPTION.len()) == DESCRIPTION {
+            if screen[at - 3].to_u64() != SIDE || screen[at - 1].to_u64() != SIDE { return .None }
+            found += 1
+        }
+        at += 1
+    }
+    let start = skylauncher.models.be32(screen, PICTURES)?.to_u64() + PADDING
+    if start + wanted * BYTES > screen.len() { return .None }
+    .Some([portrait(CHARACTERS[number], screen, start + number * 2 * BYTES) for number in 0..CHARACTERS.len()])
+}
+
+/// The game keeps its pictures upside down.
+priv fn place(x: u64, y: u64) -> u64 { ((SIDE - 1 - y) * SIDE + x) * 4 }
+
+priv fn portrait(character: u16, screen: Vec<u8>, start: u64) -> Portrait {
+    let pixels = Vec.zeroed_u8(SIDE * SIDE * 4)
+    skylauncher.models.each_pixel(screen.view_range(start, start + BYTES), SIDE, { x, y, color =>
+        for part in 0..3 { pixels[place(x, y) + part] = color[part] }
+    })
+    skylauncher.models.each_pixel(screen.view_range(start + BYTES, start + 2 * BYTES), SIDE, { x, y, shade =>
+        pixels[place(x, y) + 3] = shade[1]
+    })
+    .{ character, pixels }
+}

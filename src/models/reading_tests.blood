@@ -1,0 +1,249 @@
+namespace skylauncher.models
+
+// The games' files: archives, objects, textures and poses.
+
+/// An archive with a small file first, as in the games. Nothing in it is packed, because
+/// that's for `skylauncher.lzma` to test.
+pub fn archive_of(version: u8, file: Vec<u8>) -> Vec<u8> {
+    let (header, entry_size, size_at, kind_at): (u64, u64, u64, u64) = match version {
+        4 => (0x30, 12, 4, 8)
+        8 => (0x34, 12, 4, 8)
+        _ => (0x38, 16, 8, 12)
+    }
+    let archive: Vec<u8> = [0x49, 0x47, 0x41, 0x1A, version, 0, 0, 0]
+    archive.push_u32_le(0)
+    archive.push_u32_le(2)
+    archive.resize_u8(header + 2 * 4, 0)
+    let entries: [(u32, u32, u32); 2] = [(0x800, 5, 0xFFFF_FFFF), (0x1000, file.len().to_u32(), 0x1000_0001)]
+    for (start, size, kind) in entries {
+        let at = archive.len()
+        archive.resize_u8(at + entry_size, 0)
+        archive.put_u32_le(at, start)
+        archive.put_u32_le(at + size_at, size)
+        archive.put_u32_le(at + kind_at, kind)
+    }
+    archive.push_u16_le(0xFFFF)
+    for block in 0..(file.len() + 0x7FFF) / 0x8000 { archive.push_u16_le((block * 16).to_u16()) }
+    archive.resize_u8(0x800, 0)
+    archive.push_bytes(std.bytes.of_str("texts"))
+    archive.resize_u8(0x1000, 0)
+    archive.append_copy(file)
+    archive
+}
+
+test "finds the biggest file in the archives of every supported game" {
+    let file: Vec<u8> = [(at / 7).to_u8() for at in 0..0x18000]
+    for version in [4u8, 8, 11] {
+        let whole = archive_of(version, file)
+        assert unpack_largest(whole) == .Some(file.clone())
+        for size in [0u64, 7, 8, 0x30, 0x40, 0x54, 0x900, 0x9000, whole.len() - 1] {
+            assert unpack_largest(whole.slice(0, size)).is_none()
+        }
+        // Numbers that point outside the file.
+        for at in 0x0C..0x70 {
+            let damaged = whole.clone()
+            damaged[at] = 0xFF
+            let _ = unpack_largest(damaged)
+        }
+    }
+    let other = archive_of(4, file)
+    other[4] = 10
+    assert unpack_largest(other).is_none()
+    assert unpack_largest(std.bytes.of_str("not an archive").clone()).is_none()
+}
+
+priv fn set(mut data: Vec<u8>, at: u64, numbers: [u32]) {
+    data.resize_u8(std.num.max(data.len(), at + numbers.len() * 4), 0)
+    for index in 0..numbers.len() { data.put_u32_be(at + index * 4, numbers[index]) }
+}
+
+/// Two objects of 16 bytes: a box called "red" that points to a ball.
+priv fn made_up_scene() -> Vec<u8> {
+    let data: Vec<u8> = []
+    data.push_bytes(std.bytes.of_str("IGZ\x01\0\0\0\x05"))
+    set(mut data, 0x10, [0x100])
+    set(mut data, 0x20, [0x300])
+    set(mut data, 0x110, [5])
+    let at: u64 = 0x11C
+    let lists: [(u32, u32, Vec<u8>); 5] = [
+        (0, 2, std.bytes.of_str("Box\0Ball\0\0\0\0").clone())
+        (12, 2, [0, 0, 0, 16, 0, 0, 0, 16])
+        // The places 0x10 and 0x20 have objects, as distances of 3 and 3.
+        (5, 2, [0x33, 0, 0, 0])
+        // The places 0x18 and 0x1C have pointers, as distances of 5 and 0.
+        (6, 2, [0x05, 0, 0, 0])
+        (10, 0, [])
+    ]
+    for (key, count, contents) in lists {
+        let length = 24 + contents.len()
+        set(mut data, at, [key, 0, 0, count, length.to_u32(), 24])
+        data.append_copy(contents)
+        at += length
+    }
+    set(mut data, 0x310, [0, 0, 0x30, 0x20])
+    set(mut data, 0x320, [1, 0, 0, 0])
+    data.push_bytes(std.bytes.of_str("red\0"))
+    data
+}
+
+test "finds objects and what they point to" {
+    let .Some(scene) = Scene.new(made_up_scene()) else { fail skylauncher.problem("it's a scene") }
+    let boxes = scene.all("Box")
+    assert boxes.len() == 1
+    assert scene.name(boxes[0]) == .Some("red")
+    let balls = scene.all("Ball")
+    assert balls.len() == 1
+    assert scene.under(boxes[0], "Ball") == balls
+    assert scene.is(balls[0], "Ball") && !scene.is(boxes[0], "Ball")
+    assert scene.name(balls[0]).is_none()
+    assert scene.all("Cone").is_empty() && scene.blob(0).is_none()
+}
+
+test "a damaged file never crashes" {
+    let whole = made_up_scene()
+    for size in 0..0x300 { assert Scene.new(whole.slice(0, size)).is_none() }
+    for at in 0..whole.len() {
+        let damaged = whole.clone()
+        damaged[at] = 0xFF
+        if Scene.new(damaged) is .Some(scene) {
+            for object in scene.all("Box") { let _ = (scene.name(object), scene.under(object, "Ball")) }
+        }
+    }
+}
+
+test "mixes the two colors of a part" {
+    // Four parts, the first with one row of each color.
+    let data = Vec.zeroed_u8(32)
+    data[0] = 0xF8
+    data[3] = 0x1F
+    data[4] = 0b0001_1011
+    let pixels: Vec<[u8; 3]> = []
+    each_pixel(data, 8, { x, y, color => if y == 0 && x < 4 { pixels.push(color) } })
+    assert pixels == [[255, 0, 0], [0, 0, 255], [170, 0, 85], [85, 0, 170]]
+}
+
+/// Four parts of a picture, each with one color.
+pub fn square_of(colors: [u16; 4]) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for color in colors {
+        data.push_u16_be(color)
+        data.push_bytes([0, 0, 0, 0, 0, 0])
+    }
+    data
+}
+
+test "textures repeat and can be see-through" {
+    // Red above blue, twice as wide as high.
+    let square = square_of([0xF800, 0xF800, 0x001F, 0x001F])
+    let twice = square.clone()
+    twice.append_copy(square)
+    let .Some(texture) = Texture.new(twice, 0, 16, 8) else { fail skylauncher.problem("it's a texture") }
+    assert texture.at(0.5, 0.25) == [1.0, 0.0, 0.0, 1.0]
+    assert texture.at(-3.5, 1.75) == [0.0, 0.0, 1.0, 1.0]
+    assert texture.at(0.5, 0.5) == [0.5, 0.0, 0.5, 1.0]
+
+    let white: Vec<u8> = []
+    for _ in 0..4 { white.push_bytes([0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]) }
+    let .Some(opacity) = Texture.new(white, 0, 4, 4) else { fail skylauncher.problem("it's a texture") }
+    texture.set_opacity(opacity)
+    assert texture.at(0.5, 0.25) == [1.0, 0.0, 0.0, 1.0]
+
+    assert Texture.new(square, 0, 16, 8).is_none()
+    assert Texture.new(square, 0, 0, 8).is_none()
+    assert Texture.new(square, 0, 4096, 8).is_none()
+}
+
+priv fn is_close(a: [f32], b: [f32], most: f32) -> bool {
+    for at in 0..a.len() { if (a[at] - b[at]).abs() >= most { return false } }
+    a.len() == b.len()
+}
+
+test "turns, sizes and moves in that order" {
+    let half: f32 = 0.70710678
+    let arm = Transform.of(.{
+        position: [10.0, 0.0, 0.0]
+        // A quarter turn around the third axis.
+        turn: [0.0, 0.0, half, half]
+        size: [2.0, 1.0, 1.0]
+    })
+    assert is_close(arm.apply([1.0, 0.0, 0.0]), [10.0, 2.0, 0.0], 0.00001)
+    let hand = Transform { rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]] }
+    assert is_close(hand.then(arm).apply([0.0, 0.0, 0.0]), [10.0, 2.0, 0.0], 0.00001)
+
+    let quarter = std.f32.PI / 2.0
+    let item = Transform.turned([quarter, quarter, 0.0], [5.0, 0.0, 0.0])
+    // The second axis goes to the third, and from there to the first.
+    assert is_close(item.apply([0.0, 1.0, 0.0]), [6.0, 0.0, 0.0], 0.00001)
+}
+
+test "every way to pack no turn gives no turn" {
+    assert is_close(polar(0), [0.0, 0.0, 0.0, 1.0], 0.002)
+    assert is_close(with_missing([0.0, 0.0, 0.0], 3, false), [0.0, 0.0, 0.0, 1.0], 0.002)
+    assert is_close(with_missing([0.6, 0.0, 0.0], 1, true), [0.6, -0.8, 0.0, 0.0], 0.002)
+    let small = Tracks { data: [0xFF, 0xF7, 0x7F, 0xFF, 0x37, 0, 0, 0], start: 0, at: 0 }
+    let .Some(turn) = small.turn(1, 1) else { fail skylauncher.problem("it has a turn") }
+    assert is_close(turn, [0.0, 0.0, 0.0, 1.0], 0.002)
+    assert small.at == 8
+}
+
+test "a track starts with the first point of its curves" {
+    let data: Vec<u8> = []
+    // A curve with two points, along the first axis, from 10 to 20.
+    data.push_u16_le(1)
+    data.push_bytes([1, 0, 0, 0, 0, 0])
+    data.push_u32_le((10.0f32).to_bits())
+    data.push_u32_le((20.0f32).to_bits())
+    // The third axis always has the same value.
+    data.push_u32_le((7.0f32).to_bits())
+    data.push_bytes([51, 255, 0, 0])
+    data.push_u32_le((2.0f32).to_bits())
+    let length = data.len()
+    let track = Tracks { data, start: 0, at: 0 }
+    let .Some(place) = track.next(0, 0b1_0100, 0, 1) else { fail skylauncher.problem("it has a place") }
+    assert is_close(place.position, [12.0, 0.0, 7.0], 0.002)
+    assert place.turn == [0.0, 0.0, 0.0, 1.0]
+    assert place.size == [2.0, 1.0, 1.0]
+    assert track.at == length
+    assert track.next(0, 1, 0, 0).is_none()
+}
+
+test "other data has no skeleton and no pose" {
+    let all: Vec<Vec<u8>> = [[], std.bytes.of_str("text").clone(), [0x57, 0xE0, 0xE0, 0x57], Vec.filled<u8>(0x200, 0x57)]
+    for data in all {
+        assert skeleton(data).is_none()
+        assert first_pose(data, 1).is_none()
+    }
+}
+
+test "reads strips and lists with either width" {
+    // A strip of four corners and a list of three, each with two values.
+    for width in 1..3 {
+        let commands: Vec<u8> = []
+        let lists: [(u8, Vec<u8>); 2] = [(0x9D, [0, 1, 2, 3]), (0x95, [3, 2, 1])]
+        for (command, corners) in lists {
+            commands.push_bytes([command, 0, corners.len().to_u8()])
+            for corner in corners {
+                for value in [corner, 9] {
+                    if width == 2 { commands.push(0) }
+                    commands.push(value)
+                }
+            }
+        }
+        commands.resize_u8(round_up(commands.len(), 32), 0)
+        assert triangles(commands, 7, 4, 2) == .Some([[0, 1, 2], [2, 1, 3], [3, 2, 1]])
+        // Corners that aren't there, the wrong length, and a file that's cut off.
+        assert triangles(commands, 7, 3, 2).is_none()
+        assert triangles(commands, 8, 4, 2).is_none()
+        assert triangles(commands.slice(0, 8), 7, 4, 2).is_none()
+    }
+}
+
+test "strips can repeat corners to start over" {
+    assert triangles([0x98, 0, 6, 0, 1, 2, 2, 3, 4], 6, 5, 1) == .Some([[0, 1, 2], [3, 2, 4]])
+}
+
+test "the pose of the figure comes before others" {
+    let names: Vec<str> = ["run", "x_idle", "x_combat_idle_2", "x_toyidle", "x_toy"]
+    names.sort_by_key({ name => preference(name) })
+    assert names == ["x_toy", "x_toyidle", "x_idle", "x_combat_idle_2", "run"]
+}

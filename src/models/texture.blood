@@ -1,0 +1,102 @@
+namespace skylauncher.models
+
+/// Goes through a picture in the Wii's compressed format, which takes half a byte for each
+/// pixel. It's made of squares of 8 by 8 pixels, each with four of 4 by 4 inside. Those have
+/// two colors and two mixes of them. Pictures of any other size also have the pixels that
+/// complete their last squares.
+pub fn each_pixel(data: [u8], width: u64, pixel: |u64, u64, [u8; 3]| -> ()) {
+    let across = std.num.max((width + 7) / 8, 1)
+    for at in 0..data.len() / 8 {
+        let square = at / 4
+        let corner = at % 4
+        let left = square % across * 8 + corner % 2 * 4
+        let top = square / across * 8 + corner / 2 * 4
+        let first = std.bytes.load_u16_be(data, at * 8)
+        let second = std.bytes.load_u16_be(data, at * 8 + 2)
+        let a = color(first)
+        let b = color(second)
+        let colors = if first > second { [a, b, mix(a, b, 2, 1), mix(a, b, 1, 2)] } else { [a, b, mix(a, b, 1, 1), mix(a, b, 1, 1)] }
+        for y in 0..4 {
+            let row = data[at * 8 + 4 + y].to_u64()
+            for x in 0..4 { pixel(left + x, top + y, colors[row >> (6 - 2 * x) & 3]) }
+        }
+    }
+}
+
+/// From five bits of red, six of green and five of blue.
+priv fn color(packed: u16) -> [u8; 3] {
+    let all = packed.to_u32()
+    [((all >> 11) * 255 / 31).to_u8(), ((all >> 5 & 63) * 255 / 63).to_u8(), ((all & 31) * 255 / 31).to_u8()]
+}
+
+priv fn mix(a: [u8; 3], b: [u8; 3], of_a: u32, of_b: u32) -> [u8; 3] {
+    [mixed(a[0], b[0], of_a, of_b), mixed(a[1], b[1], of_a, of_b), mixed(a[2], b[2], of_a, of_b)]
+}
+
+priv fn mixed(a: u8, b: u8, of_a: u32, of_b: u32) -> u8 {
+    ((a.to_u32() * of_a + b.to_u32() * of_b) / (of_a + of_b)).to_u8()
+}
+
+/// A picture that's wrapped around a model.
+@derive(Eq)
+pub struct Texture {
+    pub width: u64
+    pub height: u64
+    /// Red, green, blue and opacity.
+    pub pixels: Vec<u8>
+}
+
+/// `data` can go on after the end of the picture.
+pub fn Texture.new(data: Vec<u8>, from: u64, width: u64, height: u64) -> Option<Texture> {
+    // The biggest that the Wii has.
+    if width == 0 || width > 1024 || height == 0 || height > 1024 { return .None }
+    let size = round_up(width, 8) * round_up(height, 8) / 2
+    if from + size > data.len() { return .None }
+    let pixels = Vec.zeroed_u8(width * height * 4)
+    each_pixel(data.view_range(from, from + size), width, { x, y, its =>
+        if x < width && y < height {
+            let at = (y * width + x) * 4
+            pixels[at] = its[0]
+            pixels[at + 1] = its[1]
+            pixels[at + 2] = its[2]
+            pixels[at + 3] = 255
+        }
+    })
+    .Some(.{ width, height, pixels })
+}
+
+/// Takes the opacity from another picture, which has it as shades of gray and may be smaller.
+pub fn Texture.set_opacity(mut texture: Texture, opacity: Texture) {
+    for y in 0..texture.height {
+        for x in 0..texture.width {
+            let from = (y * opacity.height / texture.height) * opacity.width + x * opacity.width / texture.width
+            texture.pixels[(y * texture.width + x) * 4 + 3] = opacity.pixels[from * 4 + 1]
+        }
+    }
+}
+
+/// The color at a place on the texture, which repeats. It's mixed from the four closest
+/// pixels, each part from 0 to 1.
+pub fn Texture.at(texture: Texture, u: f32, v: f32) -> [f32; 4] {
+    let (left, right, x) = place_on(u, texture.width)
+    let (top, bottom, y) = place_on(v, texture.height)
+    let sum: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    texture.add_to(mut sum, top * texture.width + left, (1.0 - x) * (1.0 - y))
+    texture.add_to(mut sum, top * texture.width + right, x * (1.0 - y))
+    texture.add_to(mut sum, bottom * texture.width + left, (1.0 - x) * y)
+    texture.add_to(mut sum, bottom * texture.width + right, x * y)
+    sum
+}
+
+priv fn Texture.add_to(texture: Texture, mut sum: [f32; 4], pixel: u64, share: f32) {
+    for part in 0..4 { sum[part] += texture.pixels[pixel * 4 + part].to_f32() / 255.0 * share }
+}
+
+/// The two closest pixels, and how far it is from the first to the second.
+priv fn place_on(at: f32, size: u64) -> (u64, u64, f32) {
+    let exact = std.f32.rem_euclid(at, 1.0) * size.to_f32() - 0.5
+    let first = std.f32.floor(exact)
+    // It's between -1 and `size`.
+    let index = (first.to_i64() + size.to_i64()).to_u64()
+    (index % size, (index + 1) % size, exact - first)
+}

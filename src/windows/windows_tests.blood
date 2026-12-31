@@ -17,9 +17,10 @@ priv fn window(style: u32, is_visible: bool) -> u64 needs { TestWindows } {
 test "this program is running" {
     provide { std.sys.Host, Kernel } {
         let own = std.sys.Process.self_path()?
-        let this = running().find_index { it => it.id == std.sys.Process.pid() }
+        let programs = running()
+        let this = programs.find_index { it => it.id == std.sys.Process.pid() }
         let .Some(at) = this else { fail skylauncher.problem("not found") }
-        assert running()[at].name == skylauncher.paths.file_name(own)
+        assert programs[at].name == skylauncher.paths.file_name(own)
         let .Some(path) = program_path(std.sys.Process.pid()) else { fail skylauncher.problem("no path") }
         assert std.sys.Fs.resolve(path)? == std.sys.Fs.resolve(own)?
         assert program_path(0).is_none()

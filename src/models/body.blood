@@ -1,0 +1,553 @@
+namespace skylauncher.models
+
+// Finds the character in one of the games' files, and puts it in the pose of its figure.
+
+/// Left over in the files of many characters, though it's only in its own.
+priv const LEFTOVER: str = "FireDragon"
+priv const LEFTOVER_IN: u16 = 8
+
+/// What the figures hold or wear, which are objects of their own in the games. Each has the
+/// character, the name of the item, and the place or the bone that it's attached to. The
+/// files have the upgraded ones too, which the figures don't.
+priv const ITEMS: [(u16, str, str); 35] = [
+    (6, "DinoRangBoomerang", "J_attach_L")
+    (6, "DinoRangBoomerang", "J_attach_R")
+    (7, "GemGolemCrystalBackpack", "backpack")
+    (7, "GemGolemCrystalHandL", "crystal hand L")
+    (7, "GemGolemCrystalHandR", "crystal hand R")
+    (7, "GemGolemCrystalShoulderL", "crystal shoulder L")
+    (7, "GemGolemCrystalShoulderR", "crystal shoulder R")
+    (10, "FlameKnightSword", "sword")
+    (10, "FlameKnightSwordBlade", "sword")
+    (11, "FireArcherBowBottom", "Bow")
+    (11, "FireArcherBowTop", "Bow")
+    (11, "FireArcherArrow", "Arrow")
+    (12, "WaterDragon2Jetpack", "air tanks")
+    (13, "CrustbucklerSpear", "spear")
+    (13, "CrustbucklerSpearHead", "spear")
+    (14, "GillGruntHarpoonGun", "gun")
+    (14, "GillGruntHarpoon_Prop", "harpoon tip")
+    (17, "SkullOrcAxe", "axe head")
+    (17, "SkullOrcStaff", "Spear")
+    (18, "TikiWizardStaff", "staff attach point")
+    (19, "GoldenCheatGun", "J_attach_L")
+    (19, "GoldenCheatGun", "J_attach_R")
+    (19, "GoldenCheatGun_legendary", "J_attach_L")
+    (19, "GoldenCheatGun_legendary", "J_attach_R")
+    (21, "DrillBotDrill", "J_drill_L")
+    (21, "DrillBotDrill", "J_drill_R")
+    (22, "Dynamite", "grenade hand")
+    (25, "BambazookerGun", "Bazooka Attach")
+    (26, "StealthElfKnife", "J_attach_L")
+    (26, "StealthElfKnife", "J_attach_R")
+    (31, "GhostEaterBall", "ball")
+    (30, "PandoranGuardShield", "J_shield")
+    (30, "PandoranGuardSword", "sword_node")
+    (30, "PandoranGuardShieldLegendary", "J_shield")
+    (30, "PandoranGuardSwordLegendary", "sword_node")
+]
+
+/// A part of a character with one texture.
+pub struct Part {
+    pub corners: Vec<Corner>
+    pub triangles: Vec<[u32; 3]>
+    pub texture: Texture
+    /// What the texture's colors are multiplied by.
+    pub tint: [f32; 3]
+}
+
+@derive(Copy)
+pub struct Corner {
+    /// The second number is up. Characters look to where the third grows.
+    pub position: [f32; 3]
+    /// Which way the surface faces.
+    pub facing: [f32; 3]
+    /// The place on the texture.
+    pub texture: [f32; 2]
+}
+
+/// What the character in a file looks like. `number` is the one in the file's name.
+pub fn read_character(scene: Scene, number: u16) -> Option<Vec<Part>> {
+    let body = Body.find(scene, number)?
+    let pose = body.pose(scene)?
+    let parts: Vec<Part> = []
+    for look in body.looks(scene) {
+        let .Some(shape) = Shape.read(scene, look.shape) else { continue }
+        let corners = shape.posed(pose.shapes)
+        look.add_part(scene, move shape, move corners, mut parts)
+    }
+    if parts.is_empty() { return .None }
+    for (its, name, place_name) in ITEMS {
+        if its != number { continue }
+        let .Some(place) = body.place(scene, pose, place_name) else { continue }
+        let .Some(item) = find_item(scene, name) else { continue }
+        for look in looks_of(scene, item) {
+            let .Some(shape) = Shape.read(scene, look.shape) else { continue }
+            let corners = shape.moved(place)
+            look.add_part(scene, move shape, move corners, mut parts)
+        }
+    }
+    .Some(parts)
+}
+
+priv fn Look.add_part(look: Look, scene: Scene, move shape: Shape, move corners: Vec<Corner>, mut parts: Vec<Part>) {
+    if shape.triangles.is_empty() { return }
+    let .Some(texture) = look.color(scene) else { return }
+    let Shape { triangles, .. } = move shape
+    parts.push(.{ corners: move corners, triangles: move triangles, texture: move texture, tint: look.tint ?? [1.0, 1.0, 1.0] })
+}
+
+priv fn find_item(scene: Scene, name: str) -> Option<u64> {
+    for body in scene.all("tfbPhysicsBody") {
+        if scene.name(body) is .Some(path) && short_name(path) == name { return .Some(body) }
+    }
+    .None
+}
+
+/// The surfaces of something that isn't from Trap Team.
+priv fn looks_of(scene: Scene, object: u64) -> Vec<Look> {
+    let looks: Vec<Look> = []
+    for part in scene.under(object, "tfbRuntimeTechniqueInstance") {
+        let .Some(shape) = first(scene.under(part, "igGeometryAttr")) else { continue }
+        looks.push(.{ shape, pictures: scene.under(part, "igImage2"), tint: tint_of(scene, first(scene.under(part, "igColorAttr"))) })
+    }
+    looks
+}
+
+priv fn tint_of(scene: Scene, color: Option<u64>) -> Option<[f32; 3]> { scene.point(color? + 0x10) }
+
+priv fn first(objects: Vec<u64>) -> Option<u64> { if objects.is_empty() { .None } else { .Some(objects[0]) } }
+
+priv struct Pose {
+    bones: Map<str, Transform>
+    /// How to move each bone from where the shapes have it to where it is in the pose.
+    shapes: Map<u64, Transform>
+}
+
+priv struct Body {
+    name: str
+    object: u64
+    actor: u64
+    /// In Trap Team, where to find the shapes.
+    info: Option<u64>
+    skeleton: u64
+    bones: u64
+}
+
+/// A file can have several, such as what the character turns into. The figure is the one with
+/// the most bones, and then the one with the most triangles.
+priv fn Body.find(scene: Scene, number: u16) -> Option<Body> {
+    let most: u64 = 0
+    let bodies: Vec<Body> = []
+    for object in scene.all("tfbPhysicsBody") {
+        let .Some(body) = Body.read(scene, object) else { continue }
+        if body.name == LEFTOVER && number != LEFTOVER_IN { continue }
+        most = std.num.max(most, body.bones)
+        bodies.push(move body)
+    }
+    bodies.retain({ body => body.bones == most })
+    let best: Option<u64> = .None
+    let best_size: u64 = 0
+    // Only what's drawn counts, so this takes a while. Most files have only one.
+    for at in 0..bodies.len() {
+        let size: u64 = 0
+        if bodies.len() > 1 {
+            for look in bodies[at].looks(scene) {
+                if Shape.read(scene, look.shape) is .Some(shape) { size += shape.triangles.len() }
+            }
+        }
+        if best is .None || size > best_size {
+            best = .Some(at)
+            best_size = size
+        }
+    }
+    bodies.try_remove(best?)
+}
+
+priv fn Body.read(scene: Scene, object: u64) -> Option<Body> {
+    // Some have no skeleton of their own.
+    if scene.sized(object + 0x14)?.len() < 0x100 { return .None }
+    let actor: Option<u64> = .None
+    let info: Option<u64> = .None
+    for part in scene.parts(object) {
+        if scene.is(part, "igActor2") { actor = .Some(part) }
+        if scene.is(part, "tfbBodyEntityInfo") { info = .Some(part) }
+    }
+    let skeleton = first(scene.under(actor?, "igSkeleton2"))?
+    .Some(.{
+        name: short_name(scene.name(object)?)
+        object
+        actor: actor?
+        info
+        skeleton
+        bones: scene.number(scene.follow(skeleton + 0x0C)? + 8)?.to_u64()
+    })
+}
+
+priv fn Body.looks(body: Body, scene: Scene) -> Vec<Look> {
+    let .Some(info) = body.info else { return looks_of(scene, body.actor) }
+    let looks: Vec<Look> = []
+    for part in scene.under(info, "Drawable") {
+        if Look.of_drawable(scene, part) is .Some(look) { looks.push(look) }
+    }
+    looks
+}
+
+/// Where something that's attached goes, from the name of a place or of a bone.
+priv fn Body.place(body: Body, scene: Scene, pose: Pose, name: str) -> Option<Transform> {
+    for model in scene.all("tfbPhysicsModel") {
+        if scene.follow(model + 0x14) != .Some(body.object) { continue }
+        for place in scene.under(model, "BoneAttachInfo") {
+            if scene.name(place) != .Some(name.clone()) { continue }
+            let bone = pose.bones.lookup(scene.text_of(place + 0x1C)?)?
+            let turns = scene.point(place + 0x30)?
+            let degree = std.f32.PI / 180.0
+            return .Some(Transform.turned([turns[0] * degree, turns[1] * degree, turns[2] * degree], scene.point(place + 0x24)?).then(bone))
+        }
+    }
+    pose.bones.lookup(name)
+}
+
+priv fn Body.pose(body: Body, scene: Scene) -> Option<Pose> {
+    let skeleton = skeleton(scene.sized(body.object + 0x14)?)?
+    let places = [bone.rest for bone in skeleton]
+    if body.first_pose(scene, skeleton.len()) is .Some(pose) {
+        for (bone, place) in pose { places[bone] = place }
+    }
+    let posed: Vec<Transform> = []
+    let bones: Map<str, Transform> = Map.new()
+    for at in 0..skeleton.len() {
+        let place = Transform.of(places[at])
+        if skeleton[at].parent is .Some(parent) { place = place.then(posed[parent]) }
+        posed.push(place)
+        bones.insert(skeleton[at].name.clone(), place)
+    }
+
+    // The shapes have their own list of the same bones.
+    let inverse = scene.sized(body.skeleton + 0x10)?
+    let shapes: Map<u64, Transform> = Map.new()
+    for bone in scene.list(scene.follow(body.skeleton + 0x0C)?, 0x14)? {
+        let number = scene.number(bone + 0x10)?.to_u64()
+        let .Some(name) = scene.name(bone) else { continue }
+        let .Some(its) = bones.lookup(name) else { continue }
+        let .Some(matrix) = matrix_at(inverse, number * 64) else { continue }
+        shapes.insert(number, matrix.then(its))
+    }
+    .Some(.{ bones, shapes })
+}
+
+priv fn matrix_at(data: Vec<u8>, at: u64) -> Option<Transform> {
+    if at + 64 > data.len() { return .None }
+    .Some(.{ rows: [be_point(data, at)?, be_point(data, at + 16)?, be_point(data, at + 32)?, be_point(data, at + 48)?] })
+}
+
+/// Every figure's pose is in the games, as an animation. Not all of them have it in their file
+/// though, and then the way they stand comes close.
+priv fn Body.first_pose(body: Body, scene: Scene, bones: u64) -> Option<Vec<(u64, Place)>> {
+    let own = std.text.lower(body.name)
+    let animations: Vec<(u64, bool, u64, u64)> = []
+    for animation in scene.all("tfbPhysicsAnimation") {
+        let .Some(path) = scene.name(animation) else { continue }
+        let name = std.text.lower(short_name(path))
+        animations.push((preference(name), !std.text.starts_with(name, own), name.len(), animation))
+    }
+    animations.sort_by_key({ it => (it.0, it.1, it.2) })
+    for (_, _, _, animation) in animations {
+        let .Some(data) = scene.sized(animation + 0x14) else { continue }
+        if first_pose(data, bones) is .Some(pose) { return .Some(pose) }
+    }
+    .None
+}
+
+/// How close an animation is to the figure's pose. Lower is closer.
+pub fn preference(animation: str) -> u64 {
+    let ways: [Vec<str>; 5] = [["_toy"], ["_toyloop", "_toy_loop"], ["_toyidle", "_toy_idle"], ["idle"], ["idlecombat", "idle_combat"]]
+    for at in 0..5 {
+        if ways[at].any({ ending => std.text.ends_with(animation, ending) }) { return at }
+    }
+    if std.text.contains(animation, "idle") { 5 } else { 6 }
+}
+
+/// From a path on the computer that the game was made on.
+priv fn short_name(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    let start = path.len() - parts[parts.len() - 1].len()
+    let end = if std.text.ends_with(path, ".ma") && path.len() >= start + 3 { path.len() - 3 } else { path.len() }
+    path[start..end].clone()
+}
+
+/// A shape, and how its surface looks.
+priv struct Look {
+    shape: u64
+    /// The color comes first.
+    pictures: Vec<u64>
+    tint: Option<[f32; 3]>
+}
+
+/// From Trap Team, where each shape has lists of settings. The first is the color, and the
+/// others are shine on top of it.
+priv fn Look.of_drawable(scene: Scene, part: u64) -> Option<Look> {
+    let shape = scene.follow(part + 0x0C)?
+    let start = scene.follow(scene.follow(part + 8)? + 0x24)?
+    for list in scene.under(start, "igCachedAttrList") {
+        let .Some(settings) = scene.list(list, 0x10) else { continue }
+        let look = Look { shape, pictures: [], tint: .None }
+        for setting in settings {
+            if scene.is(setting, "tfbTextureBindAttr") || scene.is(setting, "igTextureBindAttr2") {
+                if setting_picture(scene, setting + 0x10) is .Some(picture) { look.pictures.push(picture) }
+                if setting_picture(scene, setting + 0x18) is .Some(picture) { look.pictures.push(picture) }
+            } else if look.tint is .None && scene.is(setting, "igColorAttr") {
+                look.tint = scene.point(setting + 0x10)
+            }
+        }
+        if !look.pictures.is_empty() { return .Some(look) }
+    }
+    .None
+}
+
+priv fn setting_picture(scene: Scene, at: u64) -> Option<u64> {
+    let texture = scene.follow(at)?
+    if scene.is(texture, "igTextureAttr2") { scene.follow(texture + 0x30) } else { .None }
+}
+
+priv fn Look.color(look: Look, scene: Scene) -> Option<Texture> {
+    let color = first(look.pictures)?
+    let texture = scene.picture(color)?
+    // The opacity is a picture of its own.
+    let name = "${scene.name(color)?}_ALPHACHANNEL"
+    for other in look.pictures {
+        if scene.name(other) != .Some(name.clone()) { continue }
+        if scene.picture(other) is .Some(opacity) { texture.set_opacity(opacity) }
+        break
+    }
+    .Some(texture)
+}
+
+pub fn Scene.picture(scene: Scene, object: u64) -> Option<Texture> {
+    let size = object + (if scene.version == 5 { 0x0C } else { 0x30 })
+    let (start, _) = scene.blob(scene.number(size + 0x18)?)?
+    Texture.new(scene.data, start, scene.short(size)?.to_u64(), scene.short(size + 2)?.to_u64())
+}
+
+/// A surface made of triangles, before it's put in a pose.
+priv struct Shape {
+    corners: Vec<Corner>
+    /// Up to four bones for each corner, and how much each one moves it.
+    bones: Vec<[u64; 4]>
+    shares: Vec<[f32; 4]>
+    triangles: Vec<[u32; 3]>
+}
+
+// What a value of a corner is for.
+priv const POSITION: u8 = 0
+priv const FACING: u8 = 1
+priv const COLOR: u8 = 4
+priv const TEXTURE: u8 = 5
+priv const SHARES: u8 = 6
+priv const BONES: u8 = 8
+
+/// Comes after the last value.
+priv const END: u8 = 0x2C
+
+/// One value that every corner has.
+priv struct Value {
+    format: u8
+    stream: u8
+    usage: u8
+    /// Where its scale is, if it has one.
+    scale_at: Option<u64>
+    offset: u64
+}
+
+priv fn Value.size(value: Value) -> Option<u64> {
+    match value.format {
+        0x2E => .Some(6)
+        0x32 | 0x1D | 0x1A | 0x17 | 0x06 => .Some(4)
+        0x33 => .Some(2)
+        _ => .None
+    }
+}
+
+/// Up to four numbers, as they are in the file.
+priv fn Value.read(value: Value, data: Vec<u8>, at: u64) -> Option<[f32; 4]> {
+    let size = value.size()?
+    if at + size > data.len() { return .None }
+    let parts: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    match value.format {
+        0x2E | 0x1D => for part in 0..size / 2 { parts[part] = std.bytes.load_u16_be(data, at + part * 2).to_i16().to_f32() }
+        0x32 => for part in 0..3 { parts[part] = data[at + part].to_i8().to_f32() }
+        _ => for part in 0..size { parts[part] = data[at + part].to_f32() }
+    }
+    .Some(parts)
+}
+
+priv fn Shape.read(scene: Scene, object: u64) -> Option<Shape> {
+    let corners = scene.follow(object + 0x10)?
+    let count = scene.number(corners + 8)?.to_u64()
+    let (start, size) = scene.blob(scene.number(corners + 0x14)?)?
+    // Each corner takes several bytes, so this also rules out damaged files.
+    if count > size || start + size > scene.data.len() { return .None }
+    let values = Shape.values(scene, scene.follow(corners + 0x18)?)?
+    let scales: u64 = 0
+    if scene.version == 5 {
+        // After everything else, and only as many as are needed.
+        let last: Option<u64> = .None
+        for value in values { if value.scale_at is .Some(at) { last = .Some(std.num.max(at, last ?? 0)) } }
+        if start + size < last? + 4 { return .None }
+        scales = start + size - last? - 4
+    } else {
+        scales = scene.follow(corners + 0x20) ?? scene.follow(corners + 0x24)?
+    }
+
+    let shape = Shape {
+        corners: Vec.filled<Corner>(count, Corner { position: [0.0, 0.0, 0.0], facing: [0.0, 1.0, 0.0], texture: [0.0, 0.0] })
+        bones: Vec.filled<[u64; 4]>(count, [0, 0, 0, 0])
+        shares: Vec.filled<[f32; 4]>(count, [0.0, 0.0, 0.0, 0.0])
+        triangles: []
+    }
+    // Values that belong together are in the same stream, one stream after another.
+    let stream_start = start
+    for stream in 0..256 {
+        let stride: u64 = 0
+        for value in values { if value.stream.to_u64() == stream { stride = std.num.max(stride, value.offset + value.size()?) } }
+        if stride == 0 { continue }
+        for value in values {
+            if value.stream.to_u64() != stream { continue }
+            let by: f32 = 1.0
+            if value.scale_at is .Some(at) {
+                let shift = scene.number(scales + at)?
+                if shift >= 32 { return .None }
+                by = 1.0 / (1u64 << shift.to_u64()).to_f32()
+            }
+            for corner in 0..count {
+                shape.set(corner, value.usage, value.read(scene.data, stream_start + corner * stride + value.offset)?, by)
+            }
+        }
+        stream_start += round_up(count * stride, 32)
+    }
+
+    let indexes = values.count({ it => it.usage == POSITION || it.usage == FACING || it.usage == COLOR || it.usage == TEXTURE })
+    let order = scene.follow(object + 0x14)?
+    let length = scene.number(order + 8)?.to_u64()
+    let (commands, commands_size) = scene.blob(scene.number(order + 0x14)?)?
+    if commands + commands_size > scene.data.len() { return .None }
+    shape.triangles = triangles(scene.data.view_range(commands, commands + commands_size), length, count, indexes)?
+    .Some(shape)
+}
+
+priv fn Shape.values(scene: Scene, format: u64) -> Option<Vec<Value>> {
+    let data = scene.sized(format + 0x0C)?
+    let values: Vec<Value> = []
+    for number in 0..data.len() / 12 {
+        let at = number * 12
+        if data[at] == END { break }
+        values.push(.{
+            format: data[at]
+            stream: data[at + 1]
+            usage: data[at + 4]
+            scale_at: if data[at + 7] & 7 == 2 { .Some(data[at + 6].to_u64()) } else { .None }
+            offset: std.bytes.load_u16_be(data, at + 8).to_u64()
+        })
+    }
+    .Some(values)
+}
+
+priv fn Shape.set(mut shape: Shape, corner: u64, usage: u8, parts: [f32; 4], by: f32) {
+    match usage {
+        POSITION => shape.corners[corner].position = scale([parts[0], parts[1], parts[2]], by)
+        FACING => shape.corners[corner].facing = [parts[0], parts[1], parts[2]]
+        TEXTURE => shape.corners[corner].texture = [parts[0] * by, parts[1] * by]
+        SHARES => shape.shares[corner] = parts
+        BONES => for bone in 0..4 { shape.bones[corner][bone] = std.f32.max(parts[bone], 0.0).to_u64() }
+        _ => ()
+    }
+}
+
+/// All of it in one piece.
+priv fn Shape.moved(shape: Shape, by: Transform) -> Vec<Corner> {
+    [Corner { position: by.apply(it.position), facing: by.turn(it.facing), texture: it.texture } for it in shape.corners]
+}
+
+priv fn Shape.posed(shape: Shape, pose: Map<u64, Transform>) -> Vec<Corner> {
+    let corners: Vec<Corner> = Vec.with_capacity(shape.corners.len())
+    for at in 0..shape.corners.len() {
+        let corner = shape.corners[at]
+        let total: f32 = 0.0
+        for bone in 0..4 {
+            if shape.shares[at][bone] > 0.0 && pose.contains(shape.bones[at][bone]) { total += shape.shares[at][bone] }
+        }
+        if total > 0.0 {
+            let position: [f32; 3] = [0.0, 0.0, 0.0]
+            let facing: [f32; 3] = [0.0, 0.0, 0.0]
+            for bone in 0..4 {
+                let share = shape.shares[at][bone]
+                if share <= 0.0 { continue }
+                let .Some(moved) = pose.lookup(shape.bones[at][bone]) else { continue }
+                position = add(position, scale(moved.apply(corner.position), share / total))
+                facing = add(facing, scale(moved.turn(corner.facing), share / total))
+            }
+            corner.position = position
+            corner.facing = facing
+        }
+        corners.push(corner)
+    }
+    corners
+}
+
+/// Reads the commands that the console draws a shape with. Each has a list of corners, and
+/// gives the number of each corner once for every value that has them. `length` is how many
+/// corners all lists have together.
+pub fn triangles(commands: [u8], length: u64, corners: u64, indexes: u64) -> Option<Vec<[u32; 3]>> {
+    // The numbers have one or two bytes. That's not in the file, but only one of them leads
+    // to the right length.
+    let strips = strips(commands, length, 1, indexes) ?? strips(commands, length, 2, indexes)?
+    let triangles: Vec<[u32; 3]> = []
+    for (is_strip, strip) in strips {
+        if strip.any({ corner => corner.to_u64() >= corners }) { return .None }
+        let at: u64 = 0
+        while at + 3 <= strip.len() {
+            // Every other triangle of a strip goes the other way around.
+            let is_turned = is_strip && at % 2 == 1
+            let a = strip[if is_turned { at + 1 } else { at }]
+            let b = strip[if is_turned { at } else { at + 1 }]
+            let c = strip[at + 2]
+            if a != b && b != c && a != c { triangles.push([a, b, c]) }
+            at += if is_strip { 1 } else { 3 }
+        }
+    }
+    .Some(triangles)
+}
+
+priv const LIST: u8 = 0x90
+priv const STRIP: u8 = 0x98
+
+/// The corners of each command, and whether they're a strip of triangles. In a strip, each
+/// corner makes a triangle with the two before it.
+priv fn strips(commands: [u8], length: u64, width: u64, indexes: u64) -> Option<Vec<(bool, Vec<u32>)>> {
+    let stride = indexes * width
+    if stride == 0 { return .None }
+    let strips: Vec<(bool, Vec<u32>)> = []
+    let total: u64 = 0
+    let at: u64 = 0
+    while at < commands.len() {
+        let command = commands[at]
+        at += 1
+        // Zeros do nothing, and fill up the end.
+        if command == 0 { continue }
+        // The last three bits are the format, which is the same for all.
+        let kind = command & 0xF8
+        if kind != LIST && kind != STRIP || at + 2 > commands.len() { return .None }
+        let count = std.bytes.load_u16_be(commands, at).to_u64()
+        at += 2
+        if at + count * stride > commands.len() { return .None }
+        let corners: Vec<u32> = Vec.with_capacity(count)
+        for corner in 0..count {
+            let first = commands[at + corner * stride].to_u32()
+            corners.push(if width == 1 { first } else { first << 8 | commands[at + corner * stride + 1].to_u32() })
+        }
+        at += count * stride
+        total += count
+        strips.push((kind == STRIP, corners))
+    }
+    if total == length { .Some(strips) } else { .None }
+}

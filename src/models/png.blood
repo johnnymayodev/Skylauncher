@@ -1,0 +1,59 @@
+namespace skylauncher.models
+
+/// A picture as a PNG file. `pixels` has the red, green, blue and opacity of each.
+pub fn png(width: u64, height: u64, pixels: Vec<u8>) -> Vec<u8> {
+    let file: Vec<u8> = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    let header: Vec<u8> = []
+    header.push_u32_be(width.to_u32())
+    header.push_u32_be(height.to_u32())
+    // Eight bits for each of the four parts, and nothing special.
+    header.push_bytes([8, 6, 0, 0, 0])
+    add_chunk(mut file, "IHDR", header)
+    add_chunk(mut file, "IDAT", std.compress.deflate.deflate_zlib(filtered(width * 4, height, pixels)))
+    add_chunk(mut file, "IEND", [])
+    file
+}
+
+priv fn add_chunk(mut file: Vec<u8>, kind: str, data: Vec<u8>) {
+    file.push_u32_be(data.len().to_u32())
+    let start = file.len()
+    file.push_bytes(std.bytes.of_str(kind))
+    file.append_copy(data)
+    file.push_u32_be(std.hash.crc32(file.view_range(start, file.len())))
+}
+
+/// Each row as differences to the pixels beside, above and around it, whichever makes the
+/// smallest numbers. Those pack better.
+priv fn filtered(stride: u64, height: u64, pixels: Vec<u8>) -> Vec<u8> {
+    let all: Vec<u8> = Vec.with_capacity((stride + 1) * height)
+    let rows = [Vec.zeroed_u8(stride), Vec.zeroed_u8(stride), Vec.zeroed_u8(stride), Vec.zeroed_u8(stride)]
+    for y in 0..height {
+        let row = y * stride
+        let sums: [u64; 4] = [0, 0, 0, 0]
+        for x in 0..stride {
+            let it = pixels[row + x]
+            let left: u8 = if x >= 4 { pixels[row + x - 4] } else { 0 }
+            let above: u8 = if y > 0 { pixels[row - stride + x] } else { 0 }
+            let corner: u8 = if x >= 4 && y > 0 { pixels[row - stride + x - 4] } else { 0 }
+            let differences = [it, it.wrapping_sub(left), it.wrapping_sub(above), it.wrapping_sub(closest(left, above, corner))]
+            for kind in 0..4 {
+                let value = differences[kind]
+                rows[kind][x] = value
+                sums[kind] += (if value < 128 { value } else { (0u8).wrapping_sub(value) }).to_u64()
+            }
+        }
+        let best: u64 = 0
+        for kind in 1..4 { if sums[kind] < sums[best] { best = kind } }
+        // 3 is another way that's not used here.
+        all.push(if best == 3 { 4 } else { best.to_u8() })
+        all.append_copy(rows[best])
+    }
+    all
+}
+
+/// The one that's closest to `left + above - corner`.
+priv fn closest(left: u8, above: u8, corner: u8) -> u8 {
+    let (a, b, c) = (left.to_i32(), above.to_i32(), corner.to_i32())
+    let (to_left, to_above, to_corner) = ((b - c).abs(), (a - c).abs(), (a + b - 2 * c).abs())
+    if to_left <= to_above && to_left <= to_corner { left } else if to_above <= to_corner { above } else { corner }
+}

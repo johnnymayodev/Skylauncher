@@ -1,0 +1,51 @@
+namespace skylauncher.models
+
+// Every read is checked, so a damaged file gives `None` and never a crash.
+
+pub fn be32(data: Vec<u8>, at: u64) -> Option<u32> {
+    if at + 4 > data.len() { .None } else { .Some(std.bytes.load_u32_be(data, at)) }
+}
+
+pub fn be16(data: Vec<u8>, at: u64) -> Option<u16> {
+    if at + 2 > data.len() { .None } else { .Some(std.bytes.load_u16_be(data, at)) }
+}
+
+pub fn le32(data: Vec<u8>, at: u64) -> Option<u32> {
+    if at + 4 > data.len() { .None } else { .Some(std.bytes.load_u32_le(data, at)) }
+}
+
+pub fn le16(data: Vec<u8>, at: u64) -> Option<u16> {
+    if at + 2 > data.len() { .None } else { .Some(std.bytes.load_u16_le(data, at)) }
+}
+
+/// A decimal number, unless it's infinite or not a number.
+pub fn be_decimal(data: Vec<u8>, at: u64) -> Option<f32> { finite(std.f32.from_bits(be32(data, at)?)) }
+
+pub fn le_decimal(data: Vec<u8>, at: u64) -> Option<f32> { finite(std.f32.from_bits(le32(data, at)?)) }
+
+pub fn be_point(data: Vec<u8>, at: u64) -> Option<[f32; 3]> {
+    .Some([be_decimal(data, at)?, be_decimal(data, at + 4)?, be_decimal(data, at + 8)?])
+}
+
+priv fn finite(value: f32) -> Option<f32> { if value.is_finite() { .Some(value) } else { .None } }
+
+/// Some bytes, if all of them are there.
+pub fn part(data: Vec<u8>, from: u64, size: u64) -> Option<Vec<u8>> {
+    if from + size > data.len() { return .None }
+    .Some(data.slice(from, from + size))
+}
+
+pub fn has_at(data: Vec<u8>, at: u64, wanted: str) -> bool {
+    at + wanted.len() <= data.len() && data.view_range(at, at + wanted.len()) == std.bytes.of_str(wanted)
+}
+
+/// The text that starts at a place and ends before a zero.
+pub fn text_in(data: Vec<u8>, at: u64) -> Option<str> {
+    for end in at..data.len() {
+        if data[end] == 0 { return .Some(std.text.from_utf8_lossy(data.view_range(at, end))) }
+    }
+    .None
+}
+
+/// The next multiple of `of`.
+pub fn round_up(number: u64, of: u64) -> u64 { (number + of - 1) / of * of }

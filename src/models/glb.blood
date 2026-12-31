@@ -1,0 +1,202 @@
+namespace skylauncher.models
+
+// Saves a character as a 3D model, in the binary form of the standard glTF format. That's the
+// format of the models that come with Skylauncher too.
+
+@derive(std.Json)
+priv struct GlbAsset { generator: str, version: str }
+
+@derive(std.Json)
+priv struct GlbScene { nodes: Vec<u64> }
+
+@derive(std.Json)
+priv struct GlbNode { mesh: u64 }
+
+@derive(std.Json)
+priv struct GlbMesh { primitives: Vec<GlbShape> }
+
+@derive(std.Json)
+priv struct GlbShape { attributes: GlbAttributes, indices: u64, material: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "SCREAMING_SNAKE_CASE")
+priv struct GlbAttributes { normal: u64, position: u64, texcoord_0: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbMaterial {
+    alpha_cutoff: f64
+    alpha_mode: str
+    double_sided: bool
+    pbr_metallic_roughness: GlbColor
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbColor { base_color_factor: Vec<f64>, base_color_texture: GlbIndex, metallic_factor: f64 }
+
+@derive(std.Json)
+priv struct GlbIndex { index: u64 }
+
+@derive(std.Json)
+priv struct GlbTexture { source: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbImage { buffer_view: u64, mime_type: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbBuffer { byte_length: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbView { buffer: u64, byte_length: u64, byte_offset: u64 }
+
+/// A list of numbers. Only those with a place for each corner have the lowest and highest.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbAccessor {
+    buffer_view: u64
+    component_type: u64
+    count: u64
+    max: Option<Vec<f64>>
+    min: Option<Vec<f64>>
+    type: str
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbFile {
+    accessors: Vec<GlbAccessor>
+    asset: GlbAsset
+    buffer_views: Vec<GlbView>
+    buffers: Vec<GlbBuffer>
+    images: Vec<GlbImage>
+    materials: Vec<GlbMaterial>
+    meshes: Vec<GlbMesh>
+    nodes: Vec<GlbNode>
+    scene: u64
+    scenes: Vec<GlbScene>
+    textures: Vec<GlbTexture>
+}
+
+// What the format calls 32-bit decimals and whole numbers.
+priv const DECIMALS: u64 = 5126
+priv const WHOLE: u64 = 5125
+
+/// The data, and the lists that say where everything in it is.
+priv struct GlbData {
+    bytes: Vec<u8> = []
+    views: Vec<GlbView> = []
+    accessors: Vec<GlbAccessor> = []
+}
+
+priv fn GlbData.add(mut data: GlbData, bytes: Vec<u8>) -> u64 {
+    data.bytes.resize_u8(round_up(data.bytes.len(), 4), 0)
+    data.views.push(.{ buffer: 0, byte_length: bytes.len(), byte_offset: data.bytes.len() })
+    data.bytes.append_copy(bytes)
+    data.views.len() - 1
+}
+
+/// `size` numbers of each corner.
+priv fn GlbData.add_corners(mut data: GlbData, values: Vec<f32>, size: u64) -> Option<u64> {
+    if values.is_empty() || !values.all({ it => it.is_finite() }) { return .None }
+    let low = values.slice(0, size)
+    let high = values.slice(0, size)
+    let bytes: Vec<u8> = Vec.with_capacity(values.len() * 4)
+    for at in 0..values.len() {
+        let part = at % size
+        low[part] = std.f32.min(low[part], values[at])
+        high[part] = std.f32.max(high[part], values[at])
+        bytes.push_u32_le(values[at].to_bits())
+    }
+    let buffer_view = data.add(bytes)
+    data.accessors.push(.{
+        buffer_view
+        component_type: DECIMALS
+        count: values.len() / size
+        max: .Some([it.to_f64() for it in high])
+        min: .Some([it.to_f64() for it in low])
+        type: "VEC$size"
+    })
+    .Some(data.accessors.len() - 1)
+}
+
+priv fn GlbData.add_triangles(mut data: GlbData, triangles: Vec<[u32; 3]>) -> u64 {
+    let bytes: Vec<u8> = Vec.with_capacity(triangles.len() * 12)
+    for triangle in triangles { for corner in triangle { bytes.push_u32_le(corner) } }
+    let buffer_view = data.add(bytes)
+    data.accessors.push(.{ buffer_view, component_type: WHOLE, count: triangles.len() * 3, max: .None, min: .None, type: "SCALAR" })
+    data.accessors.len() - 1
+}
+
+/// `None` if there's nothing in it, or if it's damaged.
+pub fn save(parts: [Part]) -> Option<Vec<u8>> {
+    if parts.is_empty() { return .None }
+    let data = GlbData {}
+    let shapes: Vec<GlbShape> = []
+    let materials: Vec<GlbMaterial> = []
+    let images: Vec<GlbImage> = []
+    // For each picture, the first part that has it.
+    let first_with: Vec<u64> = []
+    for number in 0..parts.len() {
+        let part = parts[number]
+        let known = first_with.find_index({ it => parts[it].texture == part.texture })
+        let picture = known ?? images.len()
+        if known is .None {
+            first_with.push(number)
+            let buffer_view = data.add(png(part.texture.width, part.texture.height, part.texture.pixels))
+            images.push(.{ buffer_view, mime_type: "image/png" })
+        }
+        let positions: Vec<f32> = []
+        let facings: Vec<f32> = []
+        let textures: Vec<f32> = []
+        for corner in part.corners {
+            for it in corner.position { positions.push(it) }
+            for it in corner.facing { facings.push(it) }
+            for it in corner.texture { textures.push(it) }
+        }
+        let position = data.add_corners(positions, 3)?
+        let normal = data.add_corners(facings, 3)?
+        let texcoord_0 = data.add_corners(textures, 2)?
+        shapes.push(.{ attributes: .{ normal, position, texcoord_0 }, indices: data.add_triangles(part.triangles), material: number })
+        let factor: Vec<f64> = [std.f32.clamp(it, 0.0, 1.0).to_f64() for it in part.tint]
+        factor.push(1.0)
+        materials.push(.{
+            alpha_cutoff: HOLE.to_f64()
+            alpha_mode: "MASK"
+            double_sided: true
+            pbr_metallic_roughness: .{ base_color_factor: factor, base_color_texture: .{ index: picture }, metallic_factor: 0.0 }
+        })
+    }
+    let GlbData { bytes, views, accessors } = move data
+    bytes.resize_u8(round_up(bytes.len(), 4), 0)
+    let about = std.json.encode(GlbFile {
+        accessors: move accessors
+        asset: .{ generator: "Skylauncher", version: "2.0" }
+        buffer_views: move views
+        buffers: [.{ byte_length: bytes.len() }]
+        textures: [GlbTexture { source: at } for at in 0..images.len()]
+        images: move images
+        materials: move materials
+        meshes: [.{ primitives: move shapes }]
+        nodes: [.{ mesh: 0 }]
+        scene: 0
+        scenes: [.{ nodes: [0] }]
+    })
+    while about.len() % 4 != 0 { about.push(" ") }
+
+    let whole = 12 + 8 + about.len() + 8 + bytes.len()
+    let file: Vec<u8> = Vec.with_capacity(whole)
+    file.push_bytes(std.bytes.of_str("glTF"))
+    file.push_u32_le(2)
+    file.push_u32_le(whole.to_u32())
+    file.push_u32_le(about.len().to_u32())
+    file.push_bytes(std.bytes.of_str("JSON"))
+    file.push_bytes(std.bytes.of_str(about))
+    file.push_u32_le(bytes.len().to_u32())
+    file.push_bytes(std.bytes.of_str("BIN\0"))
+    file.append_copy(bytes)
+    .Some(file)
+}
