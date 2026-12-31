@@ -1,0 +1,86 @@
+namespace skylauncher.portal
+
+pub const BLOCK_SIZE: u64 = 16
+pub const BLOCK_COUNT: u64 = 64
+pub const FIGURE_SIZE: u64 = BLOCK_SIZE * BLOCK_COUNT
+/// Where the number of the character is, in two bytes with the lowest first.
+pub const CHARACTER_AT: u64 = BLOCK_SIZE
+/// Where the number of the character's version is, in the same way.
+pub const VERSION_AT: u64 = BLOCK_SIZE + 12
+
+/// A figure's memory, kept in a `.sky` file that the game reads and writes.
+pub struct Figure {
+    pub path: str
+    priv data: Vec<u8>
+}
+
+pub fn Figure.load(path: str) -> Figure needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let data = std.sys.Fs.read(path) catch {
+        error => fail skylauncher.problem("That figure couldn't be read: ${skylauncher.reason(error)}")
+    }
+    if data.len() != FIGURE_SIZE {
+        fail skylauncher.problem("That figure's file is damaged: it's the wrong size.")
+    }
+    Figure { path: path.clone(), data: move data }
+}
+
+pub fn Figure.character(figure: Figure) -> u16 { number_at(figure.data.view_of(), CHARACTER_AT) }
+
+pub fn Figure.version(figure: Figure) -> u16 { number_at(figure.data.view_of(), VERSION_AT) }
+
+pub fn number_at(data: [u8], at: u64) -> u16 {
+    data[at].to_u16() | data[at + 1].to_u16() << 8
+}
+
+pub fn Figure.block(figure: Figure, number: u64) -> Vec<u8> {
+    figure.data.slice(number * BLOCK_SIZE, (number + 1) * BLOCK_SIZE)
+}
+
+/// Saves to disk first, so the game is only told about saves that really happened.
+pub fn Figure.write_block(
+    mut figure: Figure,
+    number: u64,
+    block: [u8],
+) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let data = figure.data.clone()
+    data.copy_from_slice(number * BLOCK_SIZE, block, 0, BLOCK_SIZE)
+    replace_file(figure.path, data.view_of())?
+    figure.data = move data
+}
+
+/// Writes a complete copy beside the file and swaps it in, so that a crash or power cut
+/// leaves either the old figure or the new one, never half of each.
+priv fn replace_file(
+    path: str,
+    data: [u8],
+) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let temporary = "$path.tmp"
+    let result = try {
+        write_through(temporary, data)?
+        move_into_place(temporary, path)?
+    }
+    if result.is_err() { std.sys.Fs.remove(temporary) ?? () }
+    result?
+}
+
+priv fn write_through(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Truncate)?
+    let result = try {
+        std.sys.Fs.write_all(file, data)?
+        std.sys.Fs.sync(file, .Stable)?
+    }
+    let closed = try std.sys.Fs.close(move file)
+    result?
+    closed?
+}
+
+priv fn move_into_place(from: str, to: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    // On Windows a virus scanner or backup can hold the file open for a moment.
+    for _ in 0..5 {
+        match try std.sys.Fs.rename(from, to) {
+            .Err(std.sys.IoError { kind: .Denied, .. }) => std.sys.Clock.sleep(std.time.millis(20)),
+            result => return result?,
+        }
+    }
+    std.sys.Fs.rename(from, to)?
+}

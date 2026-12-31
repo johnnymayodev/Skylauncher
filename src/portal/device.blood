@@ -1,0 +1,301 @@
+namespace skylauncher.portal
+
+pub const SLOT_COUNT: u64 = 16
+pub const REPORT_SIZE: u64 = 32
+
+/// How long a game may go without reading the portal before it counts as gone. Spyro's
+/// Adventure pauses for up to 0.4 seconds while it starts and loads.
+priv const QUIET: u64 = 3_000_000_000
+
+/// What a status report says about one slot. Bit 0 means a figure is there, and bit 1
+/// means that has just changed.
+@derive(Copy, Eq, Show)
+priv enum Presence {
+    Empty,
+    Ready,
+    Removing,
+    Added,
+}
+
+priv fn Presence.bits(presence: Presence) -> u32 {
+    match presence {
+        .Empty => 0,
+        .Ready => 1,
+        .Removing => 2,
+        .Added => 3,
+    }
+}
+
+priv fn Presence.has_figure(presence: Presence) -> bool {
+    presence == .Ready || presence == .Added
+}
+
+priv struct Slot {
+    figure: Option<Figure> = .None
+    /// What the game was last told.
+    reported: Presence = .Empty
+    /// What it still has to be told, one step per report, so it never misses a change.
+    upcoming: Vec<Presence> = []
+}
+
+priv fn Slot.is_occupied(slot: Slot) -> bool {
+    if slot.upcoming.is_empty() { return slot.reported.has_figure() }
+    slot.upcoming[slot.upcoming.len() - 1].has_figure()
+}
+
+priv fn Slot.is_free(slot: Slot) -> bool {
+    slot.reported == .Empty && slot.upcoming.is_empty()
+}
+
+priv fn Slot.holds(slot: Slot, path: str) -> bool {
+    if slot.figure is .Some(figure) { figure.path == path } else { false }
+}
+
+priv fn Slot.report_next(mut slot: Slot) {
+    if slot.upcoming.is_empty() { return }
+    slot.reported = slot.upcoming.remove(0) ?? .Empty
+    if slot.is_free() { slot.figure = .None }
+}
+
+/// The color the game has set.
+@derive(Copy, Eq, Show, Default)
+pub struct Light {
+    pub red: u8
+    pub green: u8
+    pub blue: u8
+}
+
+/// The Portal of Power itself: what is standing on it, and how it answers a game.
+///
+/// Nothing here knows how the messages arrive; `Server` carries them.
+pub struct Portal {
+    priv slots: Vec<Slot>
+    /// Whether a game has switched the portal on. Games don't switch it off when they
+    /// close.
+    priv active: bool = false
+    /// When the game last read it, on the program's clock.
+    priv last_read: Option<u64> = .None
+    priv counter: u8 = 0
+    priv light: Light = Light { red: 0, green: 0, blue: 0 }
+    priv replies: Vec<Vec<u8>> = []
+    priv save_error: Option<str> = .None
+}
+
+/// A figure on the portal, with its slot.
+pub struct Standing {
+    pub slot: u64
+    pub figure: Figure
+}
+
+pub fn Portal.new() -> Portal { Portal { slots: [Slot {} for _ in 0..SLOT_COUNT] } }
+
+pub fn Portal.is_active(portal: Portal) -> bool { portal.active }
+
+/// Whether a game is using the portal right now. A running game never stops reading it.
+pub fn Portal.is_in_use(portal: Portal, now: u64) -> bool {
+    if portal.active && portal.last_read is .Some(read) { now < read + QUIET } else { false }
+}
+
+pub fn Portal.light(portal: Portal) -> Light { portal.light }
+
+/// Why the game's last save didn't reach the figure's file, if it didn't.
+pub fn Portal.save_error(portal: Portal) -> Option<str> { portal.save_error.clone() }
+
+/// The figures standing on the portal, with their slots.
+pub fn Portal.figures(portal: Portal) -> Vec<Standing> {
+    let figures: Vec<Standing> = []
+    for number in 0..SLOT_COUNT {
+        if portal.slots[number].is_occupied() && portal.slots[number].figure is .Some(figure) {
+            figures.push(.{ slot: number, figure: figure.clone() })
+        }
+    }
+    figures
+}
+
+/// Whether any slot still holds this figure, including one that's being lifted.
+pub fn Portal.has_figure(portal: Portal, path: str) -> bool {
+    portal.slots.any({ slot => slot.holds(path) })
+}
+
+/// Puts a figure on the portal and returns its slot.
+pub fn Portal.place(mut portal: Portal, move figure: Figure) -> u64 fails { skylauncher.Problem } {
+    if portal.slots.any({ slot => slot.is_occupied() && slot.holds(figure.path) }) {
+        fail skylauncher.problem("That figure is already on the portal.")
+    }
+    let .Some(number) = portal.slots.find_index({ slot => slot.is_free() }) else {
+        fail skylauncher.problem("The portal is full. Remove a figure first.")
+    }
+    // The same figure may have just been lifted, with the game not told yet. Carry on with
+    // that copy, so two copies can't save over each other.
+    let latest = move figure
+    if portal.slots.find_index({ slot => slot.holds(latest.path) }) is .Some(lifted) {
+        if portal.slots[lifted].figure is .Some(copy_on_portal) { latest = copy_on_portal.clone() }
+        portal.slots[lifted].figure = .None
+    }
+    portal.slots[number].figure = .Some(move latest)
+    if portal.active {
+        portal.slots[number].upcoming = [.Added, .Ready]
+    } else {
+        portal.slots[number].reported = .Ready
+    }
+    portal.save_error = .None
+    number
+}
+
+pub fn Portal.remove(mut portal: Portal, number: u64) fails { skylauncher.Problem } {
+    if number >= SLOT_COUNT || !portal.slots[number].is_occupied() {
+        fail skylauncher.problem("That figure is no longer on the portal.")
+    }
+    if portal.active && portal.slots[number].reported.has_figure() {
+        portal.slots[number].upcoming.push(.Removing)
+        portal.slots[number].upcoming.push(.Empty)
+    } else {
+        // No game has seen this figure, so there's nothing to tell it.
+        portal.slots[number] = Slot {}
+    }
+}
+
+/// Lifts one figure and places another. If the new one can't be placed, nothing moves.
+pub fn Portal.swap(mut portal: Portal, number: u64, move figure: Figure) -> u64 fails { skylauncher.Problem } {
+    if number < SLOT_COUNT && portal.slots[number].is_occupied() && portal.slots[number].holds(figure.path) {
+        return number
+    }
+    // Lifting first would free this slot when no game is watching, but then a refused
+    // figure would leave the portal empty.
+    let placed = portal.place(move figure)?
+    portal.remove(number) catch {
+        error => {
+            portal.remove(placed)?
+            fail error
+        }
+    }
+    placed
+}
+
+/// The portal lost its connection or was switched off by the game. Figures stay on it.
+priv fn Portal.deactivate(mut portal: Portal) {
+    portal.active = false
+    portal.light = Light.default()
+    for number in 0..SLOT_COUNT {
+        if portal.slots[number].is_occupied() {
+            portal.slots[number].reported = .Ready
+            portal.slots[number].upcoming.clear()
+        } else {
+            portal.slots[number] = Slot {}
+        }
+    }
+}
+
+pub fn Portal.unplugged(mut portal: Portal) {
+    portal.deactivate()
+    portal.replies.clear()
+}
+
+/// What the game gets when it next reads: an answer if one is waiting, otherwise a status
+/// report.
+///
+/// Answers must not be held back. Waiting even 22 ms, as Dolphin's own portal does, makes
+/// Spyro's Adventure reset the portal over and over and never read a figure.
+pub fn Portal.next_report(mut portal: Portal, now: u64) -> Vec<u8> {
+    portal.last_read = .Some(now)
+    if portal.replies.is_empty() { return portal.status_report() }
+    portal.replies.remove(0) ?? []
+}
+
+priv fn Portal.status_report(mut portal: Portal) -> Vec<u8> {
+    let presence: u32 = 0
+    for number in 0..SLOT_COUNT {
+        if portal.active { portal.slots[number].report_next() }
+        presence |= portal.slots[number].reported.bits() << (number * 2).to_u32()
+    }
+    let report = report_of([0x53])
+    report.put_u32_le(1, presence)
+    report[5] = portal.counter
+    report[6] = if portal.active { 1 } else { 0 }
+    portal.counter = portal.counter.wrapping_add(1)
+    report
+}
+
+priv fn report_of(bytes: [u8]) -> Vec<u8> {
+    let report = Vec.filled<u8>(REPORT_SIZE, 0)
+    report.copy_from_slice(0, bytes, 0, bytes.len)
+    report
+}
+
+priv fn Portal.reply(mut portal: Portal, bytes: [u8]) { portal.replies.push(report_of(bytes)) }
+
+/// Handles a command from the game. `false` means the portal doesn't understand it.
+pub fn Portal.command(mut portal: Portal, command: [u8]) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let size = command.len
+    if size == 0 { return false }
+    match command[0] {
+        'R' => portal.reply([0x52, 0x02, 0x1b]),
+        'A' if size >= 2 => {
+            if command[1] == 1 { portal.activate() } else { portal.deactivate() }
+            portal.reply([0x41, command[1], 0xff, 0x77])
+        },
+        'C' if size >= 4 => {
+            portal.light = .{ red: command[1], green: command[2], blue: command[3] }
+        },
+        'J' if size >= 5 => {
+            portal.light = .{ red: command[2], green: command[3], blue: command[4] }
+            portal.reply([0x4a])
+        },
+        // Side lights and speaker settings, which this portal doesn't have.
+        'L' | 'S' | 'V' => {},
+        'M' if size >= 2 => portal.reply([0x4d, command[1], 0x00, 0x19]),
+        'Q' if size >= 3 && command[2].to_u64() < BLOCK_COUNT => {
+            portal.query(command[1] & 0xf, command[2])
+        },
+        'W' if size >= 3 + BLOCK_SIZE && command[2].to_u64() < BLOCK_COUNT => {
+            portal.write(command[1] & 0xf, command[2], command[3..3 + BLOCK_SIZE])
+        },
+        _ => return false,
+    }
+    true
+}
+
+priv fn Portal.activate(mut portal: Portal) {
+    if portal.active { return }
+    portal.active = true
+    for number in 0..SLOT_COUNT {
+        if portal.slots[number].is_occupied() { portal.slots[number].upcoming = [.Added, .Ready] }
+    }
+}
+
+/// Whether the game has been told that a figure is in a slot.
+priv fn Portal.shows_figure(portal: Portal, slot: u8) -> bool {
+    portal.slots[slot.to_u64()].reported.has_figure() && portal.slots[slot.to_u64()].figure.is_some()
+}
+
+priv fn Portal.query(mut portal: Portal, slot: u8, block: u8) {
+    let answer: Vec<u8> = [0x51, 0x01, block]
+    if portal.shows_figure(slot) && portal.slots[slot.to_u64()].figure is .Some(figure) {
+        answer[1] = 0x10 | slot
+        answer.append_copy(figure.block(block.to_u64()))
+    }
+    portal.reply(answer.view_of())
+}
+
+priv fn Portal.write(
+    mut portal: Portal,
+    slot: u8,
+    block: u8,
+    data: [u8],
+) needs { std.sys.Fs, std.sys.Clock } {
+    let saved = false
+    if portal.shows_figure(slot) && portal.slots[slot.to_u64()].figure is .Some(standing) {
+        let figure = standing.clone()
+        match try figure.write_block(block.to_u64(), data) {
+            .Ok(_) => {
+                saved = true
+                portal.slots[slot.to_u64()].figure = .Some(move figure)
+                portal.save_error = .None
+            },
+            .Err(error) => {
+                portal.save_error = .Some("The game's progress couldn't be saved to the figure's file: ${skylauncher.reason(error)}")
+            },
+        }
+    }
+    portal.reply([0x57, if saved { 0x10 | slot } else { 0x01 }, block])
+}

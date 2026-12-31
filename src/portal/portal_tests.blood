@@ -1,0 +1,467 @@
+// Plays the part of the PC's USB stack, and then of the game, over a real connection.
+namespace skylauncher.portal
+
+priv struct Reply {
+    sequence: u32
+    status: u32
+    data: Vec<u8>
+}
+
+priv linear struct Host {
+    stream: std.os.Fd
+    received: std.bytes.Bytes
+    sequence: u32
+    /// Replies that arrived while waiting for another one.
+    replies: Vec<Reply>
+    /// Sends everything in small pieces, as a network may.
+    fragmented: bool
+    /// Which requests expect data back, because replies don't say.
+    reads: Vec<u32>
+}
+
+/// Connects and sends the start of a conversation.
+priv fn ask_server(port: u16, code: u16, bus_id: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let stream = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    let request: Vec<u8> = [0x01, 0x11]
+    request.push_u16_be(code)
+    request.push_u32_be(0)
+    if !bus_id.is_empty() {
+        request.push_str(bus_id)
+        request.resize_u8(IMPORT_SIZE, 0)
+    }
+    std.sys.Net.send(stream, request.view_of()) ?? ()
+    move stream
+}
+
+/// Takes exactly `size` bytes, or none if the other side hung up.
+priv fn take(stream: std.os.Fd, mut received: std.bytes.Bytes, size: u64) -> Vec<u8> needs { std.sys.Net } {
+    while received.len() < size {
+        if (std.sys.Net.recv_upto(stream, mut received, 4096) ?? 0) == 0 { return [] }
+    }
+    let taken = owned(received.view_range(0, size))
+    received.consume(size)
+    taken
+}
+
+priv fn be32(data: Vec<u8>, at: u64) -> u32 { std.bytes.load_u32_be(data.view_of(), at) }
+
+priv fn Host.attach(port: u16) -> Option<Host> needs { std.sys.Net } {
+    let stream = ask_server(port, IMPORT_REQUEST, BUS_ID) catch { std.sys.IoError { .. } => return .None }
+    let received = std.bytes.Bytes.new()
+    if be32(take(stream, mut received, 8), 4) != 0 {
+        std.sys.Net.close_quiet(move stream)
+        return .None
+    }
+    assert take(stream, mut received, 312).slice(300, 304) == [0x14, 0x30, 0x01, 0x50]
+    .Some(Host { stream: move stream, received: move received, sequence: 0, replies: [], fragmented: false, reads: [] })
+}
+
+priv fn attach(port: u16) -> Host needs { std.sys.Net } fails { skylauncher.Problem } {
+    match move Host.attach(port) {
+        .Some(host) => move host,
+        .None => fail skylauncher.problem("The portal wasn't free."),
+    }
+}
+
+priv fn Host.close(move host: Host) needs { std.sys.Net } {
+    let Host { stream, received: _, sequence: _, replies: _, fragmented: _, reads: _ } = move host
+    std.sys.Net.close_quiet(move stream)
+}
+
+priv fn Host.send(host: Host, fields: Vec<u32>, setup: Vec<u8>, data: [u8]) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let message: Vec<u8> = []
+    for field in fields { message.push_u32_be(field) }
+    message.resize_u8(40, 0)
+    message.append_copy(setup)
+    message.push_bytes(data)
+    let piece = if host.fragmented { 7 } else { message.len() }
+    loop (at: u64 = 0) {
+        if at >= message.len() { break }
+        std.sys.Net.send(host.stream, message.view_range(at, std.num.min(at + piece, message.len())))?
+        if host.fragmented { std.sys.Clock.sleep(std.time.millis(1)) }
+        continue(at + piece)
+    }
+}
+
+/// Asks for data from an endpoint.
+priv fn Host.ask(mut host: Host, endpoint: u32, length: u32, setup: Vec<u8>) -> u32 needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    host.sequence += 1
+    host.reads.push(host.sequence)
+    host.send([1, host.sequence, 0x10001, 1, endpoint, 0, length], setup, [])?
+    host.sequence
+}
+
+/// Delivers data to an endpoint.
+priv fn Host.deliver(mut host: Host, endpoint: u32, data: [u8], setup: Vec<u8>) -> u32 needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    host.sequence += 1
+    host.send([1, host.sequence, 0x10001, 0, endpoint, 0, data.len().to_u32()], setup, data)?
+    host.sequence
+}
+
+priv fn Host.cancel(mut host: Host, sequence: u32) -> u32 needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    host.sequence += 1
+    host.send([2, host.sequence, 0x10001, 0, 0, sequence, 0], Vec.zeroed_u8(8), [])?
+    host.sequence
+}
+
+priv fn Host.wait(mut host: Host, sequence: u32) -> Reply needs { std.sys.Net } {
+    loop {
+        if host.replies.find_index({ reply => reply.sequence == sequence }) is .Some(at) {
+            break host.replies.swap_remove(at) ?? Reply { sequence, status: 1, data: [] }
+        }
+        let header = take(host.stream, mut host.received, 48)
+        assert header.len() == 48
+        let answered = be32(header, 4)
+        let length = if host.reads.contains(answered) { be32(header, 24).to_u64() } else { 0 }
+        host.replies.push(.{
+            sequence: answered,
+            status: be32(header, 20),
+            data: take(host.stream, mut host.received, length),
+        })
+    }
+}
+
+/// Sends a game's command and returns its status.
+priv fn Host.command(mut host: Host, command: [u8]) -> u32 needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let sequence = host.deliver(0, command, [0x21, 9, 0, 2, 0, 0, command.len().to_u8(), 0])?
+    host.wait(sequence).status
+}
+
+priv fn Host.report(mut host: Host) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let sequence = host.ask(1, 32, Vec.zeroed_u8(8))?
+    host.wait(sequence).data
+}
+
+/// Answers have to come on the very next read.
+priv fn Host.answer_to(mut host: Host, command: [u8]) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    assert host.command(command)? == 0
+    let answer = host.report()?
+    assert answer[0] == command[0]
+    answer
+}
+
+priv fn Host.activate(mut host: Host) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    assert host.answer_to([0x41, 1])?.slice(0, 4) == [0x41, 1, 0xff, 0x77]
+}
+
+/// What the slot goes through until it reaches `end`.
+priv fn Host.presence_until(mut host: Host, slot: u64, end: u32) -> Vec<u32> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let seen: Vec<u32> = []
+    for _ in 0..100 {
+        let now = presence(host.report()?, slot)
+        if seen.is_empty() || seen[seen.len() - 1] != now { seen.push(now) }
+        if now == end { break }
+    }
+    seen
+}
+
+priv linear struct Setup {
+    dir: std.r#test.TempDir
+    service: PortalService
+    server: Server
+}
+
+priv fn setup() -> Setup needs {
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Threads,
+    std.sys.Env,
+} fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.new()?
+    let _ = skylauncher.test_support.write_figure(dir.path(), "Spyro", 0x10) ?? ""
+    let _ = skylauncher.test_support.write_figure(dir.path(), "Gill Grunt", 0x0e) ?? ""
+    let _ = skylauncher.test_support.write_figure(dir.path(), "Trigger Happy", 0x13) ?? ""
+    let service = PortalService.new()
+    match move try Server.start(service.hub, service.news) {
+        .Ok(server) => Setup { dir: move dir, service: move service, server: move server },
+        .Err(error) => {
+            dir.close_quiet()
+            service.close()
+            fail error
+        },
+    }
+}
+
+priv fn Setup.close(move setup: Setup) needs { std.sys.Net, std.sys.Fs } {
+    let Setup { dir, service, server } = move setup
+    server.stop()
+    service.close()
+    dir.close_quiet()
+}
+
+priv fn Setup.figure(setup: Setup, name: str) -> str { skylauncher.paths.join(setup.dir.path(), "$name.sky") }
+
+priv fn Setup.connection(setup: Setup) -> Connection needs { std.sys.Clock } { setup.service.state().connection }
+
+priv fn Setup.wait_until_unplugged(setup: Setup) needs { std.sys.Clock } {
+    for _ in 0..1000 {
+        if setup.connection() == .Unplugged { return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    assert false
+}
+
+/// What a server sends to a program that asks for something and never says more.
+priv fn first_answer(port: u16, code: u16, bus_id: str, size: u64) -> Vec<u8> needs { std.sys.Net } fails { std.sys.IoError } {
+    let stream = ask_server(port, code, bus_id)?
+    let received = std.bytes.Bytes.new()
+    let answer = take(stream, mut received, size)
+    std.sys.Net.close_quiet(move stream)
+    answer
+}
+
+test "the driver finds and attaches one portal" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let setup = setup()?
+        defer setup.close()
+        let port = setup.server.port
+        let list = first_answer(port, LIST_REQUEST, "", 328)?
+        assert be32(list, 4) == 0
+        assert be32(list, 8) == 1
+        assert list.slice(312, 316) == [0x14, 0x30, 0x01, 0x50]
+        assert be32(first_answer(port, IMPORT_REQUEST, "9-9", 8)?, 4) != 0
+
+        let host = attach(port)?
+        let connection = setup.connection()
+        // Only one at a time.
+        let second = first_answer(port, IMPORT_REQUEST, BUS_ID, 8) ?? []
+        host.close()
+        assert connection == .Connected
+        assert be32(second, 4) != 0
+        setup.wait_until_unplugged()
+    }
+}
+
+test "the PC sets up the device" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let setup = setup()?
+        defer setup.close()
+        let host = attach(setup.server.port)?
+        defer host.close()
+        let descriptor = host.ask(0, 64, [0x80, 6, 0, 1, 0, 0, 64, 0])?
+        assert host.wait(descriptor).data.len() == 18
+        // Cut to what was asked for.
+        let start = host.ask(0, 9, [0x80, 6, 0, 2, 0, 0, 9, 0])?
+        assert host.wait(start).data.len() == 9
+        let unknown = host.ask(0, 10, [0x80, 6, 0, 6, 0, 0, 10, 0])?
+        assert host.wait(unknown).status == STALLED
+        let configure = host.deliver(0, [], [0, 9, 1, 0, 0, 0, 0, 0])?
+        assert host.wait(configure).status == 0
+        assert host.command([0x7a, 0])? == STALLED
+        let sound = host.deliver(2, Vec.zeroed_u8(64).view_of(), Vec.zeroed_u8(8))?
+        assert host.wait(sound).status == 0
+    }
+}
+
+test "a game plays with figures" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let setup = setup()?
+        defer setup.close()
+        let host = attach(setup.server.port)?
+        defer host.close()
+        host.activate()?
+        let _ = host.command([0x43, 1, 2, 3])?
+        let state = setup.service.state()
+        assert state.in_game
+        assert state.light == .Some(Light { red: 1, green: 2, blue: 3 })
+
+        let spyro = setup.figure("Spyro")
+        setup.service.place(spyro)?
+        assert host.presence_until(0, 1)? == [3, 1]
+        let expected = std.sys.Fs.read(spyro)?
+        for block in 0..BLOCK_COUNT {
+            let answer = host.answer_to([0x51, 0x10, block.to_u8()])?
+            assert answer.slice(1, 3) == [0x10, block.to_u8()]
+            assert answer.slice(3, 19) == expected.slice(block * 16, block * 16 + 16)
+        }
+
+        assert host.answer_to(SAVE)?.slice(0, 3) == [0x57, 0x10, 9]
+        expected.copy_from_slice(144, SAVE[3..19], 0, 16)
+        assert std.sys.Fs.read(spyro)? == expected
+
+        setup.service.place(setup.figure("Trigger Happy"))?
+        let _ = host.presence_until(1, 1)?
+        assert setup.service.state().figures.len() == 2
+        setup.service.remove(1)?
+        assert host.presence_until(1, 0)? == [2, 0]
+    }
+}
+
+test "quick swaps always show the right figure" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let setup = setup()?
+        defer setup.close()
+        let host = attach(setup.server.port)?
+        defer host.close()
+        host.activate()?
+        setup.service.place(setup.figure("Spyro"))?
+        for turn in 0..10 {
+            let is_even = turn % 2 == 0
+            let name = if is_even { "Gill Grunt" } else { "Spyro" }
+            setup.service.swap(setup.service.state().figures[0].slot, setup.figure(name))?
+            // One figure in, one figure out.
+            let shown = setup.service.state().figures
+            assert shown.len() == 1
+            assert shown[0].name == name
+            let slot = shown[0].slot
+            let seen = host.presence_until(slot, 1)?
+            assert seen[seen.len() - 1] == 1
+            let answer = host.answer_to([0x51, 0x10 | slot.to_u8(), 1])?
+            assert answer[3] == if is_even { 0x0e } else { 0x10 }
+        }
+    }
+}
+
+test "a waiting read can be cancelled" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let setup = setup()?
+        defer setup.close()
+        let host = attach(setup.server.port)?
+        defer host.close()
+        host.activate()?
+        let cancelled: u64 = 0
+        for _ in 0..200 {
+            let read = host.ask(1, 32, Vec.zeroed_u8(8))?
+            let cancel = host.cancel(read)?
+            let status = host.wait(cancel).status
+            let is_answered = host.replies.any({ reply => reply.sequence == read })
+            if status == CANCELLED {
+                cancelled += 1
+                assert !is_answered
+            } else {
+                // The answer won the race, so it must have come first.
+                assert status == 0
+                assert is_answered
+                host.replies.clear()
+            }
+        }
+        assert cancelled > 0
+        // No cancelled read is answered late: the next replies are for new reads.
+        let last = host.sequence
+        let _ = host.report()?
+        assert host.replies.all({ reply => reply.sequence > last })
+    }
+}
+
+test "figures and saves survive unplugging and a slow connection" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let setup = setup()?
+        defer setup.close()
+        let first = attach(setup.server.port)?
+        let is_saved = save_something(setup, mut first) ?? false
+        first.close()
+        assert is_saved
+        setup.wait_until_unplugged()
+        assert !setup.service.state().in_game
+
+        let host = attach(setup.server.port)?
+        defer host.close()
+        host.fragmented = true
+        host.activate()?
+        assert host.presence_until(0, 1)? == [3, 1]
+        assert host.answer_to([0x51, 0x10, 9])?.slice(3, 19) == owned(SAVE[3..19])
+    }
+}
+
+priv fn save_something(setup: Setup, mut host: Host) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, skylauncher.Problem } {
+    host.activate()?
+    setup.service.place(setup.figure("Spyro"))?
+    let _ = host.presence_until(0, 1)?
+    host.answer_to(SAVE)?[1] == 0x10
+}
+
+test "stopping the server unplugs the portal" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let Setup { dir, service, server } = move setup()?
+        defer dir.close_quiet()
+        defer service.close()
+        let attached = try attach_for_a_while(service, move server)
+        let (connection, left) = attached?
+        assert connection == .Unplugged
+        assert left.is_empty()
+    }
+}
+
+/// Stops the server while the driver is attached, and returns what both then notice.
+priv fn attach_for_a_while(
+    service: PortalService,
+    move server: Server,
+) -> (Connection, Vec<u8>) needs { std.sys.Net, std.sys.Clock } fails { skylauncher.Problem } {
+    match move Host.attach(server.port) {
+        .Some(found) => {
+            let host = move found
+            server.stop()
+            // At once, or plugging in again right away would do nothing.
+            let connection = service.state().connection
+            let left = take(host.stream, mut host.received, 1)
+            host.close()
+            (connection, left)
+        },
+        .None => {
+            server.stop()
+            fail skylauncher.problem("The portal couldn't be attached.")
+        },
+    }
+}
+
+/// Keeps every state that is reported.
+priv fn watch(service: PortalService, states: std.sync.Channel<PortalState>) needs { std.sys.Clock } {
+    service.watch { state => let _ = states.try_send(state.clone()) }
+}
+
+test "the app hears about changes once" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        let Setup { dir, service, server } = move setup()?
+        defer dir.close_quiet()
+        defer service.close()
+        defer server.stop()
+        let states = std.sync.Channel.new<PortalState>(100)
+        let placed = try service.place(skylauncher.paths.join(dir.path(), "Spyro.sky"))
+        let heard: Vec<PortalState> = []
+        scope {
+            let watching = fork { watch(service, states) }
+            if states.recv_timeout(5_000_000_000) is .Ok(state) { heard.push(state) }
+            service.changed()
+            if states.recv_timeout(400_000_000) is .Ok(state) { heard.push(state) }
+            service.stop_watching()
+            watching.join_ok()
+        }
+        std.sync.Channel.release(move states)
+        placed?
+        assert heard.len() == 1
+        assert heard[0].figures[0].name == "Spyro"
+    }
+}
+
+test "the app hears when a game closes" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        let Setup { dir, service, server } = move setup()?
+        defer dir.close_quiet()
+        defer service.close()
+        defer server.stop()
+        let host = attach(server.port)?
+        defer host.close()
+        host.activate()?
+        let _ = host.command([0x43, 1, 2, 3])?
+        let states = std.sync.Channel.new<PortalState>(100)
+        let heard: Vec<PortalState> = []
+        scope {
+            let watching = fork { watch(service, states) }
+            if states.recv_timeout(5_000_000_000) is .Ok(state) { heard.push(state) }
+            // A closed game says nothing. It only stops reading, and the portal stays
+            // plugged in.
+            if states.recv_timeout(10_000_000_000) is .Ok(state) { heard.push(state) }
+            service.stop_watching()
+            watching.join_ok()
+        }
+        std.sync.Channel.release(move states)
+        assert heard.len() == 2
+        assert heard[0].in_game
+        assert heard[0].light == .Some(Light { red: 1, green: 2, blue: 3 })
+        assert !heard[1].in_game
+        assert heard[1].light == .None
+        assert heard[1].connection == .Connected
+    }
+}

@@ -1,0 +1,120 @@
+namespace skylauncher.portal
+
+/// The portal as a USB device: its descriptors and the requests a PC sends to control it.
+pub const VENDOR_ID: u16 = 0x1430
+pub const PRODUCT_ID: u16 = 0x0150
+
+priv const DEVICE: [u8; 18] = [
+    18, 1, 0x00, 0x02, 0, 0, 0, 64, 0x30, 0x14, 0x50, 0x01, 0x00, 0x01, 1, 2, 0, 1,
+]
+/// One vendor-defined HID collection with 32-byte input and output reports.
+priv const HID_REPORT: [u8; 29] = [
+    0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x19, 0x01, 0x29, 0x40, 0x15, 0x00, 0x26, 0xff, 0x00,
+    0x75, 0x08, 0x95, 0x20, 0x81, 0x00, 0x19, 0x01, 0x29, 0xff, 0x91, 0x00, 0xc0,
+]
+priv const HID: [u8; 9] = [9, 0x21, 0x11, 0x01, 0, 1, 0x22, 29, 0]
+priv const LANGUAGES: [u8; 4] = [4, 3, 0x09, 0x04]
+priv const CONFIGURATION: [u8; 41] = [
+    9, 2, 41, 0, 1, 1, 0, 0x80, 250,
+    // Dolphin ignores the portal unless this says HID (class 3).
+    9, 4, 0, 0, 2, 3, 0, 0, 0,
+    9, 0x21, 0x11, 0x01, 0, 1, 0x22, 29, 0,
+    7, 5, 0x81, 3, 64, 0, 1,
+    7, 5, 0x02, 3, 64, 0, 1,
+]
+
+/// The request code Windows uses to ask for the Microsoft OS descriptors.
+priv const VENDOR_REQUEST: u8 = 0x20
+
+/// The text has to be plain ASCII.
+priv fn push_utf16(mut bytes: Vec<u8>, text: str) {
+    for letter in std.bytes.of_str(text) { bytes.push_u16_le(letter.to_u16()) }
+}
+
+pub fn owned(bytes: [u8]) -> Vec<u8> {
+    let copy_of_bytes: Vec<u8> = []
+    copy_of_bytes.push_bytes(bytes)
+    copy_of_bytes
+}
+
+priv fn name_descriptor(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = [0, 3]
+    push_utf16(mut bytes, text)
+    bytes[0] = bytes.len().to_u8()
+    bytes
+}
+
+/// Microsoft OS 1.0 descriptors. They make Windows use its own WinUSB driver for the
+/// portal, so users don't have to replace the driver with a tool like Zadig.
+priv fn microsoft_os_string() -> Vec<u8> {
+    let bytes = name_descriptor("MSFT100")
+    bytes.push(VENDOR_REQUEST)
+    bytes.push(0)
+    bytes[0] = bytes.len().to_u8()
+    bytes
+}
+
+priv fn microsoft_compatible_id() -> Vec<u8> {
+    let descriptor: Vec<u8> = [40, 0, 0, 0, 0x00, 0x01, 4, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    descriptor.push_str("WINUSB")
+    descriptor.resize_u8(40, 0)
+    descriptor
+}
+
+priv fn microsoft_properties() -> Vec<u8> {
+    let name: Vec<u8> = []
+    push_utf16(mut name, "DeviceInterfaceGUIDs\0")
+    let data: Vec<u8> = []
+    push_utf16(mut data, "{5C1B6E0B-7E5A-4B7E-9C0B-51A7A0C41E50}\0\0")
+    let property_length = (14 + name.len() + data.len()).to_u32()
+    let descriptor: Vec<u8> = []
+    descriptor.push_u32_le(10 + property_length)
+    descriptor.append_copy([0x00, 0x01, 5, 0, 1, 0])
+    descriptor.push_u32_le(property_length)
+    descriptor.push_u32_le(7) // REG_MULTI_SZ
+    descriptor.push_u16_le(name.len().to_u16())
+    descriptor.append_copy(name)
+    descriptor.push_u32_le(data.len().to_u32())
+    descriptor.append_copy(data)
+    descriptor
+}
+
+/// Handles a control request. Returns the data to send back, which is empty for a request
+/// that only delivers something, or `None` to refuse it.
+pub fn control(
+    mut portal: Portal,
+    setup: [u8],
+    data: [u8],
+) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Clock } {
+    let done: Option<Vec<u8>> = .Some([])
+    match (setup[0], setup[1]) {
+        (0x80, 6) => match (setup[3], setup[2]) {
+            (1, _) => .Some(owned(DEVICE)),
+            (2, _) => .Some(owned(CONFIGURATION)),
+            (3, 0) => .Some(owned(LANGUAGES)),
+            (3, 1) => .Some(name_descriptor("Skylauncher")),
+            (3, 2) => .Some(name_descriptor("Skylauncher Portal")),
+            (3, 0xee) => .Some(microsoft_os_string()),
+            _ => .None,
+        },
+        (0x81, 6) => match setup[3] {
+            0x21 => .Some(owned(HID)),
+            0x22 => .Some(owned(HID_REPORT)),
+            _ => .None,
+        },
+        (0xc0 | 0xc1, VENDOR_REQUEST) => match setup[4] {
+            4 => .Some(microsoft_compatible_id()),
+            5 => .Some(microsoft_properties()),
+            _ => .None,
+        },
+        // Status, configuration and interface.
+        (0x80 | 0x81 | 0x82, 0) => .Some([0, 0]),
+        (0x80, 8) => .Some([1]),
+        (0x81, 10) => .Some([0]),
+        // Set address, configuration, interface, clear a halted endpoint, idle, protocol.
+        (0x00, 5 | 9) | (0x01, 11) | (0x02, 1) | (0x21, 10 | 11) => done,
+        // A HID output report is how games send the portal its commands.
+        (0x21, 9) => if portal.command(data) { done } else { .None },
+        _ => .None,
+    }
+}

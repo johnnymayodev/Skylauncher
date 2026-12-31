@@ -1,0 +1,264 @@
+namespace skylauncher.portal
+
+priv fn figure(dir: std.r#test.TempDir, name: str) -> Figure needs { std.sys.Fs } fails { std.sys.IoError, skylauncher.Problem } {
+    let path = skylauncher.paths.join(dir.path(), "$name.sky")
+    if !std.sys.Fs.exists(path)? {
+        let _ = skylauncher.test_support.write_figure(dir.path(), name, name.len().to_u16())?
+    }
+    Figure.load(path)?
+}
+
+priv fn active_portal() -> Portal needs { std.sys.Fs, std.sys.Clock } {
+    let portal = Portal.new()
+    assert portal.command([0x41, 1])
+    assert starts(portal.next_report(0), [0x41, 1, 0xff, 0x77])
+    portal
+}
+
+priv fn starts(report: Vec<u8>, bytes: [u8]) -> bool {
+    assert report.len() == REPORT_SIZE
+    report.slice(0, bytes.len()) == owned(bytes)
+}
+
+priv fn presence(report: Vec<u8>, slot: u64) -> u32 {
+    assert report[0] == 'S'
+    std.bytes.load_u32_le(report.view_of(), 1) >> (slot * 2).to_u32() & 3
+}
+
+priv fn next(mut portal: Portal, slot: u64) -> u32 { presence(portal.next_report(0), slot) }
+
+/// A game's request to fill block 9 of the figure in the first slot with sevens.
+priv const SAVE: [u8; 19] = [0x57, 0x10, 9, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
+
+test "the game can start the portal" {
+    provide { std.sys.Host } {
+        let portal = Portal.new()
+        assert portal.command([0x52, 0])
+        assert starts(portal.next_report(0), [0x52, 0x02, 0x1b])
+        assert portal.next_report(0)[6] == 0
+
+        assert portal.command([0x41, 1])
+        assert starts(portal.next_report(0), [0x41, 0x01, 0xff, 0x77])
+        let first = portal.next_report(0)
+        let second = portal.next_report(0)
+        assert first[0] == 'S'
+        assert first[6] == 1
+        assert second[5] == first[5].wrapping_add(1)
+
+        assert portal.command([0x4d, 1])
+        assert starts(portal.next_report(0), [0x4d, 1, 0, 0x19])
+    }
+}
+
+test "the game sets the light" {
+    provide { std.sys.Host } {
+        let portal = active_portal()
+        assert portal.command([0x43, 1, 2, 3])
+        assert portal.light() == Light { red: 1, green: 2, blue: 3 }
+        // The color needs no answer.
+        assert portal.next_report(0)[0] == 'S'
+        assert portal.command([0x4a, 0, 4, 5, 6, 0, 0])
+        assert portal.light() == Light { red: 4, green: 5, blue: 6 }
+        assert portal.next_report(0)[0] == 'J'
+    }
+}
+
+test "unknown and cut off commands are refused" {
+    provide { std.sys.Host } {
+        let portal = active_portal()
+        let commands: Vec<Vec<u8>> = [
+            [],
+            [0x7a, 0],
+            [0x41],
+            [0x43, 1, 2],
+            [0x51, 0x10, 64],
+            [0x57, 0x10, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            [0x57, 0x10, 9, 1, 2, 3],
+        ]
+        for command in commands { assert !portal.command(command.view_of()) }
+    }
+}
+
+test "the game sees every step of placing and removing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let portal = active_portal()
+        let slot = portal.place(figure(dir, "Spyro")?)?
+        assert [next(mut portal, slot) for _ in 0..3] == [3, 1, 1]
+        portal.remove(slot)?
+        assert [next(mut portal, slot) for _ in 0..3] == [2, 0, 0]
+    }
+}
+
+test "answers go out on the very next read" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let portal = active_portal()
+        let slot = portal.place(figure(dir, "Spyro")?)?
+        let _ = next(mut portal, slot)
+        assert portal.command([0x51, 0x10, 1])
+        assert starts(portal.next_report(0), [0x51, 0x10, 1])
+    }
+}
+
+test "the game reads every block" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let spyro = figure(dir, "Spyro")?
+        let data = std.sys.Fs.read(spyro.path)?
+        let portal = active_portal()
+        let slot = portal.place(move spyro)?
+        let _ = next(mut portal, slot)
+        for block in 0..BLOCK_COUNT {
+            assert portal.command([0x51, 0x10, block.to_u8()])
+            let answer = portal.next_report(0)
+            assert starts(answer, [0x51, 0x10, block.to_u8()])
+            assert answer.slice(3, 19) == data.slice(block * 16, block * 16 + 16)
+        }
+    }
+}
+
+test "reading or writing an empty slot reports an error" {
+    provide { std.sys.Host } {
+        let portal = active_portal()
+        assert portal.command([0x51, 0x1f, 1])
+        assert starts(portal.next_report(0), [0x51, 0x01, 1])
+        assert portal.command([0x57, 0x1f, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        assert starts(portal.next_report(0), [0x57, 0x01, 1])
+        assert portal.save_error() == .None
+    }
+}
+
+test "a save that fails is reported to the game and the user" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let portal = active_portal()
+        let _ = portal.place(figure(dir, "Spyro")?)?
+        let _ = portal.next_report(0)
+
+        let obstacle = skylauncher.paths.join(dir.path(), "Spyro.sky.tmp")
+        std.sys.Fs.make_dir_all(obstacle)?
+        assert portal.command(SAVE)
+        assert starts(portal.next_report(0), [0x57, 0x01, 9])
+        assert portal.save_error().is_some()
+
+        std.sys.Fs.remove_tree(obstacle)?
+        assert portal.command(SAVE)
+        assert starts(portal.next_report(0), [0x57, 0x10, 9])
+        assert portal.save_error() == .None
+    }
+}
+
+test "a figure cannot be placed twice" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let portal = Portal.new()
+        let _ = portal.place(figure(dir, "Spyro")?)?
+        assert (try portal.place(figure(dir, "Spyro")?)).is_err()
+        assert portal.figures().len() == 1
+    }
+}
+
+test "a refused swap leaves the portal as it was" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let portal = active_portal()
+        let _ = portal.place(figure(dir, "Spyro")?)?
+        let _ = portal.place(figure(dir, "Gill Grunt")?)?
+        assert (try portal.swap(0, figure(dir, "Gill Grunt")?)).is_err()
+        assert (try portal.swap(9, figure(dir, "Trigger Happy")?)).is_err()
+        assert [it.slot for it in portal.figures()] == [0, 1]
+        assert portal.swap(0, figure(dir, "Spyro")?)? == 0
+    }
+}
+
+test "swapping works however long the game is paused" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        for is_active in [false, true] {
+            let portal = if is_active { active_portal() } else { Portal.new() }
+            let slot = portal.place(figure(dir, "Spyro")?)?
+            for turn in 0..50 {
+                slot = portal.swap(slot, figure(dir, if turn % 2 == 0 { "Gill Grunt" } else { "Spyro" })?)?
+            }
+            assert portal.figures().len() == 1
+        }
+    }
+}
+
+test "all sixteen slots can be used" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let portal = active_portal()
+        for number in 0..SLOT_COUNT {
+            assert portal.place(figure(dir, "figure $number")?)? == number
+        }
+        assert (try portal.place(figure(dir, "one more")?)).is_err()
+        let _ = portal.next_report(0)
+        assert portal.next_report(0).slice(1, 5) == [0x55, 0x55, 0x55, 0x55]
+    }
+}
+
+test "a figure lifted and put back keeps a save that was under way" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let portal = active_portal()
+        let lifted = portal.place(figure(dir, "Spyro")?)?
+        let _ = portal.next_report(0)
+        let stale = figure(dir, "Spyro")?
+        portal.remove(lifted)?
+        assert portal.command(SAVE)
+        let _ = portal.next_report(0)
+
+        let slot = portal.place(move stale)?
+        while next(mut portal, slot) != 1 {}
+        assert portal.command([0x51, 0x10 | slot.to_u8(), 9])
+        assert portal.next_report(0).slice(3, 19) == Vec.filled<u8>(16, 7)
+    }
+}
+
+test "a game that stops reading is no longer using the portal" {
+    provide { std.sys.Host } {
+        let portal = active_portal()
+        let _ = portal.next_report(1_000)
+        assert portal.is_in_use(1_000 + QUIET - 1)
+        assert !portal.is_in_use(1_000 + QUIET)
+
+        // A paused game carries on where it was, without switching the portal on again.
+        assert portal.next_report(2 * QUIET)[6] == 1
+        assert portal.is_in_use(2 * QUIET)
+    }
+}
+
+test "figures stay through a disconnect and are announced again" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let portal = active_portal()
+        let _ = portal.place(figure(dir, "Spyro")?)?
+        let gone = portal.place(figure(dir, "Gill Grunt")?)?
+        let _ = portal.next_report(0)
+        portal.remove(gone)?
+        assert portal.command([0x51, 0x10, 1])
+        portal.unplugged()
+        assert !portal.is_active()
+        assert portal.figures().len() == 1
+
+        assert portal.command([0x41, 1])
+        // Old answers are dropped.
+        assert portal.next_report(0)[0] == 'A'
+        let report = portal.next_report(0)
+        assert presence(report, 0) == 3
+        assert presence(report, gone) == 0
+        assert next(mut portal, 0) == 1
+    }
+}

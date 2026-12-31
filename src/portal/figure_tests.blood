@@ -1,0 +1,48 @@
+namespace skylauncher.portal
+
+test "a write changes only its block and leaves no temporary file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = skylauncher.test_support.write_figure(dir.path(), "Spyro", 0x10)?
+        let expected = std.sys.Fs.read(path)?
+        let figure = Figure.load(path)?
+
+        figure.write_block(9, std.bytes.of_str("SKYLAUNCHER-SAVE"))?
+
+        expected.copy_from_str(144, "SKYLAUNCHER-SAVE", 0, 16)
+        assert std.sys.Fs.read(path)? == expected
+        assert figure.block(9).to_str()? == "SKYLAUNCHER-SAVE"
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+    }
+}
+
+test "a failed write keeps what was there" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = skylauncher.test_support.write_figure(dir.path(), "Spyro", 0x10)?
+        let figure = Figure.load(path)?
+        let before = figure.block(9)
+        // A folder in the way of the temporary file makes the save fail.
+        std.sys.Fs.make_dir_all("$path.tmp")?
+
+        assert (try figure.write_block(9, std.bytes.of_str("SKYLAUNCHER-SAVE"))).is_err()
+
+        assert figure.block(9) == before
+        assert std.sys.Fs.read(path)?.slice(144, 160) == before
+    }
+}
+
+test "files of the wrong size are refused" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = skylauncher.paths.join(dir.path(), "Broken.sky")
+        let sizes: [u64; 4] = [0, 9, FIGURE_SIZE - 1, FIGURE_SIZE + 1]
+        for size in sizes {
+            std.sys.Fs.write_atomic(path, Vec.zeroed_u8(size))?
+            assert (try Figure.load(path)).is_err()
+        }
+    }
+}

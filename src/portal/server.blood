@@ -1,0 +1,277 @@
+namespace skylauncher.portal
+
+/// How often a real portal can be read.
+priv const REPORT_INTERVAL: u64 = 1_000_000
+/// How long a program may take to ask for the portal, or to accept data from it.
+priv const PATIENCE: u64 = 5_000_000_000
+/// How often to look around when nothing happens at all.
+priv const IDLE_CHECK: u64 = 1_000_000_000
+priv const RECEIVE_SIZE: u64 = 65536
+
+/// What the app and the server both know about the portal.
+pub struct Hub {
+    pub portal: Portal
+    /// Whether the driver has plugged the portal in.
+    pub is_attached: bool = false
+    pub is_connecting: bool = false
+    /// Why it couldn't be plugged in, if that failed.
+    pub problem: Option<str> = .None
+    priv is_stopping: bool = false
+}
+
+pub fn Hub.new() -> Hub { Hub { portal: Portal.new() } }
+
+/// Offers the portal over USB/IP until it's stopped.
+///
+/// Everything happens on a thread of its own, because a game reads the portal about a
+/// thousand times a second.
+pub linear struct Server {
+    pub port: u16
+    priv hub: Shared<Mutex<Hub>>
+    priv thread: std.sys.Thread<()>
+}
+
+priv linear struct Work {
+    listener: std.os.Fd
+    poller: std.sys.Poller
+    hub: Shared<Mutex<Hub>>
+    news: std.sync.Sink<()>
+}
+
+/// A program that has connected, but hasn't asked for anything yet.
+priv linear struct Guest {
+    connection: std.os.Fd
+    received: std.bytes.Bytes
+    until: u64
+}
+
+/// Starts listening on a free port, for programs on this computer only. `news` hears about
+/// everything that can change what the app shows.
+pub fn Server.start(
+    hub: Shared<Mutex<Hub>>,
+    news: std.sync.Channel<()>,
+) -> Server needs {
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Threads,
+} fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let prepared = try prepare(listener)
+    let (port, poller) = match move prepared {
+        .Ok(it) => it,
+        .Err(error) => {
+            std.sys.Net.close_quiet(move listener)
+            fail error
+        },
+    }
+    hub.with_mutex { mut hub => hub.is_stopping = false }
+    let work = Work { listener: move listener, poller: move poller, hub: hub.share(), news: news.sink() }
+    let started = std.sys.Thread.spawn(
+        move work,
+        std.sys.Thread.Options { name: .Some("portal server") },
+        { move work => run(move work) },
+    )
+    match move started {
+        .Ok(thread) => Server { port, hub: hub.share(), thread: move thread },
+        .Err(failure) => {
+            let std.sys.Thread.SpawnError { arg, error } = move failure
+            close_work(move arg)
+            fail error
+        },
+    }
+}
+
+priv fn prepare(
+    listener: std.os.Fd,
+) -> (u16, std.sys.Poller) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), LISTENER, std.sys.Interest.of(.Readable))?
+    (std.sys.Net.local_port(listener)?, move poller)
+}
+
+/// Unplugs the portal. It's free to be plugged in again when this returns.
+pub fn Server.stop(move server: Server) needs { std.sys.Net } {
+    let Server { port, hub, thread } = move server
+    hub.with_mutex { mut hub => hub.is_stopping = true }
+    // Wakes the thread, so that it sees it should stop.
+    let address = std.sys.SocketAddr.localhost(port)
+    match move try std.sys.Net.connect(address, .Some(std.os.Timespec { sec: 1, nsec: 0 })) {
+        .Ok(connection) => std.sys.Net.close_quiet(move connection),
+        .Err(_) => {},
+    }
+    std.sys.Thread.join(move thread)
+    Shared.release_mutex(move hub)
+}
+
+priv const LISTENER: std.sys.Token = std.sys.Token { raw: 0 }
+priv const DRIVER: std.sys.Token = std.sys.Token { raw: 1 }
+priv const GUEST: std.sys.Token = std.sys.Token { raw: 2 }
+
+priv fn close_work(move work: Work) needs { std.sys.Net, std.sys.Poll } {
+    let Work { listener, poller, hub, news } = move work
+    let open_poller = move poller
+    std.sys.Poll.close(mut open_poller) ?? ()
+    std.sys.Net.close_quiet(move listener)
+    std.sync.Sink.release(move news)
+    Shared.release_mutex(move hub)
+}
+
+/// The server's thread.
+priv fn run(move given: Work) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+    let work = move given
+    let guests: Vec<Guest> = Vec.new_linear()
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        if work.is_stopping() { break }
+        let _ = std.sys.Poll.wait(mut work.poller, mut events, .Some(IDLE_CHECK)) ?? 0
+        match move look_after(mut work, mut guests, true) {
+            .Some(connection) => serve(mut work, mut guests, move connection),
+            .None => {},
+        }
+    }
+    Vec.drain_with(move guests) { move guest =>
+        let Guest { connection, received: _, until: _ } = move guest
+        std.sys.Net.close_quiet(move connection)
+    }
+    close_work(move work)
+}
+
+priv fn Work.is_stopping(work: Work) -> bool { work.hub.with_mutex { mut hub => hub.is_stopping } }
+
+/// Welcomes programs that connect and answers what they ask for. Returns the connection of
+/// the one that may have the portal, which there can only be if it `is_free`.
+priv fn look_after(
+    mut work: Work,
+    mut guests: Vec<Guest>,
+    is_free: bool,
+) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    match move try std.sys.Net.accept_nonblocking(work.listener) {
+        .Ok(connection) => {
+            std.sys.Poll.register_fd(mut work.poller, connection.borrow(), GUEST, std.sys.Interest.of(.Readable)) ?? ()
+            guests.push_linear(Guest {
+                connection: move connection,
+                received: std.bytes.Bytes.new(),
+                until: now + PATIENCE,
+            })
+        },
+        .Err(_) => {},
+    }
+    loop (at: u64 = 0) {
+        if at >= guests.len_linear() { break .None }
+        let request = guests[at].next_request(now)
+        if request is .Incomplete { continue(at + 1) }
+        let .Some(guest) = guests.try_remove(at) else { break .None }
+        let Guest { connection, received: _, until: _ } = move guest
+        std.sys.Poll.deregister_fd(mut work.poller, connection.borrow()) ?? ()
+        let is_accepted = is_free && request is .Import(true) && !work.is_stopping()
+        let reply = match request {
+            .List => list_reply(),
+            .Import(_) => import_reply(is_accepted),
+            _ => [],
+        }
+        // The driver may look at once, so this can't wait until the reply is out.
+        if is_accepted { work.set_attached(true) }
+        let is_sent = send_all(connection, reply.view_of())
+        if is_accepted {
+            if is_sent { break .Some(move connection) }
+            work.set_attached(false)
+        }
+        std.sys.Net.close_quiet(move connection)
+        continue(at)
+    }
+}
+
+priv fn Guest.next_request(mut guest: Guest, now: u64) -> Request needs { std.sys.Net } {
+    if !receive(guest.connection, mut guest.received) { return .Unknown }
+    let request = read_request(guest.received.view_of())
+    if request is .Incomplete && now > guest.until { .Unknown } else { request }
+}
+
+/// Takes in what has arrived, without waiting. `false` means that the other side is gone.
+priv fn receive(connection: std.os.Fd, mut received: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    match try std.sys.Net.recv_upto(connection, mut received, RECEIVE_SIZE) {
+        .Ok(size) => size > 0,
+        .Err(error) => error.kind == .WouldBlock,
+    }
+}
+
+/// `false` means that the other side is gone, or doesn't accept any data.
+priv fn send_all(connection: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let left = std.bytes.Bytes.new()
+    left.push_bytes(bytes)
+    let until = std.sys.Clock.now() + PATIENCE
+    loop (sent: u64 = 0) {
+        if sent == left.len() { break true }
+        let more = std.sys.Net.send_from(connection, left, sent) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                if std.sys.Clock.now() > until { return false }
+                std.sys.Clock.sleep(std.time.millis(1))
+                0
+            }
+            std.sys.IoError { .. } => return false
+        }
+        continue(sent + more)
+    }
+}
+
+/// Is the portal's side of the conversation with the driver, until either hangs up.
+priv fn serve(
+    mut work: Work,
+    mut guests: Vec<Guest>,
+    move connection: std.os.Fd,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+    let events: Vec<std.sys.PollEvent> = []
+    let talk = Conversation.new()
+    std.sys.Poll.register_fd(mut work.poller, connection.borrow(), DRIVER, std.sys.Interest.of(.Readable)) ?? ()
+    // No faster than a real portal could.
+    let next_answer: u64 = 0
+    loop {
+        if work.is_stopping() { break }
+        let is_busy = talk.is_read_waiting()
+        let _ = std.sys.Poll.wait(mut work.poller, mut events, .Some(if is_busy { 0 } else { IDLE_CHECK })) ?? 0
+        if events.any({ event => event.token == DRIVER }) {
+            if !receive(connection, mut talk.received) { break }
+            let makes_sense = work.hub.with_mutex { mut hub => talk.handle_messages(mut hub.portal) }
+            if !makes_sense { break }
+            // Commands can change what the app shows, such as the light.
+            work.report_news()
+            if !is_busy { next_answer = std.sys.Clock.now() + REPORT_INTERVAL }
+        }
+        if events.any({ event => event.token != DRIVER }) || !guests.is_empty_linear() {
+            match move look_after(mut work, mut guests, false) {
+                .Some(other) => std.sys.Net.close_quiet(move other),
+                .None => {},
+            }
+        }
+        if talk.is_read_waiting() {
+            let now = std.sys.Clock.now()
+            if now >= next_answer {
+                work.hub.with_mutex { mut hub => talk.answer_read(mut hub.portal, now) }
+                next_answer = now + REPORT_INTERVAL
+            }
+        }
+        if !talk.replies.is_empty() {
+            if !send_all(connection, talk.replies.view_of()) { break }
+            talk.replies.clear()
+        }
+        if talk.is_read_waiting() { std.sys.Clock.sleep(std.time.nanos(REPORT_INTERVAL)) }
+    }
+    std.sys.Poll.deregister_fd(mut work.poller, connection.borrow()) ?? ()
+    std.sys.Net.close_quiet(move connection)
+    work.set_attached(false)
+}
+
+priv fn Work.set_attached(work: Work, is_attached: bool) {
+    work.hub.with_mutex { mut hub =>
+        hub.is_attached = is_attached
+        if !is_attached { hub.portal.unplugged() }
+    }
+    work.report_news()
+}
+
+/// The app only needs to know that something changed, so one message waiting is enough.
+priv fn Work.report_news(work: Work) { let _ = work.news.try_send(()) }
