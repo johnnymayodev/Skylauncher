@@ -1,8 +1,12 @@
-# Skylauncher
+# Skylauncher in Blood
 
-Desktop app for Windows (primary), macOS and Linux. Written in [Blood](https://github.com/anomalyco/blood), with its own `ui` package for the window. There's no web page or browser in it, and it's a single program without an installer.
+An experimental version of [Skylauncher](../README.md), written in [Blood](https://github.com/anomalyco/blood), with its own `ui` package for the window. There's no web page or browser in it, and it's a single program without an installer. The Tauri version in the rest of this repository is the main app. New features go there first, and are brought over here every so often. `SYNCED` has the last commit whose changes are all here; [AGENTS.md](AGENTS.md) says how to catch up.
 
 It's only been used on Windows so far. The code for macOS and Linux compiles, but nobody has linked or run it there.
+
+Both versions use the same settings, figures, covers and pictures, so use one at a time. This one keeps settings that it doesn't know, but the Tauri version removes `lastGame` when it saves, so this one can forget which game ran last.
+
+All paths and commands here are for this folder.
 
 ## Setup
 
@@ -17,9 +21,29 @@ Requires Blood 0.0.28, the version in `package.blood`, and [Clang](https://relea
 | `blood lint` | Look for mistakes. It may give advice, but there should be no warnings |
 | `blood test` | Run all the tests. `blood test 'skylauncher.portal.*'` runs only those of one folder |
 
-Only one of these can run at a time in a copy of the repository.
+Run them in this folder. Only one can run at a time in a copy of the repository.
 
 Add `--dev` to build without optimizing. Do that to compare if the app does something strange, because Clang 23.1.4 can get optimized loops wrong.
+
+## What's different
+
+Blood 0.0.28 can't do these yet:
+
+- `ui` can't draw 3D, so the 3D portal is drawn on the processor. In big windows it's less sharp while it moves.
+- There's no grab cursor over the 3D portal.
+- Screen readers say that a busy button is unavailable, not busy.
+- A piece of text has one style, so there are no paragraphs with several colors.
+- Covers wrap onto new rows, because `ui` only scrolls up and down.
+- `src/assets/assets.c` is in C, because Blood can't put files in a program.
+
+These could be built:
+
+- Folder paths and error messages can't be selected. They could be read-only fields.
+- The picture of a figure being dragged stops at the top and left edges of the window.
+- After removing a figure, keyboard focus goes to the search box instead of the portal's heading.
+- The 3D portal has tiny light specks at gaps in the model.
+- There's no installer.
+- The app uses about 370 MB of memory. Nobody has looked into why.
 
 ## Dolphin setup
 
