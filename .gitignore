@@ -1,6 +1,7 @@
-node_modules/
-dist/
-src-tauri/target/
-src-tauri/gen/
+build/
 *.log
 .DS_Store
+# Left behind by the version before Blood
+node_modules/
+dist/
+src-tauri/

@@ -5,7 +5,7 @@ test "every file is in the program and is the right one" {
         let names: Vec<str> = ["portals/spyros-adventure.glb"]
         for element in ["air", "earth", "fire", "life", "magic", "tech", "undead", "water"] { names.push("bases/${element}.glb") }
         for cover in ["spyros-adventure", "giants", "swap-force", "trap-team", "superchargers"] { names.push("covers/${cover}.jpg") }
-        for portal in ["original", "swap-force", "trap-team", "superchargers"] {
+        for portal in ["swap-force", "trap-team", "superchargers"] {
             names.push("portals/${portal}.webp")
             names.push("portals/${portal}-light.webp")
         }

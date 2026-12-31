@@ -9,7 +9,7 @@ pub shareable extern service Embedded {
 
 /// The portal from Spyro's Adventure in 3D.
 pub const PORTAL: u32 = 0
-priv const COUNT: u32 = 22
+priv const COUNT: u32 = 20
 
 /// What figures of an element stand on.
 pub fn base(element: skylauncher.models.Element) -> u32 {
@@ -37,13 +37,13 @@ pub fn cover(game: str) -> Option<u32> {
     }
 }
 
-/// The portal that comes with a game.
+/// The portals that there's only a picture of.
 @derive(Copy, Eq, Show, Hash)
-pub enum PortalLook { Original, SwapForce, TrapTeam, SuperChargers }
+pub enum PortalLook { SwapForce, TrapTeam, SuperChargers }
 
 /// A picture of a portal, or of only its light, which goes on top.
 pub fn portal(look: PortalLook, light: bool) -> u32 {
-    let first: u32 = match look { .Original => 14, .SwapForce => 16, .TrapTeam => 18, .SuperChargers => 20 }
+    let first: u32 = match look { .SwapForce => 14, .TrapTeam => 16, .SuperChargers => 18 }
     if light { first + 1 } else { first }
 }
 

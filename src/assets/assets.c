@@ -46,27 +46,21 @@ static const unsigned char file13[] = {
 #embed "covers/superchargers.jpg"
 };
 static const unsigned char file14[] = {
-#embed "portals/original.webp"
-};
-static const unsigned char file15[] = {
-#embed "portals/original-light.webp"
-};
-static const unsigned char file16[] = {
 #embed "portals/swap-force.webp"
 };
-static const unsigned char file17[] = {
+static const unsigned char file15[] = {
 #embed "portals/swap-force-light.webp"
 };
-static const unsigned char file18[] = {
+static const unsigned char file16[] = {
 #embed "portals/trap-team.webp"
 };
-static const unsigned char file19[] = {
+static const unsigned char file17[] = {
 #embed "portals/trap-team-light.webp"
 };
-static const unsigned char file20[] = {
+static const unsigned char file18[] = {
 #embed "portals/superchargers.webp"
 };
-static const unsigned char file21[] = {
+static const unsigned char file19[] = {
 #embed "portals/superchargers-light.webp"
 };
 
@@ -94,8 +88,6 @@ static const struct {
     { file17, sizeof file17 },
     { file18, sizeof file18 },
     { file19, sizeof file19 },
-    { file20, sizeof file20 },
-    { file21, sizeof file21 },
 };
 
 size_t skylauncher_asset_size(unsigned index) {

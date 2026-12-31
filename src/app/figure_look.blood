@@ -60,7 +60,7 @@ pub struct Board {
 /// The names of the pictures of a flat portal: how it looks when it's off, and its light.
 pub fn board_name(look: skylauncher.assets.PortalLook) -> str {
     match look {
-        .Original => "portal/original", .SwapForce => "portal/swap-force", .TrapTeam => "portal/trap-team", .SuperChargers => "portal/superchargers"
+        .SwapForce => "portal/swap-force", .TrapTeam => "portal/trap-team", .SuperChargers => "portal/superchargers"
     }
 }
 
