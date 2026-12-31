@@ -237,3 +237,48 @@ test "a file that isn't a model is refused" {
         assert (try load(std.bytes.of_str(file))).is_err()
     }
 }
+
+test "a tall picture stands at the bottom of a square" {
+    let pixels: Vec<u8> = []
+    for _ in 0..2 * 4 { for part in [0u8, 255, 0, 255] { pixels.push(part) } }
+    let picture = whole_picture(pixels, 4, 2)
+    let first = picture.levels[0]
+    assert first.width == 4 && first.height == 4
+    assert first.pixels[0] == 0
+    assert first.pixels[8] == 0xff00ff00 && first.pixels[15] == 0xff00ff00
+}
+
+test "a round picture has a ring, and is empty outside of it" {
+    let portrait: Vec<u8> = []
+    for _ in 0..16 { for part in [255u8, 0, 0, 255] { portrait.push(part) } }
+    let picture = round_picture(.Portrait { pixels: portrait, side: 4 })
+    let pixels: [u32] = picture.levels[0].pixels
+    assert pixels[0] >> 24 == 0
+    assert pixels[256 * SIDE + 10] == 0xffffffff
+    assert pixels[256 * SIDE + 256] == 0xff0000ff
+    assert round_picture(.Nothing).levels[0].pixels[256 * SIDE + 256] == 0xff262626
+}
+
+@target(os: "windows")
+test "initials are in the middle of a round picture" {
+    provide { std.sys.Host } {
+        let font = std.sys.Fs.read("C:/Windows/Fonts/seguisb.ttf")?
+        let .Some(opacity) = letters("SF", font) else {
+            assert false
+            return
+        }
+        let (left, right, top, bottom) = (SIDE, 0u64, SIDE, 0u64)
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                if opacity[y * SIDE + x] < 128 { continue }
+                left = std.num.min(left, x)
+                right = std.num.max(right, x)
+                top = std.num.min(top, y)
+                bottom = std.num.max(bottom, y)
+            }
+        }
+        assert left > 130 && right < 382 && right - left > 100
+        assert top + bottom >= SIDE - 4 && top + bottom <= SIDE + 4
+        assert letters("SF", std.bytes.of_str("not a font")) is .None
+    }
+}

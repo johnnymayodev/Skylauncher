@@ -34,7 +34,9 @@ Package {
             "DestroyWindow"
             "WinVerifyTrust"
             "memmove"
+            "skylauncher_asset_*"
         ]
+        common: Link { c_sources: ["src/assets/assets.c"], c_flags: ["-std=c23"] }
         windows: Link { libs: ["advapi32", "bcrypt", "cfgmgr32", "ole32", "shell32", "user32", "wintrust"] }
     }
 }
