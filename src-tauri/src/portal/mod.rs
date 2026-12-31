@@ -26,7 +26,7 @@ use figure::Figure;
 pub use figure::{BLOCK_SIZE, CHARACTER_AT, FIGURE_SIZE, VERSION_AT};
 
 use crate::{
-    driver::{self, Attachment},
+    driver::{self, Attachment, Prompt},
     figures::figure_id,
     files, lock,
     models::{Base, picture_name},
@@ -206,9 +206,9 @@ impl PortalService {
     /// Plugs the portal into the computer. Does nothing if it already is. A failure is
     /// also stored as part of the state.
     ///
-    /// If the driver is locked, Windows asks for permission in front of `window`. Without
-    /// one, plugging in fails instead of surprising the user with a prompt.
-    pub fn connect(&self, window: Option<isize>) -> Result<(), String> {
+    /// If the driver is locked, Windows has to ask for permission. If `prompt` doesn't allow
+    /// that, plugging in fails instead of surprising the user.
+    pub fn connect(&self, prompt: Prompt) -> Result<(), String> {
         let mut plug = lock(&self.plug);
         if self.is_attached() {
             return Ok(());
@@ -217,7 +217,7 @@ impl PortalService {
         *plug = None;
         self.connecting.store(true, Ordering::SeqCst);
         self.shared.changed();
-        let result = self.plug_in(window);
+        let result = self.plug_in(prompt);
         let error = result.as_ref().err().cloned();
         *lock(&self.problem) = error.clone();
         *plug = result.ok();
@@ -229,11 +229,11 @@ impl PortalService {
         }
     }
 
-    fn plug_in(&self, window: Option<isize>) -> Result<Plug, String> {
+    fn plug_in(&self, prompt: Prompt) -> Result<Plug, String> {
         let server = usbip::Server::start(self.shared.clone())
             .map_err(|error| format!("The portal couldn't be started: {error}"))?;
         Ok(Plug {
-            attachment: driver::attach(server.port(), usbip::BUS_ID, window)?,
+            attachment: driver::attach(server.port(), usbip::BUS_ID, prompt)?,
             _server: server,
         })
     }

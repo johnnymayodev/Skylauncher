@@ -5,13 +5,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Computer, ElevationError, Installed, Trouble};
+use super::{Computer, ElevationError, Installed, Prompt, Trouble};
 
 const UNSUPPORTED: &str = "The Skylauncher portal only works on Windows for now.";
 
 pub struct Attachment;
 
-pub fn attach(_port: u16, _bus_id: &str, _window: Option<isize>) -> Result<Attachment, String> {
+pub fn attach(_port: u16, _bus_id: &str, _prompt: Prompt) -> Result<Attachment, String> {
     Err(UNSUPPORTED.into())
 }
 
@@ -19,7 +19,6 @@ pub fn detach(_attachment: &Attachment) {}
 
 pub struct ThisComputer {
     pub downloads: PathBuf,
-    pub window: isize,
 }
 
 impl Computer for ThisComputer {

@@ -23,9 +23,7 @@ use windows_sys::{
             CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW,
             CM_Get_Device_Interface_ListW, CR_SUCCESS,
         },
-        Foundation::{
-            CloseHandle, ERROR_ACCESS_DENIED, ERROR_CANCELLED, HANDLE, HWND, WAIT_OBJECT_0,
-        },
+        Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0},
         Security::WinTrust::{
             WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
             WTD_CHOICE_FILE, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
@@ -56,8 +54,8 @@ use winreg::{
     enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
 };
 
-use super::{Computer, ElevationError, Installed, Trouble, installer};
-use crate::{processes, windows::Window};
+use super::{Computer, ElevationError, Installed, Prompt, Trouble, installer};
+use crate::processes;
 
 /// Where Windows lists usbip-win2 among the installed programs.
 const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1";
@@ -84,9 +82,9 @@ pub struct Attachment(Option<String>);
 
 /// Plugs in the portal that is offered under `bus_id` on a local network port.
 ///
-/// If the driver is locked, Windows asks for permission in front of `window`. Without a
-/// window it's an error.
-pub fn attach(port: u16, bus_id: &str, window: Option<isize>) -> Result<Attachment, String> {
+/// If the driver is locked, Windows has to ask for permission. It's an error if `prompt`
+/// doesn't allow that.
+pub fn attach(port: u16, bus_id: &str, prompt: Prompt) -> Result<Attachment, String> {
     let port = port.to_string();
     let arguments = [
         "--tcp-port",
@@ -100,20 +98,12 @@ pub fn attach(port: u16, bus_id: &str, window: Option<isize>) -> Result<Attachme
         "--terse",
     ];
     if is_locked() {
-        let window = window.ok_or("Windows has to ask for permission to plug in the portal.")?;
+        if prompt == Prompt::Never {
+            return Err("Windows has to ask for permission to plug in the portal.".into());
+        }
         // Only this one command runs as administrator. The driver keeps the connection after
         // it ends, and none of the arguments need quotes.
-        let result = shell_execute(
-            "runas",
-            &usbip()?,
-            &arguments.join(" "),
-            window,
-            SW_HIDE,
-            &|| {},
-        );
-        // The hidden tool gets the focus after the prompt. When it ends, Windows gives the
-        // focus to some other program and leaves Skylauncher behind.
-        Window::from_handle(window).return_to_front();
+        let result = shell_execute("runas", &usbip()?, &arguments.join(" "), SW_HIDE, &|| {});
         return attached_as_administrator(result).map(|()| Attachment(None));
     }
 
@@ -281,8 +271,6 @@ fn program_in(command_line: &str) -> PathBuf {
 pub struct ThisComputer {
     /// Where to keep the installer while it's needed.
     pub downloads: PathBuf,
-    /// The window that Windows' permission prompt belongs to.
-    pub window: isize,
 }
 
 impl Computer for ThisComputer {
@@ -366,14 +354,7 @@ impl Computer for ThisComputer {
         arguments: &str,
         started: &dyn Fn(),
     ) -> Result<u32, ElevationError> {
-        shell_execute(
-            "runas",
-            program,
-            arguments,
-            self.window,
-            SW_SHOWNORMAL,
-            started,
-        )
+        shell_execute("runas", program, arguments, SW_SHOWNORMAL, started)
     }
 
     fn wait_until_removed(&self) -> bool {
@@ -495,7 +476,6 @@ fn shell_execute(
     verb: &str,
     program: &Path,
     arguments: &str,
-    window: isize,
     show: SHOW_WINDOW_CMD,
     started: &dyn Fn(),
 ) -> Result<u32, ElevationError> {
@@ -508,7 +488,8 @@ fn shell_execute(
         // Without `NO_UI`, Windows shows a dialog of its own when a program is missing, and
         // waits for it. The permission prompt isn't affected.
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-        hwnd: window as HWND,
+        // `hwnd` stays empty on purpose. With a window there, Windows gives the focus to
+        // another program when the permission prompt closes, and leaves Skylauncher behind.
         lpVerb: verb.as_ptr(),
         lpFile: file.as_ptr(),
         lpParameters: parameters.as_ptr(),
@@ -614,7 +595,6 @@ mod tests {
     fn this_computer(dir: &TempDir) -> ThisComputer {
         ThisComputer {
             downloads: dir.path().into(),
-            window: 0,
         }
     }
 
@@ -708,7 +688,7 @@ mod tests {
     fn programs_are_waited_for_and_their_exit_code_is_returned() {
         let run = |program: &Path, arguments| {
             let started = std::cell::Cell::new(false);
-            let result = shell_execute("open", program, arguments, 0, SW_HIDE, &|| {
+            let result = shell_execute("open", program, arguments, SW_HIDE, &|| {
                 started.set(true);
             });
             (result, started.get())
@@ -730,7 +710,7 @@ mod tests {
             done.display()
         );
         let cmd = system_program("cmd.exe");
-        let result = shell_execute("open", &cmd, &arguments, 0, SW_HIDE, &|| {
+        let result = shell_execute("open", &cmd, &arguments, SW_HIDE, &|| {
             assert!(!done.exists());
         });
         assert_eq!(result, Ok(5));

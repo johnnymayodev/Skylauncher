@@ -117,6 +117,13 @@ impl Installed {
     }
 }
 
+/// Whether Windows may ask the user for administrator permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prompt {
+    Allowed,
+    Never,
+}
+
 /// Why a program that needs administrator permission didn't finish.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ElevationError {
