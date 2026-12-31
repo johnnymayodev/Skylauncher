@@ -108,6 +108,13 @@ impl Portal {
             .filter_map(|(number, slot)| Some((number, slot.figure.as_ref()?)))
     }
 
+    /// Whether any slot still holds this figure, including one that's being lifted.
+    pub fn has_figure(&self, path: &std::path::Path) -> bool {
+        self.slots
+            .iter()
+            .any(|slot| slot.figure.as_ref().is_some_and(|f| f.path() == path))
+    }
+
     /// Puts a figure on the portal and returns its slot.
     pub fn place(&mut self, mut figure: Figure) -> Result<usize, String> {
         if self

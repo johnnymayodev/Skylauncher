@@ -1,6 +1,7 @@
 // Don't open a console window alongside the app in Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod catalog;
 mod commands;
 mod covers;
 mod disc;
@@ -67,11 +68,18 @@ fn main() {
             commands::portal_games,
             commands::set_portal_game,
             commands::figure_library,
+            commands::figure_catalog,
+            commands::create_figure,
+            commands::import_figures,
+            commands::delete_figure,
+            commands::export_figure,
+            commands::export_all_figures,
             commands::figure_pictures,
             commands::figure_models,
             commands::make_figure_models,
             commands::remove_figure_models,
             commands::choose_figures_folder,
+            commands::reset_figures_folder,
             commands::place_figure,
             commands::swap_figure,
             commands::remove_figure,

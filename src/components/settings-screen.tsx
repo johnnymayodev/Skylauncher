@@ -127,11 +127,38 @@ function Games({ games, goTo }: { games: PortalGames; goTo: boolean }) {
 }
 
 function FiguresFolder() {
-  const { library, busy, error, chooseFolder } = useFigureLibrary();
+  const { library, busy, error, chooseFolder, resetFolder, exportAllFigures } = useFigureLibrary();
+  const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const exportAll = async () => {
+    setExporting(true);
+    setExportNotice(null);
+    setExportError(null);
+    try {
+      const result = await exportAllFigures();
+      if (result) {
+        setExportNotice(
+          `Exported ${result.exported} ${result.exported === 1 ? "figure" : "figures"}.`,
+        );
+      }
+    } catch (cause) {
+      setExportError(String(cause));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   let status: ReactNode = null;
-  if (library?.state === "noFolder") status = "No folder chosen yet.";
-  if (library?.state === "ready") status = library.folder;
+  if (library?.state === "ready") {
+    status = (
+      <>
+        <p>{library.folder}</p>
+        {exportNotice && <p className="text-muted-foreground">{exportNotice}</p>}
+      </>
+    );
+  }
   if (library?.state === "unavailable") {
     status = (
       <span className="text-destructive">
@@ -139,17 +166,48 @@ function FiguresFolder() {
       </span>
     );
   }
+  const hasUsable =
+    library?.state === "ready" && library.figures.some((figure) => figure.usable);
+  const canReset =
+    library?.state === "unavailable" || (library?.state === "ready" && !library.isDefault);
 
   return (
     <SettingsRow
       title="Figures folder"
       description="Where your .sky files are. Games save progress to them, so keep a backup."
       status={status}
-      error={error}
+      error={error ?? exportError}
       control={
-        <Button size="sm" variant="secondary" onClick={chooseFolder} disabled={busy}>
-          {library?.state === "noFolder" ? "Choose folder" : "Change"}
-        </Button>
+        <>
+          {canReset && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={resetFolder}
+              disabled={busy || exporting}
+            >
+              Use default
+            </Button>
+          )}
+          {hasUsable && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void exportAll()}
+              disabled={busy || exporting}
+            >
+              Export all
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={chooseFolder}
+            disabled={busy || exporting}
+          >
+            Change
+          </Button>
+        </>
       }
     />
   );

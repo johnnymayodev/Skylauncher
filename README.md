@@ -48,7 +48,7 @@ The Skylauncher portal is a virtual Portal of Power. Users place, swap and remov
 
 ### Using it
 
-- Figures are `.sky` files. The user chooses a folder, and Skylauncher lists every figure in it and in the folders inside it. The choice is saved in `settings.json`.
+- Figures are `.sky` files. By default Skylauncher keeps them in `collection` in its config folder; users can add Spyro's Adventure figures from a built-in list, import existing `.sky` files, export individual figures or the whole collection, remove figures (with confirmation), or choose another folder (and folders inside it count too). A chosen folder is saved in `settings.json`.
 - The game saves progress straight to the figure's file, so users should keep a backup. It saves in its own time, about 20 seconds after collecting gold in Spyro's Adventure. Progress it hasn't saved is lost when the figure is removed, as with a real portal.
 - The user turns the portal on for each Skylanders game in Settings. After that it doesn't matter how or when they open Dolphin, and they can plug the portal in while the game runs. A game that was already running when it was turned on needs a restart, but Dolphin doesn't. Settings says so if the user changes the game that's running.
 - A Dolphin save state brings back the game as it was, including which portal it was using, so the game may not see this one after loading an older state. If that happens, start the game normally and make a new state. Saves made inside the game aren't affected.
@@ -103,12 +103,12 @@ To move to another driver version, update `installer` in `src-tauri/src/driver/m
 | `src-tauri/src/portal/` | The portal, its figures, and offering it as a USB device over USB/IP on `127.0.0.1` |
 | `src-tauri/src/driver/` | Installing, removing and using the USB driver |
 | `src-tauri/src/games.rs` | Turning the portal on and off for games, in Dolphin's settings |
-| `src-tauri/src/figures.rs` | Finding figure files. The frontend gets IDs, never paths |
+| `src-tauri/src/figures.rs`, `catalog.rs` | Finding, creating and importing figure files, and the Spyro's Adventure catalog. The frontend gets IDs, never paths |
 | `src-tauri/src/pictures.rs`, `lzma.rs` | Reading the figures' pictures from the game, and unpacking its files |
 | `src-tauri/src/models/`, `dolphin_tool.rs` | Making pictures and 3D models of whole figures from the game's models, and running `DolphinTool.exe` |
 | `src/components/figure-picture.tsx` | Showing the figures' pictures |
 | `src/components/portal-3d.tsx`, `src/lib/portal-scene.ts`, `src/lib/glb.ts` | The 3D portal: turning it, drawing it, and reading model files |
-| `src/components/portal-screen.tsx`, `portal-setup.tsx` | The Portal screen and the setup step |
+| `src/components/portal-screen.tsx`, `portal-setup.tsx`, `add-figures.tsx` | The Portal screen, the setup step, and adding or importing figures |
 | `src/components/settings-screen.tsx`, `settings-layout.tsx` | The Settings screen, and the sections and rows it's made of |
 
 To see the locked state on your own PC, start the driver with the security setting `D:P(A;;GA;;;SY)(A;;GA;;;BA)` on its device, `ROOT\USB\0000`, and clear the setting afterwards.

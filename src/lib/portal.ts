@@ -23,18 +23,55 @@ export type PlacedFigure = {
   base: FigureBase | null;
 };
 
+export type Element =
+  | "air"
+  | "earth"
+  | "fire"
+  | "water"
+  | "magic"
+  | "tech"
+  | "life"
+  | "undead";
+
 /** Mirrors `Base` in src-tauri/src/models/base.rs. */
 export type FigureBase = {
-  element: "air" | "earth" | "fire" | "water" | "magic" | "tech" | "life" | "undead";
+  element: Element;
   /** The game whose color its plastic has. */
   plastic: "spyrosAdventure" | "giants" | "swapForce" | "trapTeam" | "elite";
 };
 
 /** Mirrors `FigureLibrary` in src-tauri/src/figures.rs. */
 export type FigureLibrary =
-  | { state: "noFolder" }
   | { state: "unavailable"; folder: string }
-  | { state: "ready"; folder: string; figures: FigureFile[] };
+  | { state: "ready"; folder: string; isDefault: boolean; figures: FigureFile[] };
+
+/** Mirrors `CatalogFigure` in src-tauri/src/catalog.rs. */
+export type CatalogFigure = {
+  character: number;
+  name: string;
+  element: Element;
+  model: string;
+};
+
+/** Mirrors `CreatedFigure` in src-tauri/src/figures.rs. */
+export type CreatedFigure = {
+  library: FigureLibrary;
+  id: string;
+  name: string;
+};
+
+/** Mirrors `ImportedFigures` in src-tauri/src/figures.rs. */
+export type ImportedFigures = {
+  library: FigureLibrary;
+  added: number;
+  alreadyHere: number;
+  skipped: string[];
+};
+
+/** Mirrors `ExportedFigures` in src-tauri/src/figures.rs. */
+export type ExportedFigures = {
+  exported: number;
+};
 
 export type FigureFile = {
   id: string;
@@ -261,6 +298,19 @@ function usePortraits(dolphinPath: string | null) {
     pictures === null ? null : character === null ? undefined : pictures[character];
 }
 
+export function useFigureCatalog() {
+  const [figures, setFigures] = useState<CatalogFigure[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    invoke<CatalogFigure[]>("figure_catalog").then(setFigures, (cause) =>
+      setError(String(cause)),
+    );
+  }, []);
+
+  return { figures, error };
+}
+
 export function useFigureLibrary() {
   const [library, setLibrary] = useState<FigureLibrary | null>(null);
   const { busy, error, run } = useCommands();
@@ -283,5 +333,26 @@ export function useFigureLibrary() {
         const chosen = await invoke<FigureLibrary | null>("choose_figures_folder");
         if (chosen) setLibrary(chosen);
       }),
+    resetFolder: () =>
+      run(async () => {
+        setLibrary(await invoke<FigureLibrary>("reset_figures_folder"));
+      }),
+    createFigure: async (character: number) => {
+      const created = await invoke<CreatedFigure>("create_figure", { character });
+      setLibrary(created.library);
+      return created;
+    },
+    importFigures: async () => {
+      const imported = await invoke<ImportedFigures | null>("import_figures");
+      if (imported) setLibrary(imported.library);
+      return imported;
+    },
+    deleteFigure: async (id: string) => {
+      const next = await invoke<FigureLibrary>("delete_figure", { id });
+      setLibrary(next);
+      return next;
+    },
+    exportFigure: (id: string) => invoke<string | null>("export_figure", { id }),
+    exportAllFigures: () => invoke<ExportedFigures | null>("export_all_figures"),
   };
 }
