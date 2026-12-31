@@ -124,6 +124,13 @@ priv fn Screen.input(mut a: Screen, input: ui.Input) {
     })
 }
 
+/// Where that is in the window, which is nowhere if it isn't there.
+priv fn Screen.area(a: Screen, id: Option<ui.Id>) -> ui.Rect {
+    let nowhere = ui.Rect { x: -100.0, y: -100.0, w: 0.0, h: 0.0 }
+    let .Some(there) = id else { return nowhere }
+    a.w.rect_of(there) ?? nowhere
+}
+
 /// Clicks in the middle of a control. `false` if it isn't there.
 priv fn Screen.click(mut a: Screen, name: str) -> bool needs { std.sys.Stdio } {
     let .Some(id) = a.control(name) else {
@@ -226,6 +233,42 @@ test "figures are placed, swapped and removed" {
         a.settle(b)
         assert a.placed().is_empty()
         assert a.says("Place Eruptor, button")
+    }
+}
+
+test "figures are dragged onto the portal and off it" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        put_figures(folder)?
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 720.0)
+        assert a.click("Portal")
+        a.settle(b)
+        let card = a.area(a.control("Place Spyro"))
+        let portal = a.area(.Some(stage_box()))
+        let (x, y) = (portal.x + portal.w / 2.0, portal.y + portal.h / 2.0)
+        a.input(.Move { x: card.x + 20.0, y: card.y + 20.0 })
+        a.input(.Down { x: card.x + 20.0, y: card.y + 20.0 })
+        a.input(.Move { x: card.x - 20.0, y })
+        a.input(.Move { x, y })
+        a.settle(b)
+        assert a.s.is_dragging() && a.placed().is_empty()
+        // Escape puts it back.
+        a.press(.Escape)
+        a.settle(b)
+        assert !a.s.is_dragging()
+        a.input(.Up { x, y })
+        a.settle(b)
+        assert a.placed().is_empty()
+
+        a.input(.Down { x: card.x + 20.0, y: card.y + 20.0 })
+        a.input(.Move { x, y })
+        a.input(.Up { x, y })
+        a.settle(b)
+        let spyro: Vec<str> = ["Spyro"]
+        assert a.placed() == spyro && !a.s.is_dragging()
     }
 }
 
