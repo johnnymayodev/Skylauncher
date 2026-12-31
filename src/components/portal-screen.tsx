@@ -1,11 +1,15 @@
+import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Button as ButtonPrimitive } from "@base-ui/react/button";
+import { Menu } from "@base-ui/react/menu";
 import { useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
+import { AddFigures, describeImport } from "@/components/add-figures";
 import { FigurePicture } from "@/components/figure-picture";
 import { isOriginal, Portal } from "@/components/portal";
 import { Portal3D } from "@/components/portal-3d";
 import { Button } from "@/components/ui/button";
 import type { Dolphin, RunningDolphin } from "@/lib/dolphin";
 import {
+  useFigureCatalog,
   useFigureLibrary,
   type FigureFile,
   type FigurePictures,
@@ -42,7 +46,13 @@ export function PortalScreen({
 }) {
   const { state, busy, error } = portal;
   const figures = useFigureLibrary();
+  const catalog = useFigureCatalog();
   const [swappingSlot, setSwappingSlot] = useState<number | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<FigureFile | null>(null);
+  const [figureActionBusy, setFigureActionBusy] = useState(false);
+  const [figureNotice, setFigureNotice] = useState<string | null>(null);
+  const [figureError, setFigureError] = useState<string | null>(null);
   const [only2D, setOnly2D] = useState(false);
   const use2D = useCallback(() => setOnly2D(true), []);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -55,6 +65,67 @@ export function PortalScreen({
   // Looked up each time, so removing the figure also ends the swap.
   const swapping = state.figures.find(({ slot }) => slot === swappingSlot);
   const placed = new Set(state.figures.map(({ id }) => id));
+  const owned = new Map<string, number>();
+  let usableCount = 0;
+  if (figures.library?.state === "ready") {
+    for (const figure of figures.library.figures) {
+      if (figure.usable) {
+        usableCount += 1;
+        if (figure.model) {
+          owned.set(figure.model, (owned.get(figure.model) ?? 0) + 1);
+        }
+      }
+    }
+  }
+
+  const importDirect = async () => {
+    setFigureActionBusy(true);
+    setFigureNotice(null);
+    setFigureError(null);
+    try {
+      const result = await figures.importFigures();
+      if (!result) return;
+      const summary = describeImport(result);
+      setFigureNotice(summary.notice);
+      setFigureError(summary.warning);
+    } catch (cause) {
+      setFigureError(String(cause));
+    } finally {
+      setFigureActionBusy(false);
+    }
+  };
+
+  const exportOne = async (id: string) => {
+    setFigureActionBusy(true);
+    setFigureNotice(null);
+    setFigureError(null);
+    try {
+      const fileName = await figures.exportFigure(id);
+      if (fileName) setFigureNotice(`Exported ${fileName}.`);
+    } catch (cause) {
+      setFigureError(String(cause));
+    } finally {
+      setFigureActionBusy(false);
+    }
+  };
+
+  const exportAll = async () => {
+    setFigureActionBusy(true);
+    setFigureNotice(null);
+    setFigureError(null);
+    try {
+      const result = await figures.exportAllFigures();
+      if (result) {
+        setFigureNotice(
+          `Exported ${result.exported} ${result.exported === 1 ? "figure" : "figures"}.`,
+        );
+      }
+    } catch (cause) {
+      setFigureError(String(cause));
+    } finally {
+      setFigureActionBusy(false);
+    }
+  };
 
   const choose = async (id: string) => {
     if (!swapping) {
@@ -175,49 +246,166 @@ export function PortalScreen({
               Cancel
             </Button>
           ) : (
-            figures.library?.state === "ready" && (
-              <Button variant="ghost" onClick={figures.chooseFolder}>
-                Change folder
-              </Button>
+            figures.library?.state === "ready" &&
+            figures.library.figures.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button variant="secondary" onClick={() => setAdding(true)}>
+                  Add figures
+                </Button>
+                <Menu.Root>
+                  <Menu.Trigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        aria-label="Collection options"
+                        disabled={figures.busy || figureActionBusy}
+                        className="px-2.5"
+                      />
+                    }
+                  >
+                    <MoreIcon />
+                  </Menu.Trigger>
+                  <Menu.Portal>
+                    <Menu.Positioner align="end" sideOffset={6}>
+                      <Menu.Popup className={MENU_POPUP_CLASS}>
+                        <Menu.Item
+                          className={MENU_ITEM_CLASS}
+                          onClick={() => void importDirect()}
+                        >
+                          Import .sky files
+                        </Menu.Item>
+                        <Menu.Item
+                          className={MENU_ITEM_CLASS}
+                          disabled={usableCount === 0}
+                          onClick={() => void exportAll()}
+                        >
+                          Export all figures
+                        </Menu.Item>
+                        <Menu.Separator className="my-1 h-px bg-border" />
+                        <Menu.Item
+                          className={MENU_ITEM_CLASS}
+                          onClick={() => void figures.chooseFolder()}
+                        >
+                          Change folder
+                        </Menu.Item>
+                        {!figures.library.isDefault && (
+                          <Menu.Item
+                            className={MENU_ITEM_CLASS}
+                            onClick={() => void figures.resetFolder()}
+                          >
+                            Use default folder
+                          </Menu.Item>
+                        )}
+                      </Menu.Popup>
+                    </Menu.Positioner>
+                  </Menu.Portal>
+                </Menu.Root>
+              </div>
             )
           )}
         </div>
-        {figures.error && <Alert>{figures.error}</Alert>}
-        {figures.library?.state === "noFolder" && (
-          <ChooseFolder onChoose={figures.chooseFolder}>
-            Choose the folder with your figure files. They end in .sky, and folders
-            inside it count too. Games save progress to these files, so keep a backup.
-          </ChooseFolder>
+        {(figures.error ?? figureError) && <Alert>{figures.error ?? figureError}</Alert>}
+        {figureNotice && (
+          <p role="status" className="mt-3 text-sm text-muted-foreground">
+            {figureNotice}
+          </p>
         )}
         {figures.library?.state === "unavailable" && (
-          <ChooseFolder onChoose={figures.chooseFolder}>
-            Your figures folder can't be opened:{" "}
-            <span className="text-foreground wrap-anywhere select-text">
-              {figures.library.folder}
-            </span>
-            . Reconnect its drive, or choose another folder.
-          </ChooseFolder>
-        )}
-        {figures.library?.state === "ready" &&
-          (figures.library.figures.length === 0 ? (
-            <p className="mt-3 leading-relaxed text-muted-foreground">
-              There are no .sky files in{" "}
+          <>
+            <p className="mt-3 max-w-xl leading-relaxed text-muted-foreground">
+              Your figures folder can't be opened:{" "}
               <span className="text-foreground wrap-anywhere select-text">
                 {figures.library.folder}
               </span>
-              . Add some, or choose another folder.
+              . Reconnect its drive, choose another folder, or use Skylauncher's default folder.
             </p>
-          ) : (
-            <Figures
-              figures={figures.library.figures}
+            <div className="mt-6 flex flex-wrap gap-3">
+              <Button onClick={figures.chooseFolder} disabled={figures.busy}>
+                Choose folder
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={figures.resetFolder}
+                disabled={figures.busy}
+              >
+                Use default folder
+              </Button>
+            </div>
+          </>
+        )}
+        {figures.library?.state === "ready" && (
+          <>
+            {figures.library.figures.length === 0 ? (
+              <>
+                <p className="mt-3 max-w-xl leading-relaxed text-muted-foreground">
+                  No figures in{" "}
+                  <span className="text-foreground wrap-anywhere select-text">
+                    {figures.library.folder}
+                  </span>{" "}
+                  yet. Add Spyro's Adventure figures, import .sky files you already have, or
+                  choose another folder. Games save progress to these files, so keep a backup.
+                </p>
+                <div className="mt-6 flex flex-wrap gap-3">
+                  <Button onClick={() => setAdding(true)}>Add figures</Button>
+                  <Button
+                    variant="secondary"
+                    disabled={figures.busy || figureActionBusy}
+                    onClick={() => void importDirect()}
+                  >
+                    Import .sky files
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    disabled={figures.busy || figureActionBusy}
+                    onClick={figures.chooseFolder}
+                  >
+                    Choose folder
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <Figures
+                figures={figures.library.figures}
+                pictures={pictures}
+                placed={placed}
+                action={swapping ? "Swap in" : "Place"}
+                busy={busy}
+                manageable={!swapping && !figureActionBusy}
+                searchBox={searchBox}
+                onChoose={choose}
+                onExport={(id) => void exportOne(id)}
+                onRemove={setRemoving}
+              />
+            )}
+            <AddFigures
+              open={adding}
+              onOpenChange={(next) => {
+                if (next) {
+                  setFigureNotice(null);
+                  setFigureError(null);
+                }
+                setAdding(next);
+              }}
+              catalog={catalog.figures}
+              catalogError={catalog.error}
+              owned={owned}
               pictures={pictures}
-              placed={placed}
-              action={swapping ? "Swap in" : "Place"}
-              busy={busy}
-              searchBox={searchBox}
-              onChoose={choose}
+              onCreate={figures.createFigure}
+              onImport={figures.importFigures}
             />
-          ))}
+            <RemoveFigureDialog
+              figure={removing}
+              onClose={() => setRemoving(null)}
+              onExport={figures.exportFigure}
+              onConfirm={async (figure) => {
+                await figures.deleteFigure(figure.id);
+                setFigureNotice(`Removed ${figure.name} from your collection.`);
+                setFigureError(null);
+                setRemoving(null);
+              }}
+            />
+          </>
+        )}
       </section>
     </div>
   );
@@ -408,16 +596,22 @@ function Figures({
   placed,
   action,
   busy,
+  manageable,
   searchBox,
   onChoose,
+  onExport,
+  onRemove,
 }: {
   figures: FigureFile[];
   pictures: FigurePictures;
   placed: Set<string>;
   action: "Place" | "Swap in";
   busy: boolean;
+  manageable: boolean;
   searchBox: RefObject<HTMLInputElement | null>;
   onChoose: (id: string) => void;
+  onExport: (id: string) => void;
+  onRemove: (figure: FigureFile) => void;
 }) {
   const [search, setSearch] = useState("");
   const [chosenFolder, setFolder] = useState<string | null>(null);
@@ -454,7 +648,7 @@ function Figures({
               key={name}
               variant="secondary"
               aria-pressed={name === folder}
-              className="aria-pressed:bg-foreground aria-pressed:text-background"
+              className="aria-pressed:bg-foreground aria-pressed:text-background aria-pressed:hover:not-aria-disabled:bg-foreground/85"
               onClick={() => setFolder(name === folder ? null : name)}
             >
               {name}
@@ -467,13 +661,13 @@ function Figures({
         </p>
       ) : (
         // The padding leaves room for the outlines, which scrolling would cut off.
-        <ul className="-mx-1.5 mt-3 grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] content-start gap-x-2 gap-y-3 p-1.5 md:min-h-0 md:flex-1 md:overflow-y-auto">
+        <ul className="-mx-1.5 mt-3 grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] content-start gap-x-2 gap-y-3 p-1.5 md:min-h-0 md:flex-1 md:overflow-y-auto md:[scrollbar-gutter:stable]">
           {found.map((figure) => {
             const { id, name, group, usable } = figure;
             const isPlaced = placed.has(id);
             const status = !usable ? "Not a figure file" : isPlaced ? "On the portal" : null;
             return (
-              <li key={id}>
+              <li key={id} className="group/card relative">
                 <ButtonPrimitive
                   focusableWhenDisabled
                   aria-label={status ? `${name}: ${status}` : `${action} ${name}`}
@@ -505,6 +699,43 @@ function Figures({
                     </span>
                   )}
                 </ButtonPrimitive>
+                {manageable && (
+                  <Menu.Root>
+                    <Menu.Trigger
+                      render={
+                        <ButtonPrimitive
+                          aria-label={`More options for ${name}`}
+                          className="absolute top-1 right-1 flex size-7 items-center justify-center rounded-md bg-background/85 text-muted-foreground opacity-0 outline-none backdrop-blur-xs transition-opacity group-focus-within/card:opacity-100 group-hover/card:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring data-[popup-open]:opacity-100 [@media(hover:none)]:opacity-100"
+                        />
+                      }
+                    >
+                      <MoreIcon />
+                    </Menu.Trigger>
+                    <Menu.Portal>
+                      <Menu.Positioner align="end" sideOffset={4}>
+                        <Menu.Popup className={MENU_POPUP_CLASS}>
+                          <Menu.Item
+                            className={MENU_ITEM_CLASS}
+                            disabled={!usable}
+                            onClick={() => onExport(id)}
+                          >
+                            Export .sky file
+                          </Menu.Item>
+                          <Menu.Item
+                            className={cn(
+                              MENU_ITEM_CLASS,
+                              !isPlaced && "text-destructive data-[highlighted]:text-destructive",
+                            )}
+                            disabled={isPlaced}
+                            onClick={() => onRemove(figure)}
+                          >
+                            {isPlaced ? "Take off portal to remove" : "Remove from collection"}
+                          </Menu.Item>
+                        </Menu.Popup>
+                      </Menu.Positioner>
+                    </Menu.Portal>
+                  </Menu.Root>
+                )}
               </li>
             );
           })}
@@ -514,14 +745,126 @@ function Figures({
   );
 }
 
-function ChooseFolder({ onChoose, children }: { onChoose: () => void; children: ReactNode }) {
+const MENU_POPUP_CLASS =
+  "min-w-44 rounded-lg border bg-background p-1 text-sm shadow-lg outline-none";
+
+const MENU_ITEM_CLASS =
+  "flex cursor-default items-center rounded-md px-2.5 py-1.5 outline-none select-none data-[disabled]:opacity-50 data-[highlighted]:bg-muted";
+
+function MoreIcon() {
   return (
-    <>
-      <p className="mt-3 max-w-xl leading-relaxed text-muted-foreground">{children}</p>
-      <Button className="mt-6" onClick={onChoose}>
-        Choose folder
-      </Button>
-    </>
+    <svg aria-hidden viewBox="0 0 16 16" className="size-4 fill-current">
+      <circle cx="3" cy="8" r="1.4" />
+      <circle cx="8" cy="8" r="1.4" />
+      <circle cx="13" cy="8" r="1.4" />
+    </svg>
+  );
+}
+
+/** Warns before permanently deleting a figure's `.sky` file and saved progress. */
+function RemoveFigureDialog({
+  figure,
+  onClose,
+  onExport,
+  onConfirm,
+}: {
+  figure: FigureFile | null;
+  onClose: () => void;
+  onExport: (id: string) => Promise<string | null>;
+  onConfirm: (figure: FigureFile) => Promise<void>;
+}) {
+  const [working, setWorking] = useState(false);
+  const [exported, setExported] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleOpenChange = (open: boolean) => {
+    if (!open && !working) {
+      setExported(null);
+      setError(null);
+      onClose();
+    }
+  };
+
+  const backup = async () => {
+    if (!figure) return;
+    setWorking(true);
+    setError(null);
+    try {
+      const saved = await onExport(figure.id);
+      if (saved) setExported(saved);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!figure) return;
+    setWorking(true);
+    setError(null);
+    try {
+      await onConfirm(figure);
+      setExported(null);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <AlertDialog.Root open={figure !== null} onOpenChange={handleOpenChange}>
+      <AlertDialog.Portal>
+        <AlertDialog.Backdrop className="fixed inset-0 bg-black/60" />
+        <AlertDialog.Popup className="fixed top-1/2 left-1/2 w-[min(30rem,calc(100vw-2rem))] -translate-1/2 rounded-xl border bg-background p-5 outline-none">
+          <AlertDialog.Title className="text-lg font-semibold wrap-anywhere">
+            Remove {figure?.name}?
+          </AlertDialog.Title>
+          <AlertDialog.Description className="mt-1.5 text-sm leading-relaxed text-pretty text-muted-foreground">
+            This permanently deletes {figure?.name}&apos;s .sky file from your collection.
+            All saved progress — level, stats, gold, upgrades, hats, and nickname — will be
+            lost and can&apos;t be undone.
+          </AlertDialog.Description>
+          {exported && (
+            <p role="status" className="mt-3 text-sm text-muted-foreground">
+              Saved a backup copy as {exported}.
+            </p>
+          )}
+          {error && (
+            <p role="alert" className="mt-3 text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+            {figure?.usable && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={working}
+                onClick={() => void backup()}
+                className="mr-auto"
+              >
+                Export backup first
+              </Button>
+            )}
+            <AlertDialog.Close
+              render={<Button variant="secondary" size="sm" disabled={working} />}
+            >
+              Cancel
+            </AlertDialog.Close>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={working}
+              onClick={() => void remove()}
+            >
+              Remove permanently
+            </Button>
+          </div>
+        </AlertDialog.Popup>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
   );
 }
 

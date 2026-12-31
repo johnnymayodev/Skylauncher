@@ -21,10 +21,14 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
+    catalog::{self, CatalogFigure},
     covers::{self, OwnCovers},
     dolphin::{self, DolphinStatus, Platform, RunningDolphin, SearchLocations},
     driver::{self, Change, Computer, DriverChange, DriverStatus, Step, ThisComputer},
-    figures::{FigureLibrary, KnownFigures},
+    figures::{
+        self, CreatedFigure, ExportedFigures, FigureLibrary, FiguresFolder, ImportedFigures,
+        KnownFigures,
+    },
     files,
     games::{GameSettings, PortalGame},
     library::{self, GameLibrary},
@@ -371,9 +375,131 @@ pub fn set_portal_game(
     settings.games()
 }
 
+fn figures_folder(app: &AppHandle) -> Result<FiguresFolder, String> {
+    let config = config_dir(app)?;
+    Ok(match Settings::load(&config).figures_folder {
+        Some(folder) => FiguresFolder::Custom(folder),
+        None => FiguresFolder::Default(config.join("collection")),
+    })
+}
+
 #[tauri::command(async)]
 pub fn figure_library(app: AppHandle, known: State<KnownFigures>) -> Result<FigureLibrary, String> {
-    Ok(known.look(Settings::load(&config_dir(&app)?).figures_folder))
+    Ok(known.look(figures_folder(&app)?))
+}
+
+#[tauri::command]
+pub fn figure_catalog() -> Vec<CatalogFigure> {
+    catalog::all()
+}
+
+/// Creates a new figure from the built-in catalog in the user's figures folder.
+#[tauri::command(async)]
+pub fn create_figure(
+    app: AppHandle,
+    known: State<KnownFigures>,
+    character: u16,
+) -> Result<CreatedFigure, String> {
+    known.create(figures_folder(&app)?, character)
+}
+
+/// Lets the user pick `.sky` files to copy into their figures folder. Returns `None` if
+/// they close the dialog.
+#[tauri::command(async)]
+pub fn import_figures(
+    app: AppHandle,
+    window: WebviewWindow,
+    known: State<KnownFigures>,
+) -> Result<Option<ImportedFigures>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Import figure files")
+        .set_parent(&window)
+        .add_filter("Figure files", &["sky"])
+        .blocking_pick_files();
+    let Some(files) = picked else {
+        return Ok(None);
+    };
+    let paths: Vec<PathBuf> = files
+        .into_iter()
+        .map(|file| {
+            file.into_path()
+                .map_err(|error| format!("That file can't be used: {error}"))
+        })
+        .collect::<Result<_, _>>()?;
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    known.import(figures_folder(&app)?, &paths).map(Some)
+}
+
+/// Permanently deletes a figure from the user's collection folder. Refuses while the
+/// figure is standing on the portal so a game can't save over a deleted file.
+#[tauri::command(async)]
+pub fn delete_figure(
+    app: AppHandle,
+    portal: State<PortalService>,
+    known: State<KnownFigures>,
+    id: &str,
+) -> Result<FigureLibrary, String> {
+    let path = known.path(id)?;
+    if portal.has_figure(&path) {
+        return Err("Remove this figure from the portal first.".into());
+    }
+    known.delete(figures_folder(&app)?, &path)
+}
+
+/// Saves a copy of one figure wherever the user chooses. Returns `None` if they close the
+/// dialog.
+#[tauri::command(async)]
+pub fn export_figure(
+    app: AppHandle,
+    window: WebviewWindow,
+    known: State<KnownFigures>,
+    id: &str,
+) -> Result<Option<String>, String> {
+    let source = known.path(id)?;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Export figure")
+        .set_parent(&window)
+        .set_file_name(format!("{}.sky", files::stem(&source)))
+        .add_filter("Figure files", &["sky"])
+        .blocking_save_file();
+    let Some(file) = picked else {
+        return Ok(None);
+    };
+    let destination = file
+        .into_path()
+        .map_err(|error| format!("That file can't be used: {error}"))?;
+    figures::export_file(&source, &destination).map(Some)
+}
+
+/// Copies every usable figure in the collection into a folder the user chooses. Returns
+/// `None` if they close the dialog.
+#[tauri::command(async)]
+pub fn export_all_figures(
+    app: AppHandle,
+    window: WebviewWindow,
+    known: State<KnownFigures>,
+) -> Result<Option<ExportedFigures>, String> {
+    let target = figures_folder(&app)?;
+    let _ = known.look(target.clone());
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Export all figures")
+        .set_parent(&window)
+        .blocking_pick_folder();
+    let Some(folder) = picked else {
+        return Ok(None);
+    };
+    let destination = folder
+        .into_path()
+        .map_err(|error| format!("That folder can't be used: {error}"))?;
+    figures::export_all(&target, &destination).map(Some)
 }
 
 /// The characters' pictures, by the number in their figures. Empty without a copy of
@@ -535,7 +661,20 @@ pub fn choose_figures_folder(
     Settings::update(&config_dir(&app)?, |settings| {
         settings.figures_folder = Some(folder.clone());
     })?;
-    Ok(Some(known.look(Some(folder))))
+    Ok(Some(known.look(FiguresFolder::Custom(folder))))
+}
+
+/// Goes back to Skylauncher's default collection folder.
+#[tauri::command(async)]
+pub fn reset_figures_folder(
+    app: AppHandle,
+    known: State<KnownFigures>,
+) -> Result<FigureLibrary, String> {
+    let config = config_dir(&app)?;
+    Settings::update(&config, |settings| {
+        settings.figures_folder = None;
+    })?;
+    Ok(known.look(FiguresFolder::Default(config.join("collection"))))
 }
 
 #[tauri::command(async)]

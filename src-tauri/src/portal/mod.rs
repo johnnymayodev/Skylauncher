@@ -23,7 +23,7 @@ use serde::Serialize;
 pub use device::Light;
 use device::Portal;
 use figure::Figure;
-pub use figure::{CHARACTER_AT, FIGURE_SIZE, VERSION_AT};
+pub use figure::{BLOCK_SIZE, CHARACTER_AT, FIGURE_SIZE, VERSION_AT};
 
 use crate::{
     driver::{self, Attachment},
@@ -191,6 +191,10 @@ impl PortalService {
 
     pub fn remove(&self, slot: usize) -> Result<(), String> {
         self.change(|portal| portal.remove(slot))
+    }
+
+    pub fn has_figure(&self, path: &Path) -> bool {
+        self.shared.lock().has_figure(path)
     }
 
     fn change(&self, change: impl FnOnce(&mut Portal) -> Result<(), String>) -> Result<(), String> {

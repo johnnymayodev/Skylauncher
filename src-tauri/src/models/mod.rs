@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 pub use archive::tests::archive as archive_of;
 pub use archive::unpack_largest;
-pub use base::Base;
+pub use base::{Base, Element};
 pub use texture::each_pixel;
 
 use crate::{dolphin_tool, files, lock};

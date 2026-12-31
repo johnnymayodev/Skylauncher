@@ -12,6 +12,8 @@ const buttonVariants = cva(
         secondary: "bg-muted hover:not-aria-disabled:bg-muted/70",
         ghost:
           "text-muted-foreground hover:not-aria-disabled:bg-muted hover:not-aria-disabled:text-foreground aria-[current]:text-foreground",
+        destructive:
+          "bg-destructive text-primary-foreground hover:not-aria-disabled:bg-destructive/85",
       },
       size: {
         default: "h-10 px-4",

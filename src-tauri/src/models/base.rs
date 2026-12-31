@@ -13,7 +13,7 @@ pub struct Base {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Element {
+pub enum Element {
     Air,
     Earth,
     Fire,
@@ -36,6 +36,11 @@ enum Plastic {
 }
 
 impl Base {
+    #[cfg(test)]
+    pub fn element(self) -> Element {
+        self.element
+    }
+
     /// From two numbers in a figure's memory: the character, and which version it is. Only
     /// knows the characters of Spyro's Adventure, whichever game the figure came with.
     pub fn of_figure(character: u16, version: u16) -> Option<Self> {
