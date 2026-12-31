@@ -59,6 +59,7 @@ priv layer Computer.Pretend(move pc: Shared<Mutex<Pretend>>): Computer {
         }
     }
     fn wait_until_removed() -> bool { pc.with_mutex { mut pc => !pc.installed } }
+    fn restart() fails { skylauncher.Problem } {}
 }
 
 priv layer Progress.Pretend(move pc: Shared<Mutex<Pretend>>): Progress {

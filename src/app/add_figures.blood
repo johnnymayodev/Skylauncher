@@ -1,0 +1,140 @@
+namespace skylauncher.app
+
+/// The figures of Spyro's Adventure that the search and the chosen elements leave.
+pub fn State.in_catalog(s: State) -> Vec<skylauncher.catalog.Entry> {
+    let wanted = std.text.lower(std.text.trim(s.catalog_search))
+    let found: Vec<skylauncher.catalog.Entry> = []
+    for entry in skylauncher.catalog.all() {
+        if !s.elements.is_empty() && !s.elements.contains(entry.element) { continue }
+        if std.text.contains(std.text.lower("${entry.name} ${label(entry.element)}"), wanted) { found.push(entry.clone()) }
+    }
+    found
+}
+
+priv fn label(element: skylauncher.models.Element) -> str {
+    let name = element.name()
+    "${std.text.upper(name[0..1])}${name[1..name.len()]}"
+}
+
+/// How many usable figures of each model the user has, by the model's name.
+priv fn State.owned(s: State) -> Map<str, u64> {
+    let owned: Map<str, u64> = Map.new()
+    if s.figures is .Some(.Ready { figures, .. }) {
+        for figure in figures {
+            if figure.usable && figure.model is .Some(model) { owned.put(model.name(), (owned.lookup(model.name()) ?? 0) + 1) }
+        }
+    }
+    owned
+}
+
+/// Lets the user create Spyro's Adventure figures from the catalog or import `.sky` files.
+pub fn Look.add_figures_dialog(l: Look, mut v: ui.View<Msg>, s: State) {
+    let width = (56.0 * l.rem).min(l.width - 2.0 * l.rem)
+    let height = (46.0 * l.rem).min(l.height - 2.0 * l.rem)
+    let small = Words { size: 0.875, line: 1.4286 }
+    let muted = Words { color: .Some(l.muted_foreground), ..small }
+    let is_off = s.is_busy(.Adding)
+    let inside = width - 2.5 * l.rem
+    l.dialog(mut v, width, .Some(height), .CloseDialog) { mut v =>
+        let buttons: Vec<Button> = [
+            .{ key: "import", label: "Import .sky files", msg: .Do { area: .Adding, job: .Import }, kind: .Secondary, is_small: true, is_off }
+            .{ key: "done", label: "Done", msg: .CloseDialog, is_small: true }
+        ]
+        let of_buttons = l.button_width(mut v, buttons[0]) + l.button_width(mut v, buttons[1]) + 0.5 * l.rem + 1.0
+        let about = "Add Spyro's Adventure figures to your collection, or import .sky files."
+        let is_beside = of_buttons + 20.0 * l.rem <= inside
+        v.row("head", ui.Box { gap: 0.75 * l.rem }) { mut v =>
+            v.col("about", ui.Box { gap: 0.25 * l.rem }) { mut v =>
+                l.text(mut v, "title", "Add figures", Words { size: 1.25, line: 1.4, face: ui.FACE_SEMIBOLD })
+                v.describe_heading()
+                l.text(mut v, "words", about, muted)
+            }
+            if is_beside { v.col("beside", ui.Box { w: .Fixed { pt: of_buttons } }) { mut v => l.buttons(mut v, "do", buttons, of_buttons, 0.5, .End) } }
+        }
+        if !is_beside {
+            l.space(mut v, "above do", 0.75)
+            l.buttons(mut v, "do", buttons, inside, 0.5, .Start)
+        }
+        let filters: Vec<Button> = []
+        for element in skylauncher.models.ELEMENTS {
+            filters.push(.{
+                key: "only ${element.name()}", label: label(element), msg: .FilterCatalog(element)
+                kind: .Secondary, is_small: true, is_pressed: .Some(s.elements.contains(element))
+            })
+        }
+        l.space(mut v, "above find", 1.0)
+        l.find(mut v, "Search Skylanders", s.catalog_search, 2.25, filters, inside) { move text => .SearchCatalog(move text) }
+        let found = s.in_catalog()
+        if found.is_empty() {
+            let wanted = std.text.trim(s.catalog_search)
+            l.space(mut v, "above none", 1.0)
+            l.text(mut v, "none", if std.text.is_empty(wanted) { "No Skylanders here." } else { "No Skylanders match \"$wanted\"." }, muted)
+            v.spacer("rest", .Fill, .Fill)
+        } else {
+            l.space(mut v, "above catalog", 0.75)
+            let owned = s.owned()
+            let columns: u64 = if inside >= 48.0 * l.rem { 6 } else if inside >= 32.0 * l.rem { 4 } else { 2 }
+            let gap = 0.5 * l.rem
+            let wide = (inside - 0.75 * l.rem + gap) / columns.to_f32() - gap
+            v.scroll("catalog", ui.Box { h: .Fill }) { mut v =>
+                let tracks: Vec<ui.GridTrack> = [ui.GridTrack.Fixed { pt: wide } for _ in 0..columns]
+                v.grid("grid", ui.Box { gap, pad: ui.Insets.xy(0.0, 0.375 * l.rem) }, tracks) { mut v =>
+                    for entry in found { l.catalog_card(mut v, s, entry, owned.lookup(entry.model().name()) ?? 0, is_off) }
+                }
+            }
+        }
+        l.space(mut v, "above status", 0.75)
+        v.col("status", ui.Box { min_h: 1.25 * l.rem }) { mut v =>
+            if s.error(.Adding) is .Some(error) {
+                l.alert(mut v, "error", .Some(error), small)
+            } else if s.notice(.Adding) is .Some(notice) {
+                l.text(mut v, "notice", notice, muted)
+                v.describe_live_polite()
+            }
+        }
+    }
+}
+
+priv fn Look.catalog_card(l: Look, mut v: ui.View<Msg>, s: State, entry: skylauncher.catalog.Entry, count: u64, is_off: bool) {
+    let look = s.figure_look(.Some(entry.character), .Some(entry.model()))
+    let add: Msg = if is_off { .Nothing } else { .Do { area: .Adding, job: .Create(entry.character) } }
+    let can_add = count == 0
+    let style = v.style(ui.Style {
+        radius: 0.375 * l.rem, bg: .Some(ui.Color.clear())
+        hover_bg: .Some(if can_add && !is_off { l.muted } else { ui.Color.clear() })
+    })
+    v.col_at("entry", entry.character.to_u64(), ui.Box { style, h: .Fixed { pt: 13.0 * l.rem }, pad: ui.Insets.all(0.5 * l.rem - 4.0) }) { mut v =>
+        if can_add {
+            v.on_click(add.clone())
+            v.describe_label("Add ${entry.name}")
+            if is_off { v.describe(0, "Unavailable") }
+        }
+        l.framed(mut v, s, entry.name, look, 6.0 * l.rem, !can_add, 1.0, can_add && !is_off)
+        v.col("words", ui.Box { pad: ui.Insets { left: 4.0, top: 0.5 * l.rem - 4.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+            l.text(mut v, "name", entry.name, Words { size: 0.875, line: 1.375, face: ui.FACE_MEDIUM, is_centered: true })
+            let words = if can_add { label(entry.element) } else if count == 1 { "In collection" } else { "$count in collection" }
+            l.text(mut v, "more", words, Words { size: 0.75, line: 1.375, is_centered: true, color: .Some(if can_add { l.muted_foreground } else { l.primary }) })
+            if can_add { v.decorative() }
+        }
+        if !can_add {
+            l.space(mut v, "above another", 0.25)
+            v.row("another", ui.Box { justify: .Center }) { mut v =>
+                l.tiny_button(mut v, "add", "Add another", "Add another ${entry.name}", add, is_off)
+            }
+        }
+    }
+}
+
+priv fn Look.tiny_button(l: Look, mut v: ui.View<Msg>, key: str, words: str, name: str, msg: Msg, is_off: bool) {
+    let font = l.font(Words { size: 0.75, line: 1.3333, face: ui.FACE_MEDIUM })
+    let hover = if is_off { ui.Color.clear() } else { l.muted }
+    let style = v.style(ui.Style {
+        radius: 0.375 * l.rem, bg: .Some(ui.Color.clear()), hover_bg: .Some(hover), pressed_bg: .Some(ui.Color.clear())
+        color: .Some(l.muted_foreground), hover_color: .Some(if is_off { l.muted_foreground } else { l.foreground })
+        font, pad: ui.Insets.all(0.0), text_align: .Some(.Center), text_trim: .Cap, opacity: if is_off { l.faded(0.6) } else { 1.0 }
+    })
+    let width = v.measure_text(words, font).ceil() + l.rem
+    v.button_box(key, words, .Fixed { pt: width }, .Fixed { pt: 1.75 * l.rem }, style, msg.clone())
+    v.describe_label(name)
+    if is_off { v.describe(0, "Unavailable") }
+}

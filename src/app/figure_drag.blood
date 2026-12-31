@@ -1,0 +1,193 @@
+namespace skylauncher.app
+
+/// How far the pointer can move in a click. Anything more is a drag.
+priv const CLICK: f32 = 4.0
+/// How far around the portal still counts as on it.
+priv const MARGIN: f32 = 24.0
+/// How many figures fit on the portal.
+priv const SLOTS: u64 = 16
+
+/// A figure that the pointer has hold of.
+@derive(Eq)
+pub struct Held {
+    /// Where it is on the portal, if it is.
+    pub slot: Option<u64>
+    pub path: str
+    pub name: str
+    pub character: u16
+    pub model: skylauncher.models.Model
+    pub base: Option<skylauncher.models.Base>
+}
+
+/// A figure and what it was picked up from.
+@derive(Eq)
+pub struct Grip {
+    pub figure: Held
+    pub from: AskedFrom
+    /// Where it is in the window.
+    pub bounds: ui.Rect
+}
+
+/// Lets users drag figures onto the portal and off it. Nothing changes until they let go.
+/// Clicks do the same, so the keyboard can too.
+@derive(Eq)
+pub enum Drag {
+    None
+    /// It can still become a click.
+    Pressed { grip: Grip, x: f32, y: f32 }
+    /// `area` is where the portal is. It's measured once, because the view of the portal
+    /// changes as figures come and go.
+    Dragging { grip: Grip, x: f32, y: f32, area: Option<ui.Rect>, is_near: bool }
+    /// It was let go, and the portal hasn't changed yet.
+    Dropped(Grip)
+}
+
+/// A figure on the portal. For a preview only the outline shows, because letting go is what
+/// puts it there.
+@derive(Eq)
+pub struct ShownFigure {
+    pub figure: skylauncher.portal.PlacedFigure
+    pub is_preview: bool
+}
+
+pub fn Held.of_placed(figure: skylauncher.portal.PlacedFigure) -> Held {
+    .{
+        slot: .Some(figure.slot)
+        path: figure.path.clone()
+        name: figure.name.clone()
+        character: figure.character
+        model: figure.model
+        base: figure.base
+    }
+}
+
+pub fn State.is_dragging(s: State) -> bool { s.drag is .Dragging { .. } | .Dropped(_) }
+
+pub fn State.grab(mut s: State, grip: Grip, x: f32, y: f32) {
+    s.drag = .Pressed { grip: grip.clone(), x, y }
+}
+
+pub fn State.move_to(mut s: State, x: f32, y: f32) {
+    if s.drag is .Pressed { grip, x: from_x, y: from_y } {
+        if !is_drag(x - from_x, y - from_y) { return }
+        // A figure that's only shown in the list, or that can't move now, stays put.
+        if s.locks_drag(grip.figure) { return }
+        let area = s.portal_area()
+        // Tall figures can stick out above the portal.
+        if area is .Some(portal) && grip.figure.slot is .Some(_) { area = .Some(around(portal, grip.bounds)) }
+        s.asking = .None
+        s.menu = .None
+        s.drag = .Dragging { grip: grip.clone(), x, y, area, is_near: is_near(area, x, y) }
+        return
+    }
+    if s.drag is .Dragging { grip, area, .. } {
+        s.drag = .Dragging { grip: grip.clone(), x, y, area, is_near: is_near(area, x, y) }
+    }
+}
+
+pub fn State.locks_drag(s: State, figure: Held) -> bool {
+    if s.is_busy(.Portal) { return true }
+    // While swapping, only another figure can be put in.
+    figure.slot is .Some(_) && s.swapped() is .Some(_)
+}
+
+pub fn State.let_go(mut s: State, x: f32, y: f32) {
+    s.move_to(x, y)
+    match s.drag.clone() {
+        .None | .Dropped(_) => ()
+        .Pressed { grip, .. } => {
+            s.drag = .None
+            s.pick(grip)
+        }
+        .Dragging { grip, is_near, .. } => {
+            if is_near != grip.figure.slot.is_none() {
+                s.drag = .None
+                return
+            }
+            s.drag = .Dropped(grip.clone())
+            match grip.figure.slot {
+                .Some(slot) => s.ask(.Portal, .TakeOff(slot))
+                .None => s.choose(grip.figure.path)
+            }
+        }
+    }
+}
+
+/// Places a figure, or if it's on the portal already, asks whether to swap or remove it.
+pub fn State.pick(mut s: State, grip: Grip) {
+    let slot = grip.figure.slot
+    if slot is .None { slot = s.slot_of(grip.figure.path) }
+    let .Some(place) = slot else {
+        if !s.is_busy(.Portal) && !s.is_dragging() { s.choose(grip.figure.path) }
+        return
+    }
+    s.ask_about(.{ slot: place, name: grip.figure.name.clone(), from: grip.from.clone() })
+}
+
+/// Asks whether to swap or remove a figure, or closes that question.
+pub fn State.ask_about(mut s: State, asking: Asking) {
+    if s.locks_figures() { return }
+    if s.asking is .Some(open) && open == asking {
+        s.close_question()
+        return
+    }
+    s.anchor = .None
+    s.asking = .Some(asking.clone())
+    s.menu = .None
+    s.focus_next = .Some(.QuestionSwap)
+}
+
+/// The portal's news can come a moment after the answer, so the preview stays until then.
+pub fn State.finish_drop(mut s: State) {
+    if s.drag is .Dropped(grip) && s.slot_of(grip.figure.path).is_some() == grip.figure.slot.is_none() { s.drag = .None }
+}
+
+/// The figures as they'd be if the user let go now.
+pub fn State.shown(s: State) -> Vec<ShownFigure> {
+    let shown = [ShownFigure { figure: figure.clone(), is_preview: false } for figure in s.portal.figures]
+    let (grip, is_near) = match s.drag {
+        .None | .Pressed { .. } => return shown
+        .Dragging { grip, is_near, .. } => (grip.clone(), is_near)
+        .Dropped(grip) => (grip.clone(), grip.figure.slot.is_none())
+    }
+    let held = grip.figure
+    if held.slot is .Some(slot) {
+        if is_near {
+            for i in 0..shown.len() { if shown[i].figure.slot == slot { shown[i].is_preview = true } }
+        } else {
+            shown.retain({ it => it.figure.slot != slot })
+        }
+        return shown
+    }
+    if !is_near || s.slot_of(held.path).is_some() { return shown }
+    // It gets the first free slot, and that's before the one it replaces is lifted.
+    let free: Option<u64> = .None
+    for slot in 0..SLOTS {
+        if free is .None && !s.portal.figures.any({ it => it.slot == slot }) { free = .Some(slot) }
+    }
+    let .Some(slot) = free else { return shown }
+    if s.swapped() is .Some(replaced) { shown.retain({ it => it.figure.slot != replaced.slot }) }
+    let figure = skylauncher.portal.PlacedFigure {
+        slot
+        path: held.path.clone()
+        name: held.name.clone()
+        character: held.character
+        model: held.model
+        base: held.base
+    }
+    shown.push(.{ figure: move figure, is_preview: true })
+    shown.sort_by_key({ it => it.figure.slot })
+    shown
+}
+
+priv fn is_drag(across: f32, down: f32) -> bool { (across * across + down * down).sqrt() > CLICK }
+
+priv fn around(a: ui.Rect, b: ui.Rect) -> ui.Rect {
+    let (left, top) = (a.x.min(b.x), a.y.min(b.y))
+    .{ x: left, y: top, w: (a.x + a.w).max(b.x + b.w) - left, h: (a.y + a.h).max(b.y + b.h) - top }
+}
+
+priv fn is_near(portal: Option<ui.Rect>, x: f32, y: f32) -> bool {
+    let .Some(area) = portal else { return false }
+    x > area.x - MARGIN && x < area.x + area.w + MARGIN && y > area.y - MARGIN && y < area.y + area.h + MARGIN
+}

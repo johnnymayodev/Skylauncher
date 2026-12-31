@@ -212,6 +212,8 @@ priv layer PretendSystem(pretend: Pretend): skylauncher.system.System {
     fn dolphin_places() -> skylauncher.system.DolphinPlaces { .{} }
     fn choose(_question: skylauncher.system.Question) -> Vec<str> fails { skylauncher.Problem } { [] }
     fn open_page(_address: str) -> bool { false }
+    fn appearance() -> skylauncher.system.Appearance { .{} }
+    fn time() -> str { "" }
 }
 
 test "only the same copy counts as running" {

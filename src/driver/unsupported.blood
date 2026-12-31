@@ -1,0 +1,26 @@
+namespace skylauncher.driver
+
+/// The driver only exists for Windows, so there's nothing to install here.
+pub layer NoComputer: Computer {
+    fn is_supported() -> bool { false }
+    fn installed() -> Option<Installed> { .None }
+    fn trouble() -> Option<Trouble> { .None }
+    fn started_at() -> u64 { 0 }
+    fn now() -> u64 { 0 }
+    fn download_installer() -> str fails { skylauncher.Problem } { fail skylauncher.problem(ONLY_WINDOWS.clone()) }
+    fn verify_installer(_installer: str) -> HeldFile fails { skylauncher.Problem } { fail skylauncher.problem(ONLY_WINDOWS.clone()) }
+    fn let_go(_file: HeldFile) {}
+    fn remove_installer(_installer: str) {}
+    fn start_elevated(_program: str, _arguments: str) -> ElevatedProgram fails { ElevationError } { fail .Failed(ONLY_WINDOWS.clone()) }
+    fn finish(_program: ElevatedProgram) -> u32 fails { ElevationError } { fail .Failed(ONLY_WINDOWS.clone()) }
+    fn wait_until_removed() -> bool { true }
+    fn restart() fails { skylauncher.Problem } { fail skylauncher.problem(ONLY_WINDOWS.clone()) }
+}
+
+/// And nothing to plug the portal into.
+pub layer NoSocket: skylauncher.portal.Socket {
+    fn plug_in(_port: u16, _window: Option<u64>) -> str fails { skylauncher.Problem } { fail skylauncher.problem(ONLY_WINDOWS.clone()) }
+    fn unplug(_plugged: str) {}
+}
+
+priv const ONLY_WINDOWS: str = "The Skylauncher portal needs Windows."

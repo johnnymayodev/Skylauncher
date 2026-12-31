@@ -1,0 +1,375 @@
+namespace skylauncher.app
+
+/// The colors and sizes of everything in the window. Sizes in the app are parts of `rem`,
+/// which grows with the window, so a bigger window is a bigger app.
+@derive(Copy)
+pub struct Look {
+    pub rem: f32
+    pub width: f32
+    pub height: f32
+    /// How many of the screen's pixels are in one of the window's.
+    pub scale: f32
+    pub is_narrow: bool
+    pub is_light: bool
+    pub background: ui.Color
+    pub foreground: ui.Color
+    pub muted: ui.Color
+    pub muted_foreground: ui.Color
+    pub border: ui.Color
+    pub primary: ui.Color
+    pub primary_foreground: ui.Color
+    pub destructive: ui.Color
+    pub warning: ui.Color
+}
+
+pub fn Look.of(s: State) -> Look {
+    let is_light = s.appearance.is_light
+    .{
+        rem: (10.0 + s.width * 0.004).clamp(14.0, 24.0)
+        width: s.width
+        height: s.height
+        scale: s.scale
+        is_narrow: s.width < 768.0
+        is_light
+        background: pick(is_light, 0xFFFFFF, 0x000000)
+        foreground: pick(is_light, 0x000000, 0xFFFFFF)
+        muted: pick(is_light, 0xE2E4E8, 0x26282B)
+        muted_foreground: pick(is_light, 0x5C6066, 0xA0A4AB)
+        border: pick(is_light, 0xDCDFE3, 0x2A2C30)
+        primary: pick(is_light, 0x0B62D6, 0x4A9EFF)
+        primary_foreground: pick(is_light, 0xFFFFFF, 0x000000)
+        destructive: pick(is_light, 0xB42318, 0xFF8A75)
+        warning: pick(is_light, 0x8A5700, 0xF5C451)
+    }
+}
+
+priv fn pick(is_light: bool, light: u32, dark: u32) -> ui.Color { ui.Color.from_rgb(if is_light { light } else { dark }, 1.0) }
+
+/// `ui` mixes light, and people see that as brighter than the same part of a color. This is how
+/// opaque something is that should look this opaque on the background.
+pub fn Look.faded(l: Look, part: f32) -> f32 { if l.is_light { shade(part) } else { std.f32.pow(part, 2.2) } }
+
+/// The same for the background's own color on anything.
+pub fn Look.covering(l: Look, part: f32) -> f32 { if l.is_light { std.f32.pow(part, 2.2) } else { shade(part) } }
+
+/// The same for something dark on anything.
+priv fn shade(part: f32) -> f32 { 1.0 - std.f32.pow(1.0 - part, 2.2) }
+
+/// How words look. Sizes are in rem, and `line` is the height of a line for each of those.
+@derive(Copy)
+pub struct Words {
+    pub size: f32 = 1.0
+    pub face: u8 = ui.FACE_REGULAR
+    pub line: f32 = 1.5
+    /// The usual color if there's none.
+    pub color: Option<ui.Color> = .None
+    pub is_centered: bool = false
+    /// Whether it's only as wide as it needs to be.
+    pub hugs: bool = false
+}
+
+pub fn Look.font(l: Look, w: Words) -> ui.Font {
+    let font = ui.Font.sized(w.size * l.rem, w.face)
+    font.line_height = w.size * w.line * l.rem
+    font.trim_line_height = false
+    font
+}
+
+pub fn Look.text(l: Look, mut v: ui.View<Msg>, key: str, words: str, w: Words) {
+    let align: ui.TextAlign = if w.is_centered { .Center } else { .Left }
+    // Letters that fill their line are in its middle.
+    let trim: ui.TextTrim = if w.line <= 1.0 { .Cap } else { .None }
+    let style = v.style(ui.Style { font: l.font(w), color: .Some(w.color ?? l.foreground), text_align: .Some(align), text_trim: trim })
+    if w.hugs { v.text(key, words, style) } else { v.text_box(key, words, .Fill, .Hug, style) }
+}
+
+/// What went wrong, if something did.
+pub fn Look.alert(l: Look, mut v: ui.View<Msg>, key: str, error: Option<str>, w: Words) {
+    let .Some(words) = error else { return }
+    l.text(mut v, key, words, Words { color: .Some(l.destructive), ..w })
+    v.describe_live_polite()
+}
+
+/// Space of this many rem.
+pub fn Look.space(l: Look, mut v: ui.View<Msg>, key: str, rem: f32) {
+    v.spacer(key, .Fill, .Fixed { pt: rem * l.rem })
+}
+
+/// A thin line across.
+pub fn Look.line(l: Look, mut v: ui.View<Msg>, key: str) {
+    let style = v.style(ui.Style { bg: .Some(l.border) })
+    v.rect(key, ui.Box { style, h: .Fixed { pt: 1.0 } })
+    v.decorative()
+}
+
+@derive(Copy, Eq)
+pub enum ButtonKind { Default, Secondary, Ghost, Destructive }
+
+pub struct Button {
+    pub key: str
+    pub label: str
+    pub msg: Msg
+    pub kind: ButtonKind = .Default
+    pub is_small: bool = false
+    /// It keeps keyboard focus when it's off, so that isn't lost while something is done.
+    pub is_off: bool = false
+    /// Whether it's a filter that's on.
+    pub is_pressed: Option<bool> = .None
+    /// What screen readers say, if that's not the label.
+    pub name: str = ""
+}
+
+priv fn Button.words(b: Button) -> Words { Words { size: 0.875, line: 1.4286, face: ui.FACE_MEDIUM } }
+
+pub fn Look.button_width(l: Look, mut v: ui.View<Msg>, b: Button) -> f32 {
+    let space: f32 = if b.is_small { 1.5 } else { 2.0 }
+    (v.measure_text(b.label, l.font(b.words())) + space * l.rem).ceil()
+}
+
+pub fn Look.button(l: Look, mut v: ui.View<Msg>, b: Button) {
+    let width = l.button_width(mut v, b)
+    l.wide_button(mut v, b, .Fixed { pt: width })
+}
+
+pub fn Look.wide_button(l: Look, mut v: ui.View<Msg>, b: Button, width: ui.Sizing) {
+    let (bg, hover_bg, color) = match b.kind {
+        .Default => (l.primary, l.primary.with_alpha(l.faded(0.8)), l.primary_foreground)
+        .Secondary => (l.muted, l.muted.with_alpha(l.faded(0.7)), l.foreground)
+        .Ghost => (ui.Color.clear(), l.muted, l.muted_foreground)
+        .Destructive => (l.destructive, l.destructive.with_alpha(l.faded(0.85)), l.primary_foreground)
+    }
+    if b.is_pressed is .Some(true) {
+        bg = l.foreground
+        hover_bg = l.foreground.with_alpha(l.faded(0.85))
+        color = l.background
+    }
+    let hover_color = if b.kind is .Ghost { l.foreground } else { color }
+    if b.is_off {
+        hover_bg = bg
+        hover_color = color
+    }
+    let style = v.style(ui.Style {
+        radius: 0.375 * l.rem
+        bg: .Some(bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(bg)
+        color: .Some(color)
+        hover_color: .Some(hover_color)
+        pressed_color: .Some(color)
+        font: l.font(b.words())
+        text_align: .Some(.Center)
+        text_trim: .Cap
+        opacity: if b.is_off { l.faded(0.6) } else { 1.0 }
+    })
+    let height: f32 = if b.is_small { 2.0 } else { 2.5 }
+    v.button_box(b.key, b.label, width, .Fixed { pt: height * l.rem }, style, if b.is_off { .Nothing } else { b.msg.clone() })
+    if !std.text.is_empty(b.name) { v.describe_label(b.name) }
+    if b.is_pressed is .Some(is_pressed) { v.describe(if is_pressed { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "") }
+    // It isn't marked as disabled, because then it would lose focus.
+    if b.is_off { v.describe(0, "Unavailable") }
+}
+
+/// Goes over things that are next to each other, on as many lines as they need.
+pub fn Look.lines(
+    l: Look, mut v: ui.View<Msg>, key: str, widths: [f32], most: f32, gap: f32, justify: ui.Justify,
+    body: |mut ui.View<Msg>, u64| -> (),
+) {
+    let lines: Vec<(u64, u64)> = []
+    let (start, wide) = (0u64, 0.0f32)
+    for i in 0..widths.len() {
+        if i > start && wide + gap + widths[i] > most + 0.5 {
+            lines.push((start, i))
+            start = i
+            wide = 0.0
+        }
+        wide += widths[i] + (if i > start { gap } else { 0.0 })
+    }
+    if start < widths.len() { lines.push((start, widths.len())) }
+    v.col(key, ui.Box { w: .Fixed { pt: most }, gap }) { mut v =>
+        for at in 0..lines.len() {
+            let (from, to) = lines[at]
+            v.row_ix(at, ui.Box { gap, align: .Center, justify }) { mut v => for i in from..to { body(mut v, i) } }
+        }
+    }
+}
+
+pub fn Look.buttons(l: Look, mut v: ui.View<Msg>, key: str, buttons: Vec<Button>, most: f32, gap: f32, justify: ui.Justify) {
+    if buttons.is_empty() { return }
+    let widths: Vec<f32> = []
+    for button in buttons { widths.push(l.button_width(mut v, button)) }
+    l.lines(mut v, key, widths, most, gap * l.rem, justify) { mut v, i => l.wide_button(mut v, buttons[i], .Fixed { pt: widths[i] }) }
+}
+
+/// Only what a switch looks like. What it's in is what turns it.
+pub fn Look.switch(l: Look, mut v: ui.View<Msg>, key: str, is_on: bool) {
+    let track = v.style(ui.Style {
+        corners: .Capsule
+        border_w: 1.0
+        border: .Some(if is_on { l.primary } else { l.muted_foreground })
+        bg: .Some(if is_on { l.primary } else { ui.Color.clear() })
+        pad: ui.Insets.all(0.125 * l.rem + 1.0)
+    })
+    let thumb = v.style(ui.Style { corners: .Circle, bg: .Some(if is_on { l.primary_foreground } else { l.muted_foreground }), animate: true })
+    v.row(key, ui.Box {
+        style: track, w: .Fixed { pt: 2.75 * l.rem }, h: .Fixed { pt: 1.5 * l.rem }
+        align: .Center, justify: if is_on { .End } else { .Start }
+    }) { mut v =>
+        v.rect("thumb", ui.Box { style: thumb, w: .Fixed { pt: l.rem }, h: .Fixed { pt: l.rem } })
+    }
+    v.decorative()
+}
+
+pub fn Look.search_box(l: Look, mut v: ui.View<Msg>, key: str, value: str, height: f32, send: |move str| -> Msg) {
+    let style = v.style(ui.Style {
+        radius: 0.375 * l.rem
+        border_w: 1.0
+        border: .Some(l.border)
+        bg: .Some(ui.Color.clear())
+        color: .Some(if std.text.is_empty(value) { l.muted_foreground } else { l.foreground })
+        font: l.font(Words { size: 0.875, line: 1.4286 })
+        pad: ui.Insets.xy(0.75 * l.rem, 0.0)
+    })
+    v.field(key, "Search", value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: height * l.rem }, style }, { move text => send(move text) })
+}
+
+/// Something in front of everything else. Clicking around it and Escape close it.
+pub fn Look.dialog(l: Look, mut v: ui.View<Msg>, width: f32, height: Option<f32>, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, shade(0.6))) })
+    v.stack("dialog", ui.Box { style: scrim, h: .Fill }) { mut v =>
+        v.rect("around", ui.Box.fill())
+        v.on_click(close.clone())
+        v.decorative()
+        v.col("center", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+            v.row("middle", ui.Box { justify: .Center }) { mut v =>
+                let panel = v.style(ui.Style {
+                    overlay: true
+                    radius: 0.75 * l.rem
+                    bg: .Some(l.background)
+                    border_w: 1.0
+                    border: .Some(l.border)
+                    pad: ui.Insets.all(1.25 * l.rem)
+                })
+                let high: ui.Sizing = if height is .Some(pt) { .Fixed { pt } } else { .Hug }
+                v.col("panel", ui.Box { style: panel, w: .Fixed { pt: width }, h: high }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, close.clone())
+                    body(mut v)
+                }
+            }
+        }
+    }
+}
+
+/// Three dots, for a menu with more.
+pub fn Look.dots(l: Look, mut v: ui.View<Msg>, key: str, color: ui.Color, hover_color: ui.Color) {
+    let side = 0.175 * l.rem
+    let dot = v.style(ui.Style { corners: .Circle, bg: .Some(color), hover_bg: .Some(hover_color), inherit_hover: true })
+    v.row(key, ui.Box { w: .Fixed { pt: l.rem }, h: .Fixed { pt: l.rem }, align: .Center, justify: .Center, gap: 0.1375 * l.rem }) { mut v =>
+        for i in 0..3 { v.rect("dot $i", ui.Box { style: dot, w: .Fixed { pt: side }, h: .Fixed { pt: side } }) }
+    }
+    v.decorative()
+}
+
+/// A figure's picture: the whole figure, or a round one with its portrait or initials.
+/// It's decorative, because its name is beside it.
+@derive(Copy)
+pub struct FigureShape {
+    pub side: f32
+    /// Whether it stands on a portal, with a white ring around a round one.
+    pub is_standing: bool = false
+    pub opacity: f32 = 1.0
+    /// The color behind the round ones while the pointer is over the button they're in.
+    pub hover_bg: Option<ui.Color> = .None
+}
+
+pub fn Look.figure(l: Look, mut v: ui.View<Msg>, key: str, s: State, name: str, look: FigureLook, f: FigureShape) {
+    if look is .Whole(model) {
+        v.col(key, ui.Box { w: .Fixed { pt: f.side }, h: .Fixed { pt: f.side }, justify: if f.is_standing { .End } else { .Center } }) { mut v =>
+            v.row("across", ui.Box { justify: .Center }) { mut v =>
+                if s.pictures.find("figure/$model", f.side * l.scale) is .Some(picture) {
+                    let (width, height) = (picture.width.to_f32(), picture.height.to_f32())
+                    let part = f.side / width.max(height)
+                    let style = v.style(ui.Style { opacity: l.faded(f.opacity) })
+                    v.image_styled("picture", ui.Size.new(width * part, height * part), picture.id, style)
+                }
+            }
+        }
+        v.decorative()
+        return
+    }
+    let ring = if f.is_standing { 0.14 * l.rem } else { 0.0f32 }
+    let bg = if f.is_standing { ui.Color.from_rgb(0x262626, 1.0) } else { l.muted }
+    let style = v.style(ui.Style {
+        corners: .Circle
+        clip_children: true
+        border_w: ring
+        border: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0))
+        bg: .Some(bg)
+        hover_bg: .Some(f.hover_bg ?? bg)
+        inherit_hover: true
+        opacity: l.faded(f.opacity)
+    })
+    let inside = f.side - ring * 2.0
+    v.col(key, ui.Box { style, w: .Fixed { pt: f.side }, h: .Fixed { pt: f.side }, justify: .Center }) { mut v =>
+        v.row("across", ui.Box { justify: .Center }) { mut v =>
+            match look {
+                .Portrait(number) => if s.pictures.find("portrait/$number", inside * l.scale) is .Some(picture) {
+                    let round = v.style(ui.Style { corners: .Circle })
+                    v.image_styled("picture", ui.Size.new(inside, inside), picture.id, round)
+                }
+                .Initials => {
+                    let color = if f.is_standing { ui.Color.from_rgb(0xFFFFFF, 1.0) } else { l.muted_foreground }
+                    l.text(mut v, "initials", initials(name), Words { size: inside * 0.34 / l.rem, line: 1.0, face: ui.FACE_SEMIBOLD, color: .Some(color), hugs: true })
+                }
+                _ => ()
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// Where something small goes, beside the button that opened it.
+pub struct Beside {
+    pub left: f32
+    pub is_below: bool
+    /// How far its nearest side is from the top of the window, or from the bottom if it's above.
+    pub away: f32
+}
+
+/// Below it if that fits, or else above it. `end` lines up their right sides.
+pub fn Look.beside(l: Look, anchor: ui.Rect, width: f32, height: f32, gap: f32, end: bool) -> Beside {
+    let left = if end { anchor.x + anchor.w - width } else { anchor.x + (anchor.w - width) / 2.0 }
+    let below = anchor.y + anchor.h + gap
+    let is_below = below + height + 8.0 <= l.height || anchor.y - gap - height < 8.0
+    .{
+        left: left.min(l.width - width - 8.0).max(8.0)
+        is_below
+        away: if is_below { below.min(l.height - height - 8.0).max(8.0) } else { l.height - anchor.y + gap }
+    }
+}
+
+/// A layer in front of the window that lets clicks through to what's under it. What's in it
+/// is `panel`, which doesn't.
+pub fn Look.floating(l: Look, mut v: ui.View<Msg>, key: str, at: Beside, width: f32, pad: f32, close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let (top, bottom) = if at.is_below { (at.away, 0.0f32) } else { (0.0f32, at.away) }
+    v.col(key, ui.Box {
+        style: layer, h: .Fill, justify: if at.is_below { .Start } else { .End }
+        pad: ui.Insets { left: at.left, top, right: 0.0, bottom }
+    }) { mut v =>
+        let panel = v.style(ui.Style {
+            overlay: true
+            radius: 0.5 * l.rem
+            bg: .Some(l.background)
+            border_w: 1.0
+            border: .Some(l.border)
+            shadow_blur: 12.0
+            shadow_dy: 4.0
+            shadow_alpha: 0.2
+        })
+        v.col("panel", ui.Box { style: panel, w: .Fixed { pt: width }, pad: ui.Insets.all(pad) }) { mut v =>
+            v.key(.Escape, ui.Mods {}, close.clone())
+            body(mut v)
+        }
+    }
+}

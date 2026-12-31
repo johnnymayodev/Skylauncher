@@ -1,0 +1,239 @@
+namespace skylauncher.app
+
+/// One thing to set up: what state it's in, and what the user can do about it.
+pub struct Setup {
+    pub title: str
+    pub body: Vec<Said>
+    pub actions: Vec<Button>
+    pub error: Option<str>
+    /// Confirms that something worked.
+    pub note: Option<str>
+}
+
+/// A part of what's said about it.
+pub enum Said {
+    Words(str)
+    /// Something to read closely, such as where a file is.
+    Exact(str)
+    Heading(str)
+    Point(str)
+}
+
+pub fn Look.setup(l: Look, mut v: ui.View<Msg>, most: f32, setup: Setup) {
+    let muted = Words { line: 1.625, color: .Some(l.muted_foreground) }
+    v.col("panel", ui.Box { max_w: 36.0 * l.rem }) { mut v =>
+        l.text(mut v, "title", setup.title, Words { size: 2.25, line: 1.1111, face: ui.FACE_SEMIBOLD })
+        v.describe_heading()
+        if !setup.body.is_empty() { l.space(mut v, "before", 1.0) }
+        v.col("body", ui.Box { gap: 0.75 * l.rem }) { mut v =>
+            v.describe_live_polite()
+            for i in 0..setup.body.len() {
+                match setup.body[i] {
+                    .Words(words) => l.text(mut v, "words $i", words, muted)
+                    .Exact(words) => l.text(mut v, "words $i", words, Words { size: 0.875, line: 1.625 })
+                    .Heading(words) => {
+                        v.col("heading $i", ui.Box { pad: ui.Insets { left: 0.0, top: 0.5 * l.rem, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            l.text(mut v, "words", words, Words { line: 1.625, face: ui.FACE_MEDIUM })
+                            v.describe_heading()
+                        }
+                    }
+                    .Point(words) => {
+                        v.row("point $i", ui.Box { gap: 0.625 * l.rem, pad: ui.Insets { left: 0.375 * l.rem, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            l.text(mut v, "dot", "•", Words { hugs: true, ..muted })
+                            v.decorative()
+                            l.text(mut v, "words", words, muted)
+                        }
+                    }
+                }
+            }
+        }
+        if !setup.actions.is_empty() { l.space(mut v, "above", 2.0) }
+        l.buttons(mut v, "actions", setup.actions, most.min(36.0 * l.rem), 0.75, .Start)
+        if setup.error is .Some(_) { l.space(mut v, "above error", 1.25) }
+        l.alert(mut v, "error", setup.error, Words { line: 1.625 })
+        if setup.note is .Some(note) {
+            l.space(mut v, "above note", 1.25)
+            l.text(mut v, "note", note, Words { color: .Some(l.muted_foreground) })
+            v.describe_live_polite()
+        }
+    }
+}
+
+/// Whether to say yet that the app is looking for something. It's usually instant, and then
+/// it would only flash by.
+priv const LATE: f64 = 0.3
+
+/// Where Dolphin is, and how to fix it, until it's ready.
+pub fn State.dolphin_setup(s: State) -> Option<Setup> {
+    let is_off = s.is_busy(.Dolphin)
+    let is_opening = s.doing is .Some(.OpenDolphin)
+    let is_looking = s.doing is .Some(.LookForDolphin)
+    let error = s.error(.Dolphin)
+    let accept = dolphin_button("accept", "Use this copy", .UseDetected, .Default, is_off)
+    let open = dolphin_button("open", if is_opening { "Opening Dolphin…" } else { "Open Dolphin" }, .OpenDolphin, .Secondary, is_off)
+    let another = dolphin_button("choose", "Choose another", .ChooseDolphin, .Secondary, is_off)
+    let recover: Vec<Button> = [
+        dolphin_button("choose", "Choose Dolphin", .ChooseDolphin, .Default, is_off)
+        dolphin_button("get", "Get Dolphin", .OpenDownloadPage, .Secondary, is_off)
+        dolphin_button("look", if is_looking { "Looking…" } else { "Look again" }, .LookForDolphin, .Ghost, is_off)
+    ]
+    let (title, body, actions): (str, Vec<Said>, Vec<Button>) = match s.dolphin {
+        .None => {
+            if error is .Some(_) {
+                ("Dolphin couldn't be checked", [], recover)
+            } else {
+                if s.now < LATE { return .None }
+                ("Looking for Dolphin", [.Words("Checking the usual places on this computer.")], [])
+            }
+        }
+        .Some(.Ready { .. }) => return .None
+        .Some(.Detected { path }) => (
+            "Found Dolphin",
+            [.Words("Skylauncher will run your Skylanders games with this copy."), .Exact(path.clone())],
+            [accept, another, open],
+        )
+        .Some(.Missing { saved_path, detected }) => match detected {
+            .Some(path) => (
+                "Dolphin has moved",
+                [.Words("It's no longer here:"), .Exact(saved_path.clone()), .Words("There's another copy here:"), .Exact(path.clone())],
+                [accept, another, open],
+            )
+            .None => (
+                "Dolphin has moved",
+                [.Words("It's no longer here:"), .Exact(saved_path.clone()), .Words("Choose its new location, or download it again.")],
+                recover,
+            )
+        }
+        .Some(.NotFound) => (
+            "Set up Dolphin",
+            [
+                .Words("Skylauncher runs your Skylanders games with the Dolphin emulator, and it isn't in any of the usual places on this computer.")
+                .Words("If you already have it, choose where it is. If not, download it from the Dolphin website, then come back here.")
+            ],
+            recover,
+        )
+    }
+    .Some(.{ title, body: move body, actions: move actions, error, note: s.notice(.Dolphin) })
+}
+
+priv fn dolphin_button(key: str, label: str, move job: Job, kind: ButtonKind, is_off: bool) -> Button {
+    .{ key: key.clone(), label: label.clone(), msg: .Do { area: .Dolphin, job: move job }, kind, is_off }
+}
+
+pub fn dolphin_opener(s: State, kind: ButtonKind, is_small: bool) -> Button {
+    let is_opening = s.doing is .Some(.OpenDolphin)
+    .{
+        key: "open"
+        label: if is_opening { "Opening Dolphin…" } else { "Open Dolphin" }
+        msg: .Do { area: .Dolphin, job: .OpenDolphin }
+        kind
+        is_small
+        is_off: s.is_busy(.Dolphin)
+    }
+}
+
+pub fn driver_button(key: str, label: str, move job: Job, kind: ButtonKind, is_small: bool, s: State) -> Button {
+    .{ key: key.clone(), label: label.clone(), msg: .Do { area: .Driver, job: move job }, kind, is_small, is_off: s.is_busy(.Driver) }
+}
+
+pub fn driver_remover(is_small: bool, s: State) -> Button {
+    .{ key: "remove", label: "Remove the driver", msg: .Open(.RemoveDriver), kind: .Secondary, is_small, is_off: s.is_busy(.Driver) }
+}
+
+/// What's happening to the driver.
+pub fn describe_step(change: skylauncher.driver.Change, step: skylauncher.driver.Step) -> str {
+    match step {
+        .Downloading => "Downloading the driver. It's about 26 MB."
+        .Checking => "Checking that the download is the genuine driver."
+        .Approval => "Choose Yes when Windows asks for permission."
+        .Working => {
+            let doing = if change is .Install { "Installing" } else { "Removing" }
+            "$doing the driver. Your mouse, keyboard and other USB devices may stop for a moment."
+        }
+    }
+}
+
+/// Installs the portal's driver, and helps when it doesn't work, until the portal is ready.
+pub fn State.driver_setup(s: State) -> Option<Setup> {
+    let error = s.error(.Driver)
+    let check = driver_button("check", "Check again", .CheckDriver, .Secondary, false, s)
+    let note: Option<str> = .None
+    let (title, body, actions): (str, Vec<Said>, Vec<Button>) = match s.driver {
+        .None => {
+            if error is .Some(_) {
+                ("The portal couldn't be checked", [], [check])
+            } else {
+                if s.now < LATE { return .None }
+                ("Checking the portal", [], [])
+            }
+        }
+        .Some(.Unsupported) => ("The Skylauncher portal needs Windows", [.Words("It works on Windows PCs with an Intel or AMD processor.")], [])
+        .Some(.NotInstalled) => (
+            "Set up the Skylauncher portal",
+            [
+                .Words("Place, swap and remove figures from Skylauncher while you play. This is optional, and everything else works without it.")
+                .Words("The portal needs a free USB driver, usbip-win2 by Vadym Hrynchyshyn. Skylauncher downloads it, Windows asks for permission, and a restart finishes the job. The permission prompt names Cloudyne Systems, the company that signs it.")
+                .Heading("Before you install it")
+                .Point("While the driver is installed, any program on this PC can plug in virtual USB devices without asking you. You can remove the driver in Settings at any time.")
+                .Point("Your mouse, keyboard and other USB devices may stop for a moment. Let any copying to a USB drive finish first.")
+            ],
+            [driver_button("install", "Install the driver", .InstallDriver, .Default, false, s)],
+        )
+        .Some(.Changing { change, step }) => (
+            if change is .Install { "Installing the driver" } else { "Removing the driver" },
+            [.Words(describe_step(change, step))],
+            [],
+        )
+        .Some(.RestartNeeded { change }) => (
+            if change is .Install { "Restart to finish setup" } else { "Restart to finish removing the driver" },
+            [
+                .Words(if change is .Install {
+                    "The driver is installed. The portal will be ready after your PC restarts."
+                } else {
+                    "The driver is removed. Windows clears away the last of it when your PC restarts."
+                })
+                .Words("Save your work first. If you restart later, choose Restart in the Start menu, because Shut down isn't always enough.")
+            ],
+            [driver_button("restart", "Restart now", .Restart, .Default, false, s)],
+        )
+        .Some(.Ready { .. }) | .Some(.Locked { .. }) => return .None
+        .Some(.NotResponding { reason, removable, .. }) => {
+            // Without this, a check that comes to the same result looks like nothing happened.
+            if s.checked_at is .Some(time) { note = .Some("Checked again at $time. It still isn't responding.") }
+            if removable {
+                (
+                    "The portal's driver isn't responding",
+                    [.Words("Restart your PC, then check again. If that doesn't help, remove the driver and set it up again."), .Exact(reason.clone())],
+                    [check, driver_remover(false, s)],
+                )
+            } else {
+                (
+                    "The portal's driver isn't responding",
+                    [
+                        .Words("Restart your PC, then check again.")
+                        .Words("Skylauncher didn't install this driver, so it won't remove it. If no other program needs it, you can remove USBip in Windows Settings under Installed apps.")
+                        .Exact(reason.clone())
+                    ],
+                    [check],
+                )
+            }
+        }
+    }
+    .Some(.{ title, body: move body, actions: move actions, error, note })
+}
+
+pub fn Look.remove_driver_dialog(l: Look, mut v: ui.View<Msg>) {
+    let width = (28.0 * l.rem).min(l.width - 2.0 * l.rem)
+    l.dialog(mut v, width, .None, .CloseDialog) { mut v =>
+        l.text(mut v, "title", "Remove the driver?", Words { size: 1.125, line: 1.5556, face: ui.FACE_SEMIBOLD })
+        v.describe_heading()
+        l.space(mut v, "below title", 0.375)
+        l.text(mut v, "words", "The portal and any other program that uses this driver will stop working. You'll need to restart your PC.",
+            Words { size: 0.875, line: 1.4286, color: .Some(l.muted_foreground) })
+        l.space(mut v, "above", 1.25)
+        v.row("buttons", ui.Box { gap: 0.5 * l.rem, justify: .End }) { mut v =>
+            l.button(mut v, Button { key: "cancel", label: "Cancel", msg: .CloseDialog, kind: .Secondary, is_small: true })
+            l.button(mut v, Button { key: "remove", label: "Remove", msg: .RemoveDriver, is_small: true })
+        }
+    }
+}

@@ -1,0 +1,679 @@
+namespace skylauncher.app
+
+@derive(Copy, Eq)
+pub enum View { Library, Portal, Settings }
+
+/// What the user is waiting for, or what went wrong with. Each has its own place on the
+/// screen for that.
+@derive(Copy, Eq)
+pub enum Area { Dolphin, Driver, Portal, Games, Library, Covers, Figures, Actions, Adding, Removing, Exporting, Models, Background }
+
+priv const AREAS: u64 = 13
+
+pub fn Area.place(area: Area) -> u64 {
+    match area {
+        .Dolphin => 0, .Driver => 1, .Portal => 2, .Games => 3, .Library => 4, .Covers => 5, .Figures => 6
+        .Actions => 7, .Adding => 8, .Removing => 9, .Exporting => 10, .Models => 11, .Background => 12
+    }
+}
+
+/// How an area is doing.
+@derive(Default)
+pub struct Status {
+    /// How many jobs the user started that aren't done.
+    pub busy: u64 = 0
+    pub error: Option<str> = .None
+    /// Why the app couldn't look again by itself.
+    pub look_error: Option<str> = .None
+    /// Tells that something worked.
+    pub notice: Option<str> = .None
+}
+
+/// A job for the backend.
+pub struct Request {
+    pub area: Area
+    pub job: Job
+    /// Whether the app started it by itself, so nothing has to wait for it.
+    pub is_quiet: bool
+    /// What gets keyboard focus once it has worked, if its own control is gone then.
+    pub then_focus: Option<Spot>
+}
+
+pub struct Answer {
+    pub request: Request
+    pub result: std.Result<Event, skylauncher.Problem>
+}
+
+/// What's in front of the rest of the window.
+@derive(Eq)
+pub enum Dialog { AddFigures, RemoveFigure(skylauncher.figures.FigureFile), RemoveDriver }
+
+@derive(Eq)
+pub enum Menu { Collection, Card(str) }
+
+/// Something on the screen that the app has to find again, to give it keyboard focus or to
+/// show something beside it. `Spot.id` knows where each one is.
+@derive(Eq)
+pub enum Spot {
+    /// The first game in the settings.
+    Games
+    SearchBox
+    AddFigures
+    CollectionMenu
+    Card(str)
+    CardMenu(str)
+    /// The 3D portal.
+    Stage
+    /// A figure on a flat portal, by its slot.
+    OnBoard(u64)
+    QuestionSwap
+    CatalogSearch
+    CancelRemoval
+    CancelDriverRemoval
+    RemoveDriver
+}
+
+/// Which figure the user is asked about: whether to swap or remove it.
+@derive(Eq)
+pub struct Asking {
+    pub slot: u64
+    pub name: str
+    pub from: AskedFrom
+}
+
+/// Where the figure was clicked, which is what the question points at.
+@derive(Eq)
+pub enum AskedFrom {
+    Card(str)
+    /// On the 3D portal, by the figure's key there.
+    Stage(str)
+    /// On one of the flat portals.
+    Board
+}
+
+pub enum Msg {
+    Nothing
+    Go(View)
+    /// Shows the games in the settings.
+    ChooseGames
+    Do { area: Area, job: Job }
+    /// Takes a figure off the portal. `is_gone` is whether its button is gone after that.
+    TakeOff { slot: u64, is_gone: bool }
+    SelectGame(str)
+    Search(str)
+    /// Shows only the figures in this folder, or all again.
+    Filter(str)
+    SearchCatalog(str)
+    FilterCatalog(skylauncher.models.Element)
+    Open(Dialog)
+    CloseDialog
+    /// Once the user has confirmed it.
+    RemoveDriver
+    OpenMenu(Menu)
+    /// Goes up or down in a menu with this many items.
+    MoveInMenu { by_up: bool, count: u64 }
+    CloseMenu
+    CloseQuestion
+    /// The next figure that's chosen replaces the one in this slot.
+    StartSwap(u64)
+    StopSwap
+    /// Puts a figure on the portal, or swaps it in.
+    Choose(str)
+    /// Asks whether to swap or remove a figure, or closes that question.
+    Ask(Asking)
+    /// Clicks a figure, or presses Enter on it.
+    Pick(Grip)
+    Grab { grip: Grip, x: f32, y: f32 }
+    Move { x: f32, y: f32 }
+    LetGo { x: f32, y: f32 }
+    CancelDrag
+    Stage(StageInput)
+}
+
+pub struct State {
+    pub view: View
+    /// Whether the window is narrow, big and so on.
+    pub width: f32
+    pub height: f32
+    /// How many of the screen's pixels are in one of the window's.
+    pub scale: f32
+    /// In seconds since the app started.
+    pub now: f64
+    pub appearance: skylauncher.system.Appearance
+
+    pub dolphin: Option<skylauncher.dolphin.DolphinStatus>
+    /// What the user is waiting for Dolphin to do.
+    pub doing: Option<Job>
+    pub running: Option<skylauncher.dolphin.RunningDolphin>
+    /// The game that's running, or that ran last.
+    pub last_game: Option<str>
+    pub driver: Option<skylauncher.driver.DriverStatus>
+    /// When the user last had the driver checked.
+    pub checked_at: Option<str>
+    pub portal: skylauncher.portal.PortalState
+    pub library: Option<skylauncher.library.GameLibrary>
+    pub own_covers: Vec<str>
+    pub selected_game: Option<str>
+    pub games: Option<Vec<skylauncher.games.PortalGame>>
+    /// The running game, if it was changed since it started, and what it started with.
+    pub started_with: Option<(str, bool)>
+    pub figures: Option<skylauncher.figures.FigureLibrary>
+    pub portraits: Option<Vec<skylauncher.pictures.Portrait>>
+    pub models: Option<skylauncher.models.ModelStatus>
+    pub progress: Option<skylauncher.models.Progress>
+
+    pub search: str
+    pub folder: Option<str>
+    pub swapping: Option<u64>
+    pub asking: Option<Asking>
+    pub menu: Option<Menu>
+    /// The item in the menu that Enter chooses.
+    pub menu_at: Option<u64>
+    /// Where what's asked about or the menu's button is in the window.
+    pub anchor: Option<ui.Rect>
+    pub dialog: Option<Dialog>
+    pub catalog_search: str
+    pub elements: Vec<skylauncher.models.Element>
+    /// The name of the backup that was made in the dialog.
+    pub backup: Option<str>
+    pub drag: Drag
+    pub stage: StageView
+    /// Where the portal's own part of the screen is in the window, if it's there.
+    pub portal_rect: Option<ui.Rect>
+
+    pub pictures: Pictures
+    /// Pictures that aren't on the graphics card yet.
+    pub arrived: Vec<Sizes>
+    priv areas: Vec<Status>
+    priv outbox: Vec<Request>
+    /// What the app is looking at again by itself, so that it doesn't do it twice at once.
+    priv looking: Vec<Job>
+    /// Which pictures and models were asked for.
+    priv asked: Set<str>
+    pub focus_next: Option<Spot>
+}
+
+pub fn State.new(last_game: Option<str>) -> State {
+    .{
+        view: .Library
+        width: 1100.0
+        height: 720.0
+        scale: 1.0
+        now: 0.0
+        appearance: .{}
+        dolphin: .None
+        doing: .None
+        running: .None
+        last_game: last_game.clone()
+        driver: .None
+        checked_at: .None
+        portal: .{}
+        library: .None
+        own_covers: []
+        selected_game: .None
+        games: .None
+        started_with: .None
+        figures: .None
+        portraits: .None
+        models: .None
+        progress: .None
+        search: ""
+        folder: .None
+        swapping: .None
+        asking: .None
+        menu: .None
+        menu_at: .None
+        anchor: .None
+        dialog: .None
+        catalog_search: ""
+        elements: []
+        backup: .None
+        drag: .None
+        stage: StageView.new()
+        portal_rect: .None
+        pictures: Pictures.new()
+        arrived: []
+        areas: [Status {} for _ in 0..AREAS]
+        outbox: []
+        looking: []
+        asked: Set.new()
+        focus_next: .None
+    }
+}
+
+/// Finds out everything that the screens show.
+pub fn State.start(mut s: State) {
+    s.look(.Background, .Watch)
+    s.doing = .Some(.LookForDolphin)
+    s.ask(.Dolphin, .LookForDolphin)
+    s.look(.Driver, .LookAtDriver)
+    s.look(.Portal, .PlugInAtStart)
+    s.look(.Covers, .LoadCovers)
+    s.look(.Figures, .LookAtFigures)
+    s.look(.Models, .LookAtModels)
+    s.look(.Background, .LoadPortal)
+}
+
+/// Files, games and settings may have changed while another window was in use.
+pub fn State.refresh(mut s: State) {
+    s.look(.Figures, .LookAtFigures)
+    s.look(.Models, .LookAtModels)
+    s.look_at_dolphin()
+}
+
+/// Looks at what this copy of Dolphin has.
+pub fn State.look_at_dolphin(mut s: State) {
+    if !(s.dolphin is .Some(.Ready { .. })) { return }
+    s.look(.Library, .LookAtGames)
+    if !s.has_portal() { return }
+    s.look(.Games, .LookAtPortalGames)
+    let is_complete = if s.portraits is .Some(all) { !all.is_empty() } else { false }
+    if !is_complete { s.look(.Background, .LookAtPortraits) }
+}
+
+pub fn State.status(s: State, area: Area) -> view Status { s.areas[area.place()] }
+
+pub fn State.is_busy(s: State, area: Area) -> bool { s.areas[area.place()].busy > 0 }
+
+/// What went wrong in an area, if anything did.
+pub fn State.error(s: State, area: Area) -> Option<str> {
+    let status = s.areas[area.place()]
+    if status.error is .Some(error) { return .Some(error.clone()) }
+    status.look_error.clone()
+}
+
+pub fn State.notice(s: State, area: Area) -> Option<str> { s.areas[area.place()].notice.clone() }
+
+/// Starts something for the user.
+pub fn State.ask(mut s: State, area: Area, move job: Job) { s.ask_then(area, move job, .None) }
+
+pub fn State.ask_then(mut s: State, area: Area, move job: Job, move then_focus: Option<Spot>) {
+    let place = area.place()
+    s.areas[place].busy += 1
+    s.areas[place].error = .None
+    s.areas[place].notice = .None
+    s.outbox.push(.{ area, job: move job, is_quiet: false, then_focus: move then_focus })
+}
+
+/// Looks at something without the user asking for it.
+pub fn State.look(mut s: State, area: Area, move job: Job) {
+    if s.looking.contains(job) { return }
+    s.looking.push(job.clone())
+    s.outbox.push(.{ area, job: move job, is_quiet: true, then_focus: .None })
+}
+
+/// The jobs to start now.
+pub fn State.take_requests(mut s: State) -> Vec<Request> {
+    let requests = move s.outbox
+    s.outbox = []
+    requests
+}
+
+/// Whether the user is waiting for something.
+pub fn State.is_working(s: State) -> bool { s.areas.any({ it => it.busy > 0 }) || !s.looking.is_empty() }
+
+/// Whether this computer can have the portal. It's hidden until that's known, so that it
+/// never shows up only to go away.
+pub fn State.has_portal(s: State) -> bool {
+    match s.driver {
+        .Some(status) => !(status is .Unsupported)
+        .None => s.error(.Driver) is .Some(_)
+    }
+}
+
+pub fn State.is_portal_ready(s: State) -> bool { s.driver is .Some(.Ready { .. }) || s.is_locked() }
+
+/// Whether Windows asks for permission each time the portal is plugged in.
+pub fn State.is_locked(s: State) -> bool { s.driver is .Some(.Locked { .. }) }
+
+/// Without the driver there's nothing to turn on, but there may be games to turn off.
+pub fn State.shows_games(s: State) -> bool {
+    if !s.has_portal() { return false }
+    if s.is_portal_ready() { return true }
+    if s.games is .Some(games) { games.any({ it => it.uses_portal }) } else { false }
+}
+
+pub fn State.running_game(s: State) -> Option<str> {
+    if s.running is .Some(running) { running.game.clone() } else { .None }
+}
+
+pub fn State.is_dolphin_open(s: State) -> bool { s.running is .Some(running) && running.is_open }
+
+/// The game whose portal to show.
+pub fn State.playing(s: State) -> Option<str> {
+    if s.last_game is .Some(game) { return .Some(game.clone()) }
+    if s.games is .Some(games) {
+        for game in games { if game.uses_portal { return .Some(game.id.clone()) } }
+    }
+    .None
+}
+
+/// Whether the game is running with another setting, because it only reads it as it starts.
+pub fn State.needs_restart(s: State, game: skylauncher.games.PortalGame) -> bool {
+    s.started_with is .Some((id, uses_portal)) && id == game.id && uses_portal != game.uses_portal
+}
+
+/// The figure that's being swapped.
+pub fn State.swapped(s: State) -> Option<skylauncher.portal.PlacedFigure> {
+    let slot = s.swapping?
+    for figure in s.portal.figures { if figure.slot == slot { return .Some(figure.clone()) } }
+    .None
+}
+
+/// Whether figures on the portal can't be swapped or removed right now.
+pub fn State.locks_figures(s: State) -> bool { s.is_busy(.Portal) || s.swapped() is .Some(_) || s.is_dragging() }
+
+pub fn State.slot_of(s: State, path: str) -> Option<u64> {
+    for figure in s.portal.figures { if figure.path == path { return .Some(figure.slot) } }
+    .None
+}
+
+pub fn update(mut s: State, move msg: Msg) {
+    match move msg {
+        .Nothing => ()
+        .Go(view) => s.view = view
+        .ChooseGames => {
+            s.view = .Settings
+            s.focus_next = .Some(.Games)
+        }
+        .Do { area, job } => {
+            if area is .Dolphin { s.doing = .Some(job.clone()) }
+            s.menu = .None
+            s.ask(area, job.clone())
+        }
+        .TakeOff { slot, is_gone } => {
+            let is_card = s.asking is .Some(it) && it.from is .Card(_)
+            s.close_question()
+            s.ask_then(.Portal, .TakeOff(slot), if is_gone && !is_card { .Some(.SearchBox) } else { .None })
+        }
+        .SelectGame(id) => s.selected_game = .Some(id.clone())
+        .Search(text) => s.search = text.clone()
+        .Filter(folder) => s.folder = if s.folder is .Some(chosen) && chosen == folder { .None } else { .Some(folder.clone()) }
+        .SearchCatalog(text) => s.catalog_search = text.clone()
+        .FilterCatalog(element) => {
+            if s.elements.contains(element) { s.elements.retain({ it => it != element }) } else { s.elements.push(element) }
+        }
+        .Open(dialog) => {
+            s.menu = .None
+            s.asking = .None
+            s.backup = .None
+            for area in [Area.Adding, Area.Removing] { s.areas[area.place()] = .{} }
+            s.catalog_search = ""
+            s.elements = []
+            if dialog is .AddFigures { s.areas[Area.Actions.place()] = .{} }
+            s.focus_next = .Some(match dialog {
+                .AddFigures => .CatalogSearch
+                .RemoveFigure(_) => .CancelRemoval
+                .RemoveDriver => .CancelDriverRemoval
+            })
+            s.dialog = .Some(dialog.clone())
+        }
+        .CloseDialog => {
+            // What's being done has to be finished first.
+            if s.is_busy(.Removing) { return }
+            if s.dialog is .Some(dialog) {
+                s.focus_next = .Some(match dialog {
+                    .AddFigures => .AddFigures
+                    .RemoveFigure(figure) => .CardMenu(figure.path.clone())
+                    .RemoveDriver => .RemoveDriver
+                })
+            }
+            s.dialog = .None
+        }
+        .RemoveDriver => {
+            s.dialog = .None
+            s.ask(.Driver, .RemoveDriver)
+        }
+        .OpenMenu(menu) => {
+            s.asking = .None
+            s.menu_at = .None
+            s.anchor = .None
+            let is_same = s.menu is .Some(open) && open == menu
+            s.menu = if is_same { .None } else { .Some(menu.clone()) }
+        }
+        .MoveInMenu { by_up, count } => {
+            if count > 0 {
+                s.menu_at = .Some(match s.menu_at {
+                    .None => if by_up { count - 1 } else { 0 }
+                    .Some(at) => (at + (if by_up { count - 1 } else { 1 })) % count
+                })
+            }
+        }
+        .CloseMenu => {
+            if s.menu is .Some(menu) {
+                s.focus_next = .Some(match menu {
+                    .Collection => .CollectionMenu
+                    .Card(path) => .CardMenu(path.clone())
+                })
+            }
+            s.menu = .None
+        }
+        .CloseQuestion => s.close_question()
+        .StartSwap(slot) => {
+            s.asking = .None
+            s.swapping = .Some(slot)
+            // To look for the figure to swap in.
+            s.focus_next = .Some(.SearchBox)
+        }
+        .StopSwap => s.swapping = .None
+        .Choose(path) => s.choose(path)
+        .Ask(asking) => s.ask_about(asking)
+        .Pick(grip) => s.pick(grip)
+        .Grab { grip, x, y } => s.grab(grip, x, y)
+        .Move { x, y } => s.move_to(x, y)
+        .LetGo { x, y } => s.let_go(x, y)
+        .CancelDrag => s.drag = .None
+        .Stage(input) => s.touch(input)
+    }
+}
+
+pub fn State.close_question(mut s: State) {
+    if s.asking is .Some(asking) {
+        s.focus_next = .Some(match asking.from {
+            .Card(path) => .Card(path.clone())
+            .Stage(_) => .Stage
+            .Board => .OnBoard(asking.slot)
+        })
+    }
+    s.asking = .None
+}
+
+/// Puts a figure on the portal, or swaps it in.
+pub fn State.choose(mut s: State, path: str) {
+    match s.swapped() {
+        .Some(figure) => s.ask(.Portal, .Swap { slot: figure.slot, path: path.clone() })
+        .None => s.ask(.Portal, .Place(path.clone()))
+    }
+}
+
+/// Takes in what came of a job.
+pub fn State.apply(mut s: State, move answer: Answer) {
+    let Answer { request, result } = move answer
+    let place = request.area.place()
+    if request.is_quiet {
+        s.looking.retain({ it => it != request.job })
+        // Those that show an earlier error until the user tries again.
+        if !(request.area is .Models | .Driver | .Portal) { s.areas[place].error = .None }
+        s.areas[place].look_error = .None
+    } else {
+        s.areas[place].busy -= 1
+    }
+    if request.area is .Dolphin { s.doing = .None }
+    match move result {
+        .Err(problem) => {
+            if request.is_quiet {
+                s.areas[place].look_error = .Some(problem.text)
+            } else {
+                s.areas[place].error = .Some(problem.text)
+            }
+            if request.area is .Portal { s.drag = .None }
+            // The rest works without them.
+            if request.job is .LookAtPortraits { s.portraits = .Some([]) }
+        }
+        .Ok(event) => {
+            if request.then_focus is .Some(id) { s.focus_next = .Some(id) }
+            if request.job is .Swap { .. } { s.swapping = .None }
+            if request.job is .SetPortalGame { id, uses_portal } { s.note_change(id, uses_portal) }
+            s.take_in(request.area, move event)
+        }
+    }
+    // The saved copy may have been moved or deleted since the last look.
+    if request.job is .OpenDolphin { s.look(.Background, .LookForDolphin) }
+}
+
+/// Remembers how a running game started, because it only reads the setting then.
+pub fn State.note_change(mut s: State, id: str, uses_portal: bool) {
+    let is_running = s.running_game() is .Some(running) && running == id
+    if is_running && s.started_with is .None { s.started_with = .Some((id.clone(), !uses_portal)) }
+}
+
+pub fn State.take_in(mut s: State, area: Area, move event: Event) {
+    match move event {
+        .Done => ()
+        .Dolphin(status) => s.set_dolphin(status)
+        .Opened => s.areas[Area.Dolphin.place()].notice = .Some("Dolphin is open.")
+        .Watched { running, appearance } => s.set_running(running, appearance)
+
+        .Driver(status) => s.set_driver(status)
+        .CheckedDriver { status, time } => {
+            s.checked_at = .Some(time.clone())
+            s.set_driver(status)
+        }
+        .Portal(state) => s.set_portal(state)
+
+        .Library(library) => s.library = .Some(move library)
+        .Covers { own, covers } => {
+            s.own_covers = own.clone()
+            s.arrived.append_move(move covers)
+        }
+        .Cover { game, is_own, sizes } => {
+            s.own_covers.retain({ it => it != game })
+            if is_own { s.own_covers.push(game.clone()) }
+            s.arrived.append_move(move sizes)
+        }
+        .PortalGames(games) => s.games = .Some(move games)
+
+        .Figures(library) => s.figures = .Some(move library)
+        .Created { library, name } => {
+            s.figures = .Some(move library)
+            s.areas[area.place()].notice = .Some("Added $name.")
+        }
+        .Imported { library, result } => {
+            s.figures = .Some(move library)
+            let (notice, warning) = describe_import(result)
+            s.areas[area.place()].notice = notice
+            s.areas[area.place()].error = warning
+        }
+        .Deleted { library, name } => {
+            s.figures = .Some(move library)
+            s.dialog = .None
+            s.focus_next = .Some(.SearchBox)
+            s.areas[Area.Actions.place()] = .{ notice: .Some("Removed $name from your collection.") }
+        }
+        .Exported(name) => {
+            if area is .Removing { s.backup = .Some(name.clone()) } else { s.areas[area.place()].notice = .Some("Exported $name.") }
+        }
+        .ExportedAll(count) => s.areas[area.place()].notice = .Some("Exported ${counted(count)}.")
+
+        .Portraits(portraits) => {
+            for portrait in portraits {
+                let picture = Picture { width: skylauncher.pictures.SIDE, height: skylauncher.pictures.SIDE, pixels: portrait.pixels.clone() }
+                s.arrived.push(sizes("portrait/${portrait.character}", .Some(move picture)))
+            }
+            s.portraits = .Some(move portraits)
+        }
+        .Models(status) => s.set_models(status)
+        .Loaded(sizes) => s.arrived.append_move(move sizes)
+        .PortalLoaded(shapes) => s.stage.open(move shapes, s.appearance.is_still)
+        .ModelLoaded { name, model } => s.stage.stage.add_model(name, move model)
+        .BaseLoaded { name, base } => s.stage.stage.add_base(name, move base)
+        .FlatLoaded { name, picture } => s.stage.stage.add_flat(name, move picture)
+        .PortalPicture { look, picture, light } => {
+            s.arrived.push(sizes(board_name(look), .Some(move picture)))
+            s.pictures.boards.push(.{ look, light: move light, color: .None })
+        }
+    }
+}
+
+pub fn State.set_dolphin(mut s: State, status: skylauncher.dolphin.DolphinStatus) {
+    let is_new = !(s.dolphin is .Some(before) && before == status)
+    s.dolphin = .Some(status.clone())
+    if is_new {
+        s.look_at_dolphin()
+        s.look(.Models, .LookAtModels)
+    }
+}
+
+pub fn State.set_running(mut s: State, running: skylauncher.dolphin.RunningDolphin, appearance: skylauncher.system.Appearance) {
+    let was_open = s.is_dolphin_open()
+    let is_first = s.running is .None
+    s.appearance = appearance
+    s.running = .Some(running.clone())
+    if running.game is .Some(game) {
+        let is_new = !(s.last_game is .Some(last) && last == game)
+        if is_new {
+            s.last_game = .Some(game.clone())
+            s.look(.Background, .RememberGame(game.clone()))
+        }
+    }
+    let is_same_game = s.started_with is .Some((id, _)) && running.game is .Some(game) && game == id
+    if !is_same_game { s.started_with = .None }
+    // Dolphin saves its folders as it closes, which can be after this window has focus.
+    if !is_first && was_open != running.is_open && s.dolphin is .Some(.Ready { .. }) { s.look(.Library, .LookAtGames) }
+}
+
+pub fn State.set_driver(mut s: State, status: skylauncher.driver.DriverStatus) {
+    let had_portal = s.has_portal()
+    s.driver = .Some(status.clone())
+    if s.has_portal() && !had_portal { s.look_at_dolphin() }
+    if !s.has_portal() && s.view is .Portal { s.view = .Library }
+}
+
+pub fn State.set_portal(mut s: State, state: skylauncher.portal.PortalState) {
+    s.portal = state.clone()
+    if s.swapped() is .None { s.swapping = .None }
+    if s.asking is .Some(asking) && !s.portal.figures.any({ it => it.slot == asking.slot }) { s.asking = .None }
+    s.finish_drop()
+}
+
+/// The pictures and models of figures have their time in their names, so that new ones are
+/// loaded once they're made again.
+pub fn State.set_models(mut s: State, status: skylauncher.models.ModelStatus) {
+    let is_new = !(s.models is .Some(before) && before.made_at == status.made_at && before.pictures == status.pictures)
+    s.models = .Some(status.clone())
+    if is_new { for name in status.pictures { s.look(.Background, .LoadPicture(name.clone())) } }
+}
+
+/// `true` the first time that something is asked for.
+pub fn State.ask_once(mut s: State, name: str) -> bool {
+    if s.asked.contains(name) { return false }
+    s.asked.insert(name.clone())
+    true
+}
+
+pub fn counted(figures: u64) -> str { if figures == 1 { "1 figure" } else { "$figures figures" } }
+
+/// What came of an import, and a warning for files that couldn't be used.
+pub fn describe_import(result: skylauncher.figures.ImportedFigures) -> (Option<str>, Option<str>) {
+    let (added, here) = (result.added, result.already_here)
+    let notice: Option<str> = if added > 0 && here > 0 {
+        let were = if here == 1 { "was" } else { "were" }
+        .Some("Imported ${counted(added)}. $here $were already in your figures folder.")
+    } else if added > 0 {
+        .Some("Imported ${counted(added)}.")
+    } else if here == 1 {
+        .Some("That file is already in your figures folder.")
+    } else if here > 1 {
+        .Some("Those files are already in your figures folder.")
+    } else {
+        .None
+    }
+    let warning: Option<str> = if result.skipped.is_empty() {
+        .None
+    } else if result.skipped.len() == 1 {
+        .Some("Couldn't import ${result.skipped[0]}: it isn't a valid figure file.")
+    } else {
+        .Some("Couldn't import ${result.skipped.len()} files because they aren't valid figure files: ${std.text.join(result.skipped, ", ")}.")
+    }
+    (notice, warning)
+}

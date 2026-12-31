@@ -20,6 +20,17 @@ pub shareable service System {
     fn choose(question: Question) -> Vec<str> fails { skylauncher.Problem };
     /// Shows a page in the user's browser. Returns whether that worked.
     fn open_page(address: str) -> bool;
+    fn appearance() -> Appearance;
+    /// The time of day, written as the user likes it.
+    fn time() -> str;
+}
+
+/// How the user likes their windows.
+@derive(Copy, Eq, Show, Default)
+pub struct Appearance {
+    pub is_light: bool = false
+    /// Whether things shouldn't move by themselves.
+    pub is_still: bool = false
 }
 
 @derive(Eq, Show)

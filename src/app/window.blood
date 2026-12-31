@@ -1,0 +1,359 @@
+namespace skylauncher.app
+
+/// How often the app looks at which game is running, in seconds.
+priv const WATCH_INTERVAL: f64 = 1.0
+/// A frame of the 3D portal that takes longer than this makes the next ones less sharp, until
+/// it stops moving.
+priv const FRAME_TIME: f64 = 0.012
+priv const LEAST_SHARP: f32 = 0.6
+
+/// Shows the window until the user closes it.
+pub fn show(backend: Backend) needs {
+    ui.WindowHost,
+    skylauncher.system.System,
+    skylauncher.driver.Computer,
+    skylauncher.portal.Socket,
+    skylauncher.assets.Embedded,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Threads,
+    std.tasks.Tasks,
+    std.os.Libc,
+} {
+    let lanes = Lanes { requests: [std.sync.Channel.unbounded<Request>() for _ in LANES] }
+    let answers = std.sync.Channel.unbounded<Answer>()
+    let states = std.sync.Channel.unbounded<skylauncher.portal.PortalState>()
+    work_beside_window(backend, lanes, answers, states)
+    let Lanes { requests } = move lanes
+    Vec.drain_with(move requests) { move lane => std.sync.Channel.release(move lane) }
+    std.sync.Channel.release(move answers)
+    std.sync.Channel.release(move states)
+}
+
+/// Has a thread for each lane, one for the portal, and this one for the window.
+priv fn work_beside_window(
+    backend: Backend, lanes: Lanes, answers: std.sync.Channel<Answer>,
+    states: std.sync.Channel<skylauncher.portal.PortalState>,
+) needs {
+    ui.WindowHost,
+    skylauncher.system.System,
+    skylauncher.driver.Computer,
+    skylauncher.portal.Socket,
+    skylauncher.assets.Embedded,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Threads,
+    std.tasks.Tasks,
+    std.os.Libc,
+} {
+    scope {
+        let working = fork { std.tasks.for_n_unordered(LANES.len(), LANES.len(), { lane => work(backend, lanes, lane, answers) }) }
+        let watching = fork { backend.portal.watch({ state => tell(states, state) }) }
+        let is_working = run_window(backend, lanes, answers, states)
+        // Games should see the portal leave.
+        backend.portal.disconnect()
+        // The window is gone, so nothing keeps the app open: not a download, and not a dialog.
+        if is_working { std.os.exit(0) }
+        backend.portal.stop_watching()
+        for lane in lanes.requests { lane.close() }
+        working.join_ok()
+        watching.join_ok()
+    }
+}
+
+priv fn tell(states: std.sync.Channel<skylauncher.portal.PortalState>, state: skylauncher.portal.PortalState) {
+    let _ = states.try_send(state.clone())
+}
+
+/// What there is to do, for each of `LANES`.
+priv struct Lanes { requests: Vec<std.sync.Channel<Request>> }
+
+/// Does the jobs of one lane, one after the other.
+priv fn work(backend: Backend, lanes: Lanes, lane: u64, answers: std.sync.Channel<Answer>) needs {
+    skylauncher.system.System,
+    skylauncher.driver.Computer,
+    skylauncher.portal.Socket,
+    skylauncher.assets.Embedded,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Threads,
+    std.tasks.Tasks,
+} {
+    loop {
+        let .Ok(request) = try lanes.requests[lane].recv() else { break }
+        let result = try backend.run(request.job)
+        let _ = answers.try_send(.{ request, result: move result })
+    }
+}
+
+/// What the window keeps for itself.
+priv struct Shown {
+    slot: Option<ui.ExternalSlot>
+    /// The last picture of the 3D portal.
+    pixels: Vec<u8>
+    /// How sharp the 3D portal is while it moves.
+    sharp: f32
+    /// Whether the last frame was less sharp than the window can show.
+    is_rough: bool
+    /// The last control with keyboard focus.
+    focused: ui.Id
+    /// Whether the keyboard was used last, which is when to show where its focus is.
+    by_keyboard: bool
+    /// Whether it was drawn for light windows.
+    is_light: bool
+}
+
+priv fn run_window(
+    backend: Backend, lanes: Lanes, answers: std.sync.Channel<Answer>,
+    states: std.sync.Channel<skylauncher.portal.PortalState>,
+) -> bool needs { ui.WindowHost, skylauncher.system.System, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let s = State.new(backend.settings().last_game)
+    s.appearance = skylauncher.system.System.appearance()
+    let sh = ui.Window.open(1100.0, 720.0, "Skylauncher", theme_of(s.appearance), ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return false }
+    defer sh.close()
+    let _ = sh.set_min_size(360.0, 420.0)
+    let w = ui.Scene.new<Msg>(1100.0, 720.0)
+    let shown = Shown { slot: ui.ExternalSlot.new(1), pixels: [], sharp: 1.0, is_rough: false, focused: ui.Id.none(), by_keyboard: false, is_light: false }
+    let ev = Vec.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let start = std.perf.now_ns()
+    let (last, watched) = (0.0f64, 0.0f64)
+    s.start()
+    loop {
+        s.now = (std.perf.now_ns() - start).to_f64() / 1.0e9
+        let passed = (s.now - last).min(0.1).to_f32()
+        let was_late = last >= LATE
+        last = s.now
+        let is_changed = take_news(mut s, backend, answers, states) || was_late != (s.now >= LATE)
+        if s.now - watched >= WATCH_INTERVAL {
+            watched = s.now
+            s.look(.Background, .Watch)
+        }
+        let size = w.vp()
+        let scale = sh.ui_scale()
+        if s.width != size.w || s.height != size.h || s.scale != scale {
+            s.width = size.w
+            s.height = size.h
+            s.scale = scale
+            is_changed = true
+        }
+        let _ = sh.set_theme(theme_of(s.appearance))
+        w.prefer(if s.appearance.is_still { .Reduced } else { .Full })
+        s.arrange_stage()
+        s.arrange_board()
+        for request in s.take_requests() {
+            let lane = request.job.lane()
+            for i in 0..LANES.len() { if LANES[i] == lane { let _ = lanes.requests[i].try_send(request.clone()) } }
+        }
+        if upload(mut sh, mut s) { is_changed = true }
+        let is_moving = draw_stage(mut sh, mut s, mut shown, passed)
+        if is_changed || is_moving { w.invalidate() }
+
+        let kind = w.step_host_with(s, mut sh, draw)
+        if !(kind is .Idle) || sh.has_pending_submit() || w.wants_frame() { let _ = sh.present(mut w, kind, is_moving || w.wants_frame()) }
+        if s.arrange(w) { w.invalidate() }
+        give_focus(mut w, mut s, shown.by_keyboard)
+        shown.reveal(mut w)
+
+        let wait: u64 = if is_moving || w.wants_frame() || !s.arrived.is_empty() { 0 } else if s.is_working() { 30 } else { 100 }
+        let count = sh.poll_window(wait, mut ev.view_of_mut(), mut w, ui.OutlineText {})
+        for i in 0..count {
+            let event = ev[i]
+            if event.kind == ui.engine.EV_FOCUS { s.refresh() }
+            if event.kind == ui.engine.EV_KEY { shown.by_keyboard = true }
+            let is_press = event.kind == ui.engine.EV_DOWN
+            if is_press { shown.by_keyboard = false }
+            let before = s.in_front()
+            if !sh.route_event_with(event, mut w, mut s, draw, { mut s, move msg, move c =>
+                update(mut s, move msg)
+                c
+            }) { return s.is_working() }
+            if is_press && s.press_around(w, before, event.a.to_f32() / 16.0, event.b.to_f32() / 16.0) { w.invalidate() }
+        }
+    }
+}
+
+priv fn theme_of(appearance: skylauncher.system.Appearance) -> ui.tokens.Theme { if appearance.is_light { .Light } else { .Dark } }
+
+/// Takes in what happened since the last time. `true` if the screen can be different now.
+priv fn take_news(
+    mut s: State, backend: Backend, answers: std.sync.Channel<Answer>,
+    states: std.sync.Channel<skylauncher.portal.PortalState>,
+) -> bool {
+    let is_changed = false
+    loop {
+        let .Ok(answer) = answers.try_recv() else { break }
+        // Mostly the app looks at the same thing again.
+        if !(answer.request.job is .Watch) { is_changed = true }
+        let before = (s.running.clone(), s.appearance)
+        s.apply(move answer)
+        if before != (s.running.clone(), s.appearance) { is_changed = true }
+    }
+    loop {
+        let .Ok(state) = states.try_recv() else { break }
+        s.set_portal(state)
+        is_changed = true
+    }
+    if backend.driver.status() is .Some(status) && !(s.driver is .Some(known) && known == status) {
+        s.set_driver(status)
+        is_changed = true
+    }
+    let progress = backend.models.progress()
+    if progress != s.progress {
+        s.progress = progress
+        is_changed = true
+    }
+    is_changed
+}
+
+/// Gives the pictures that arrived to the graphics card. A few at a time, so that the window
+/// stays smooth.
+priv fn upload(mut sh: ui.Window, mut s: State) -> bool needs { ui.WindowHost } {
+    if s.arrived.is_empty() { return false }
+    let most = 6u64
+    let arrived = move s.arrived
+    s.arrived = []
+    let count = 0u64
+    Vec.drain_with(move arrived) { move sizes =>
+        if count >= most {
+            s.arrived.push(move sizes)
+        } else {
+            count += 1
+            let uploaded: Vec<Uploaded> = []
+            for picture in sizes.pictures {
+                let id = sh.upload_image(picture.pixels, picture.width, picture.height)
+                if !id.is_none() { uploaded.push(.{ id, width: picture.width, height: picture.height }) }
+            }
+            for old in s.pictures.put(sizes.name, move uploaded) { sh.release_image(old.id) }
+        }
+    }
+    true
+}
+
+/// Moves and draws the 3D portal, if it's on the screen. `true` if it's still moving.
+priv fn draw_stage(mut sh: ui.Window, mut s: State, mut shown: Shown, passed: f32) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    let .Some(area) = s.portal_rect else { return false }
+    if !s.stage.is_open || s.flat_portal() is .Some(_) || area.w < 1.0 || area.h < 1.0 { return false }
+    let .Some(slot) = shown.slot else { return false }
+    let is_light = s.appearance.is_light
+    let is_moving = s.stage.stage.advance(passed)
+    if !is_moving && !s.stage.stage.is_changed && !shown.is_rough && shown.is_light == is_light && s.stage.picture is .Some(_) && fits(s, area, 1.0) { return false }
+    let sharp = if is_moving { shown.sharp } else { 1.0 }
+    if !fits(s, area, sharp) {
+        let (width, height) = canvas_size(s, area, sharp)
+        s.stage.canvas = skylauncher.scene.Canvas.new(width, height)
+    }
+    let start = std.perf.now_ns()
+    let background: [f32; 3] = if is_light { [1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0] }
+    s.stage.stage.draw(mut s.stage.canvas, background, s.scale * sharp)
+    s.stage.canvas.write_to(mut shown.pixels)
+    let took = (std.perf.now_ns() - start).to_f64() / 1.0e9
+    if is_moving && took > FRAME_TIME && shown.sharp > LEAST_SHARP { shown.sharp = (shown.sharp - 0.1).max(LEAST_SHARP) }
+    if !is_moving { shown.sharp = 1.0 }
+    shown.is_rough = sharp < 1.0
+    shown.is_light = is_light
+    if sh.upload_external(slot, shown.pixels, s.stage.canvas.width, s.stage.canvas.height, .Rgba8) { s.stage.picture = .Some(ui.ImageId.external(slot)) }
+    // One more frame makes it sharp again.
+    true
+}
+
+priv fn canvas_size(s: State, area: ui.Rect, sharp: f32) -> (u64, u64) {
+    let scale = s.scale * sharp
+    (std.num.max((area.w * scale).round().to_u64(), 1), std.num.max((area.h * scale).round().to_u64(), 1))
+}
+
+priv fn fits(s: State, area: ui.Rect, sharp: f32) -> bool {
+    let (width, height) = canvas_size(s, area, sharp)
+    s.stage.canvas.width == width && s.stage.canvas.height == height
+}
+
+/// Notes where things are now, for what's drawn beside them. `true` if that changed.
+pub fn State.arrange(mut s: State, w: ui.Scene<Msg>) -> bool {
+    let portal = w.rect_of(stage_box())
+    let anchor: Option<ui.Rect> = .None
+    let spot: Option<Spot> = .None
+    if s.asking is .Some(asking) {
+        match asking.from {
+            .Card(path) => spot = .Some(.Card(path.clone()))
+            .Board => spot = .Some(.OnBoard(asking.slot))
+            .Stage(key) => {
+                anchor = s.figure_area(key)
+                if anchor is .None { anchor = portal }
+            }
+        }
+    } else if s.menu is .Some(menu) {
+        spot = .Some(match menu { .Collection => .CollectionMenu, .Card(path) => .CardMenu(path.clone()) })
+    }
+    if spot is .Some(it) { for id in it.ids() { if anchor is .None { anchor = w.rect_of(id) } } }
+    let is_new = portal != s.portal_rect || anchor != s.anchor
+    s.portal_rect = portal
+    s.anchor = anchor
+    is_new
+}
+
+/// What's open beside something, if anything is.
+pub fn State.in_front(s: State) -> (Option<Asking>, Option<Menu>) { (s.asking.clone(), s.menu.clone()) }
+
+/// Closes what was open if the user pressed somewhere else. What it's beside can have opened
+/// or closed it already.
+pub fn State.press_around(mut s: State, w: ui.Scene<Msg>, before: (Option<Asking>, Option<Menu>), x: f32, y: f32) -> bool {
+    if before != s.in_front() { return false }
+    let id = if s.asking is .Some(_) { question_box() } else if s.menu is .Some(_) { menu_box() } else { return false }
+    if w.rect_of(id) is .Some(panel) && is_in(panel, x, y) { return false }
+    if s.anchor is .Some(anchor) && is_in(anchor, x, y) { return false }
+    // On the 3D portal it can also be the start of a turn, which decides about it.
+    if s.asking is .Some(asking) && asking.from is .Stage(_) && s.portal_rect is .Some(portal) && is_in(portal, x, y) { return false }
+    s.asking = .None
+    s.menu = .None
+    true
+}
+
+priv fn is_in(area: ui.Rect, x: f32, y: f32) -> bool { x >= area.x && y >= area.y && x < area.x + area.w && y < area.y + area.h }
+
+/// Moves keyboard focus where it belongs after something changed. Without the keyboard only
+/// the search boxes get it, because it would show around anything else.
+pub fn give_focus(mut w: ui.Scene<Msg>, mut s: State, by_keyboard: bool) {
+    let .Some(spot) = s.focus_next else { return }
+    let is_field = spot is .SearchBox | .CatalogSearch
+    for id in spot.ids() {
+        if w.rect_of(id) is .None { continue }
+        if is_field || by_keyboard {
+            w.input_with(mut s, .Focus { id }, draw, { mut s, move msg, move c =>
+                update(mut s, move msg)
+                c
+            })
+        }
+        break
+    }
+    s.focus_next = .None
+}
+
+/// Scrolls to the control that the keyboard went to.
+priv fn Shown.reveal(mut shown: Shown, mut w: ui.Scene<Msg>) {
+    let focused = w.focused()
+    if focused == shown.focused { return }
+    shown.focused = focused
+    if !shown.by_keyboard { return }
+    let .Some(control) = w.rect_of(focused) else { return }
+    for id in scrolling() {
+        let .Some(area) = w.rect_of(id) else { continue }
+        // It's in that part if it's between its sides, and not in front of it.
+        if control.x + control.w / 2.0 < area.x || control.x + control.w / 2.0 > area.x + area.w { continue }
+        let above = area.y + 8.0 - control.y
+        let below = control.y + control.h + 8.0 - area.y - area.h
+        let by = if above > 0.0 { -above } else if below > 0.0 { below } else { 0.0 }
+        if by != 0.0 { let _ = w.eph.scroll_by(id, by, 1.0e6, std.perf.now_ns()) }
+    }
+}

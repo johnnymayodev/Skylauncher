@@ -14,6 +14,8 @@ pub struct Settings {
     /// The driver that Skylauncher installed, as `Installed.recorded_at`. Any other copy
     /// belongs to someone else.
     pub own_driver: Option<u64> = .None
+    /// The game that ran last, whose portal the app shows.
+    pub last_game: Option<str> = .None
 }
 
 /// A missing or unreadable file means starting over with defaults, so a damaged file sends
@@ -24,7 +26,7 @@ pub fn Settings.load(config: str) -> Settings needs { std.sys.Fs } {
 }
 
 /// Lets only one change be made at a time, so that none gets lost.
-pub linear struct SettingsLock {
+pub struct SettingsLock {
     priv updating: Mutex<()>
 }
 

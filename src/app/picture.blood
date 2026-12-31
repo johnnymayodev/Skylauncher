@@ -1,0 +1,147 @@
+namespace skylauncher.app
+
+/// A picture that the window can show. The pixels are red, green, blue and opacity.
+@derive(Eq)
+pub struct Picture {
+    pub width: u64
+    pub height: u64
+    pub pixels: Vec<u8>
+}
+
+/// A picture in a few sizes, from big to small. There are none if it couldn't be loaded.
+pub struct Sizes {
+    /// What the app calls it, such as `cover/SSP`.
+    pub name: str
+    pub pictures: Vec<Picture>
+}
+
+/// Smaller than anything is shown.
+priv const LEAST_SIDE: u64 = 48
+
+pub fn Picture.read(file: [u8]) -> Option<Picture> {
+    let .Ok(decoded) = try image.decode(file, image.Caps {}) else { return .None }
+    .Some(.{ width: decoded.w.to_u64(), height: decoded.h.to_u64(), pixels: decoded.pixels })
+}
+
+/// Adds the smaller sizes, because a big picture gets rough when it's shown small.
+pub fn sizes(name: str, move picture: Option<Picture>) -> Sizes {
+    let pictures: Vec<Picture> = []
+    if move picture is .Some(it) { pictures.push(move it) }
+    while !pictures.is_empty() {
+        let last = pictures.len() - 1
+        if std.num.min(pictures[last].width, pictures[last].height) < LEAST_SIDE * 2 { break }
+        let next = pictures[last].half()
+        pictures.push(move next)
+    }
+    .{ name: name.clone(), pictures: move pictures }
+}
+
+/// Mixes every four pixels into one. Those that show more count for more.
+priv fn Picture.half(from: Picture) -> Picture {
+    let (width, height) = (from.width / 2, from.height / 2)
+    let pixels = Vec.with_capacity<u8>(width * height * 4)
+    for y in 0..height {
+        for x in 0..width {
+            let first = (y * 2 * from.width + x * 2) * 4
+            let places: [u64; 4] = [first, first + 4, first + from.width * 4, first + from.width * 4 + 4]
+            let opacity: u32 = 0
+            for at in places { opacity += from.pixels[at + 3].to_u32() }
+            for part in 0..3 {
+                let sum: u32 = 0
+                for at in places { sum += from.pixels[at + part].to_u32() * from.pixels[at + 3].to_u32() }
+                pixels.push(if opacity == 0 { 0u8 } else { ((sum + opacity / 2) / opacity).to_u8() })
+            }
+            pixels.push(((opacity + 2) / 4).to_u8())
+        }
+    }
+    .{ width, height, pixels: move pixels }
+}
+
+/// The middle of it, in another shape.
+pub fn Picture.cut_to(from: Picture, wide: u64, high: u64) -> Picture {
+    let width = std.num.max(std.num.min(from.width, from.height * wide / high), 1)
+    let height = std.num.max(std.num.min(from.height, from.width * high / wide), 1)
+    let (left, top) = ((from.width - width) / 2, (from.height - height) / 2)
+    let pixels = Vec.with_capacity<u8>(width * height * 4)
+    for y in top..top + height {
+        for part in from.pixels[(y * from.width + left) * 4..(y * from.width + left + width) * 4] { pixels.push(part) }
+    }
+    .{ width, height, pixels: move pixels }
+}
+
+/// Without its colors, as CSS' `grayscale` does it.
+pub fn Picture.gray(from: Picture) -> Picture {
+    let pixels = from.pixels.clone()
+    loop (at: u64 = 0) {
+        if at >= pixels.len() { break }
+        let light = pixels[at].to_f32() * 0.2126 + pixels[at + 1].to_f32() * 0.7152 + pixels[at + 2].to_f32() * 0.0722
+        for part in 0..3 { pixels[at + part] = (light + 0.5).to_u8() }
+        continue(at + 4)
+    }
+    .{ width: from.width, height: from.height, pixels: move pixels }
+}
+
+/// How far the lines of `outline` go out from the picture, in parts of its width.
+priv const DARK_LINE: f32 = 0.0075
+priv const LIGHT_LINE: f32 = 0.02
+/// How much space is added on each side for them.
+pub const OUTLINE_SPACE: f32 = 0.03125
+
+/// Only a line around the picture: a white one with a dark one inside it. It's a bit bigger than
+/// the picture itself, by `OUTLINE_SPACE` on each side.
+pub fn Picture.outline(from: Picture) -> Picture {
+    let space = (from.width.to_f32() * OUTLINE_SPACE).round().to_u64()
+    let (width, height) = (from.width + space * 2, from.height + space * 2)
+    let far = distances(from, space)
+    let (dark, light) = (from.width.to_f32() * DARK_LINE, from.width.to_f32() * LIGHT_LINE)
+    let pixels = Vec.with_capacity<u8>(width * height * 4)
+    for away in far {
+        let color = ((away - dark + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5).to_u8()
+        let shows = away.min(1.0) * (light - away + 0.5).clamp(0.0, 1.0)
+        for _ in 0..3 { pixels.push(color) }
+        pixels.push((shows * 255.0 + 0.5).to_u8())
+    }
+    .{ width, height, pixels: move pixels }
+}
+
+priv const DIAGONAL: f32 = 1.4142135
+
+/// About how far each pixel is from the nearest one that shows, with `space` around the picture.
+priv fn distances(from: Picture, space: u64) -> Vec<f32> {
+    let (width, height) = (from.width + space * 2, from.height + space * 2)
+    let far = Vec.filled<f32>(width * height, 1.0e6)
+    for y in 0..from.height {
+        for x in 0..from.width {
+            if from.pixels[(y * from.width + x) * 4 + 3] >= 128 { far[(y + space) * width + x + space] = 0.0 }
+        }
+    }
+    // Once from the top left and once from the bottom right is enough to reach everything.
+    for y in 0..height {
+        for x in 0..width {
+            let at = y * width + x
+            let least = far[at]
+            if x > 0 { least = least.min(far[at - 1] + 1.0) }
+            if y > 0 {
+                least = least.min(far[at - width] + 1.0)
+                if x > 0 { least = least.min(far[at - width - 1] + DIAGONAL) }
+                if x + 1 < width { least = least.min(far[at - width + 1] + DIAGONAL) }
+            }
+            far[at] = least
+        }
+    }
+    for up in 1..height + 1 {
+        for back in 1..width + 1 {
+            let (x, y) = (width - back, height - up)
+            let at = y * width + x
+            let least = far[at]
+            if x + 1 < width { least = least.min(far[at + 1] + 1.0) }
+            if y + 1 < height {
+                least = least.min(far[at + width] + 1.0)
+                if x > 0 { least = least.min(far[at + width - 1] + DIAGONAL) }
+                if x + 1 < width { least = least.min(far[at + width + 1] + DIAGONAL) }
+            }
+            far[at] = least
+        }
+    }
+    far
+}

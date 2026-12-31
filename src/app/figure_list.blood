@@ -1,0 +1,428 @@
+namespace skylauncher.app
+
+/// The part of the Portal screen with the user's figures.
+pub fn Look.figure_list(l: Look, mut v: ui.View<Msg>, s: State, width: f32) {
+    let swapped = s.swapped()
+    v.row("head", ui.Box { gap: l.rem, align: .Center, min_h: 2.5 * l.rem }) { mut v =>
+        let title = if swapped is .Some(figure) { "Swap ${figure.name} for…" } else { "Your figures" }
+        l.text(mut v, "title", title, Words { size: 1.25, line: 1.4, face: ui.FACE_SEMIBOLD })
+        v.describe_heading()
+        let has_figures = s.figures is .Some(.Ready { figures, .. }) && !figures.is_empty()
+        if swapped is .Some(_) {
+            l.button(mut v, .{ key: "cancel", label: "Cancel", msg: .StopSwap, kind: .Secondary })
+        } else if has_figures {
+            l.button(mut v, .{ key: "add", label: "Add figures", msg: .Open(.AddFigures), kind: .Secondary })
+            l.more_button(mut v, "Collection options", .Collection, 2.25, 2.5, s.is_busy(.Figures) || s.is_busy(.Actions), true)
+        }
+    }
+    let error = s.error(.Figures)
+    if error is .None { error = s.error(.Actions) }
+    if error is .Some(_) { l.space(mut v, "above error", 1.0) }
+    l.alert(mut v, "error", error, Words { line: 1.625 })
+    if s.notice(.Actions) is .Some(notice) {
+        l.space(mut v, "above notice", 0.75)
+        l.text(mut v, "notice", notice, Words { size: 0.875, line: 1.4286, color: .Some(l.muted_foreground) })
+        v.describe_live_polite()
+    }
+    let is_off = s.is_busy(.Figures) || s.is_busy(.Actions)
+    let muted = Words { line: 1.625, color: .Some(l.muted_foreground) }
+    match s.figures {
+        .None => ()
+        .Some(.Unavailable { folder }) => {
+            l.space(mut v, "above about", 0.75)
+            l.text(mut v, "about", "Your figures folder can't be opened: $folder. Reconnect its drive, choose another folder, or use Skylauncher's default folder.", muted)
+            l.space(mut v, "above start", 1.5)
+            l.buttons(mut v, "start", [
+                .{ key: "choose", label: "Choose folder", msg: .Do { area: .Figures, job: .ChooseFolder }, is_off }
+                .{ key: "reset", label: "Use default folder", msg: .Do { area: .Figures, job: .ResetFolder }, kind: .Secondary, is_off }
+            ], width, 0.75, .Start)
+        }
+        .Some(.Ready { folder, figures, .. }) => {
+            if !figures.is_empty() {
+                l.figures(mut v, s, figures, width)
+                return
+            }
+            l.space(mut v, "above about", 0.75)
+            l.text(mut v, "about", "No figures in $folder yet. Add Spyro's Adventure figures, import .sky files you already have, or choose another folder. Games save progress to these files, so keep a backup.", muted)
+            l.space(mut v, "above start", 1.5)
+            l.buttons(mut v, "start", [
+                .{ key: "add", label: "Add figures", msg: .Open(.AddFigures) }
+                .{ key: "import", label: "Import .sky files", msg: .Do { area: .Actions, job: .Import }, kind: .Secondary, is_off }
+                .{ key: "choose", label: "Choose folder", msg: .Do { area: .Figures, job: .ChooseFolder }, kind: .Ghost, is_off }
+            ], width, 0.75, .Start)
+        }
+    }
+}
+
+/// The dots that open a menu. Those on a card only show while the pointer or keyboard is on it.
+priv fn Look.more_button(l: Look, mut v: ui.View<Msg>, name: str, menu: Menu, width: f32, height: f32, is_off: bool, shows: bool) {
+    let style = v.style(ui.Style {
+        radius: 0.375 * l.rem
+        bg: .Some(if menu is .Collection { ui.Color.clear() } else { l.background.with_alpha(l.covering(0.85)) })
+        hover_bg: .Some(if is_off { ui.Color.clear() } else { l.muted })
+        // The keyboard can only go to something that shows, even if that's hardly.
+        opacity: if !shows { 0.004 } else if is_off { l.faded(0.6) } else { 1.0 }
+        pressed_opacity: .Some(1.0)
+    })
+    v.row("more", ui.Box { style, w: .Fixed { pt: width * l.rem }, h: .Fixed { pt: height * l.rem }, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(if is_off { .Nothing } else { .OpenMenu(menu.clone()) })
+        v.describe_label(name)
+        if is_off { v.describe(0, "Unavailable") }
+        l.dots(mut v, "dots", l.muted_foreground, if is_off { l.muted_foreground } else { l.foreground })
+    }
+}
+
+/// The folder inside the figures folder that a figure is in. Collections are often sorted by
+/// game and then by element, and the games are enough here.
+priv fn folder_of(figure: skylauncher.figures.FigureFile) -> Option<str> {
+    let .Some(group) = figure.group else { return .None }
+    for part in std.text.split(group, " / ") { return .Some(part.clone()) }
+    .None
+}
+
+pub fn folders_of(figures: Vec<skylauncher.figures.FigureFile>) -> Vec<str> {
+    let folders: Vec<str> = []
+    for figure in figures {
+        if folder_of(figure) is .Some(folder) && !folders.contains(folder) { folders.push(folder) }
+    }
+    folders
+}
+
+/// The figures that the search and the chosen folder leave. Those with a matching name are
+/// first: "spyro" also finds everyone in the folder of Spyro's Adventure.
+pub fn State.found(s: State, figures: Vec<skylauncher.figures.FigureFile>, folders: Vec<str>) -> Vec<skylauncher.figures.FigureFile> {
+    let wanted = std.text.lower(std.text.trim(s.search))
+    // The folder may have been renamed since it was chosen.
+    let folder: Option<str> = if s.folder is .Some(chosen) && folders.contains(chosen) { .Some(chosen.clone()) } else { .None }
+    let first: Vec<skylauncher.figures.FigureFile> = []
+    let others: Vec<skylauncher.figures.FigureFile> = []
+    for figure in figures {
+        if folder is .Some(chosen) && !(folder_of(figure) is .Some(own) && own == chosen) { continue }
+        if std.text.contains(std.text.lower(figure.name), wanted) {
+            first.push(figure.clone())
+        } else if std.text.contains(std.text.lower("${figure.name} ${figure.group ?? ""}"), wanted) {
+            others.push(figure.clone())
+        }
+    }
+    first.append_move(move others)
+    first
+}
+
+/// A search box with filters beside it, or below if there isn't enough space.
+pub fn Look.find(l: Look, mut v: ui.View<Msg>, name: str, value: str, height: f32, filters: Vec<Button>, width: f32, send: |move str| -> Msg) {
+    let gap = 0.5 * l.rem
+    let widths: Vec<f32> = [(12.0 * l.rem).min(width)]
+    for filter in filters { widths.push(l.button_width(mut v, filter)) }
+    // It gets the space that's left on its line.
+    let taken = widths[0]
+    for i in 1..widths.len() {
+        if taken + gap + widths[i] > width { break }
+        taken += gap + widths[i]
+    }
+    widths[0] += width - taken
+    l.lines(mut v, "find", widths, width, gap, .Start) { mut v, i =>
+        if i == 0 {
+            v.col("box", ui.Box { w: .Fixed { pt: widths[0] } }) { mut v =>
+                l.search_box(mut v, "search", value, height) { move text => send(move text) }
+                v.describe_label(name)
+            }
+        } else {
+            l.wide_button(mut v, filters[i - 1], .Fixed { pt: widths[i] })
+        }
+    }
+}
+
+/// Every figure in the folder, with a search box and a filter for the folders inside it.
+priv fn Look.figures(l: Look, mut v: ui.View<Msg>, s: State, figures: Vec<skylauncher.figures.FigureFile>, width: f32) {
+    let folders = folders_of(figures)
+    let filters: Vec<Button> = []
+    if folders.len() > 1 {
+        for folder in folders {
+            let is_chosen = s.folder is .Some(chosen) && chosen == folder
+            filters.push(.{ key: "in $folder", label: folder.clone(), msg: .Filter(folder.clone()), kind: .Secondary, is_pressed: .Some(is_chosen) })
+        }
+    }
+    l.space(mut v, "above find", 0.75)
+    l.find(mut v, "Search your figures", s.search, 2.5, filters, width) { move text => .Search(move text) }
+    let found = s.found(figures, folders)
+    if found.is_empty() {
+        let wanted = std.text.trim(s.search)
+        l.space(mut v, "above none", 1.0)
+        l.text(mut v, "none", if std.text.is_empty(wanted) { "No figures here." } else { "No figures match \"$wanted\"." }, Words { color: .Some(l.muted_foreground) })
+        return
+    }
+    l.space(mut v, "above cards", 0.75)
+    // Leaves room for the scroll bar.
+    let across = width - 0.75 * l.rem
+    let gap = 0.5 * l.rem
+    let columns = std.num.max(((across + gap) / (7.0 * l.rem + gap)).floor().to_u64(), 1)
+    let side = (across + gap) / columns.to_f32() - gap
+    if l.is_narrow {
+        v.col("cards", ui.Box {}) { mut v => l.cards(mut v, s, found, columns, side) }
+    } else {
+        v.scroll("cards", ui.Box { h: .Fill }) { mut v => l.cards(mut v, s, found, columns, side) }
+    }
+}
+
+priv fn Look.cards(l: Look, mut v: ui.View<Msg>, s: State, found: Vec<skylauncher.figures.FigureFile>, columns: u64, width: f32) {
+    let tracks: Vec<ui.GridTrack> = [ui.GridTrack.Fixed { pt: width } for _ in 0..columns]
+    v.grid("grid", ui.Box { gap: 0.5 * l.rem, pad: ui.Insets.xy(0.0, 0.375 * l.rem) }, tracks) { mut v =>
+        for figure in found { l.card(mut v, s, figure, width) }
+    }
+}
+
+priv fn Look.card(l: Look, mut v: ui.View<Msg>, s: State, figure: skylauncher.figures.FigureFile, width: f32) {
+    let slot = s.slot_of(figure.path)
+    let is_placed = slot is .Some(_)
+    let is_swapping = s.swapped() is .Some(_)
+    let is_off = s.is_busy(.Portal) || s.is_dragging() || !figure.usable || is_placed && is_swapping
+    let status: Option<str> = if !figure.usable { .Some("Not a figure file") } else if is_placed { .Some("On the portal") } else { .None }
+    let look = if figure.usable { s.figure_look(figure.character, figure.model) } else { FigureLook.Initials }
+    let is_asked = s.asking is .Some(asking) && asking.from is .Card(path) && path == figure.path
+    let grip: Option<Grip> = .None
+    if !is_placed && figure.character is .Some(character) && figure.model is .Some(model) {
+        grip = .Some(.{
+            figure: .{ slot: .None, path: figure.path.clone(), name: figure.name.clone(), character, model, base: figure.base }
+            from: .Card(figure.path.clone()), bounds: .{ x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        })
+    }
+    v.stack(figure.path, ui.Box { h: .Fill }) { mut v =>
+        let own = v.scope_id()
+        let is_hovered = v.hover_within(own)
+        let style = v.style(ui.Style { radius: 0.375 * l.rem, bg: .Some(ui.Color.clear()), hover_bg: .Some(if is_off { ui.Color.clear() } else { l.muted }) })
+        // The line around a placed one goes outside the picture.
+        v.col("card", ui.Box { style, h: .Fill, pad: ui.Insets.all(0.5 * l.rem - 4.0) }) { mut v =>
+            v.on_click(if is_off {
+                .Nothing
+            } else if slot is .Some(place) {
+                .Ask(.{ slot: place, name: figure.name.clone(), from: .Card(figure.path.clone()) })
+            } else {
+                .Choose(figure.path.clone())
+            })
+            if grip is .Some(held) { v.on_drag({ e => dragged(e, held, is_off && s.drag is .None) }) }
+            v.describe_label(if status is .Some(words) { "${figure.name}: $words" } else if is_swapping { "Swap in ${figure.name}" } else { "Place ${figure.name}" })
+            if is_off { v.describe(0, "Unavailable") } else if is_asked { v.describe(ui.EXPANDED, "") }
+            let side = (width - l.rem).min(7.0 * l.rem)
+            l.framed(mut v, s, figure.name, look, side, is_placed, if figure.usable { 1.0 } else { 0.5 }, !is_off)
+            v.col("words", ui.Box { pad: ui.Insets { left: 4.0, top: 0.5 * l.rem - 4.0, right: 4.0, bottom: 4.0 } }) { mut v =>
+                l.text(mut v, "name", figure.name, Words { size: 0.875, line: 1.375, face: ui.FACE_MEDIUM, is_centered: true })
+                let words = status.clone()
+                if words is .None { words = figure.group.clone() }
+                if words is .Some(it) {
+                    l.text(mut v, "more", it, Words { size: 0.75, line: 1.375, is_centered: true, color: .Some(if is_placed { l.primary } else { l.muted_foreground }) })
+                }
+                v.decorative()
+            }
+        }
+        if !is_swapping && !s.is_busy(.Actions) {
+            let is_open = s.menu is .Some(.Card(path)) && path == figure.path
+            v.row("over", ui.Box { justify: .End, pad: ui.Insets.all(0.25 * l.rem) }) { mut v =>
+                l.more_button(mut v, "More options for ${figure.name}", .Card(figure.path.clone()), 1.75, 1.75, false, is_hovered || is_open)
+            }
+        }
+    }
+}
+
+/// A figure's picture in the middle, with a line around it if it's one that's in use.
+pub fn Look.framed(l: Look, mut v: ui.View<Msg>, s: State, name: str, look: FigureLook, side: f32, is_marked: bool, opacity: f32, has_hover: bool) {
+    v.row("picture", ui.Box { justify: .Center }) { mut v =>
+        v.stack("frame", ui.Box { w: .Fixed { pt: side + 8.0 }, h: .Fixed { pt: side + 8.0 } }) { mut v =>
+            if is_marked {
+                let is_round = !(look is .Whole(_))
+                let line = v.style(ui.Style {
+                    corners: if is_round { .Circle } else { .Rounded }, radius: 0.375 * l.rem + 4.0
+                    border_w: 2.0, border: .Some(l.primary)
+                })
+                v.rect("line", ui.Box { style: line, h: .Fill })
+            }
+            v.col("inside", ui.Box { pad: ui.Insets.all(4.0) }) { mut v =>
+                l.figure(mut v, "figure", s, name, look, .{ side, opacity, hover_bg: if has_hover { .Some(l.background) } else { .None } })
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// What follows the pointer while a figure is dragged.
+pub fn Look.dragged_picture(l: Look, mut v: ui.View<Msg>, s: State) {
+    let .Dragging { grip, x, y, .. } = s.drag else { return }
+    let side = 6.0 * l.rem
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, opacity: l.faded(0.85) })
+    let look = s.figure_look(.Some(grip.figure.character), .Some(grip.figure.model))
+    v.stack("dragged", ui.Box { style: layer, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .CancelDrag)
+        // It can go a bit out of the window on the left and top, where pads can't.
+        v.col("at", ui.Box { pad: ui.Insets { left: (x - side / 2.0).max(0.0), top: (y - side / 2.0).max(0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+            l.figure(mut v, "picture", s, grip.figure.name, look, .{ side })
+        }
+        v.decorative()
+    }
+}
+
+/// Asks whether to swap or remove the figure that was clicked.
+pub fn Look.question(l: Look, mut v: ui.View<Msg>, s: State) {
+    let .Some(asking) = s.asking else { return }
+    let .Some(anchor) = s.anchor else { return }
+    let title = "Swap or remove ${asking.name}?"
+    let words = Words { size: 0.875, line: 1.4286, face: ui.FACE_MEDIUM }
+    let pad = 0.75 * l.rem + 1.0
+    let wide = v.measure_text(title, l.font(words)).ceil() + 1.0
+    let width = (wide + pad * 2.0).clamp(11.0 * l.rem, 16.0 * l.rem)
+    let lines = (wide / (width - pad * 2.0)).ceil()
+    let height = lines * 0.875 * 1.4286 * l.rem + 2.625 * l.rem + pad * 2.0
+    let gap = 6.0f32
+    let at = l.beside(anchor, width, height, gap, false)
+    l.floating(mut v, "question", at, width, pad, .CloseQuestion) { mut v =>
+        v.describe_dialog()
+        l.text(mut v, "title", title, words)
+        l.space(mut v, "above buttons", 0.625)
+        v.row("buttons", ui.Box { gap: 0.5 * l.rem }) { mut v =>
+            l.wide_button(mut v, .{ key: "swap", label: "Swap", msg: .StartSwap(asking.slot), kind: .Secondary, is_small: true }, .Fill)
+            l.wide_button(mut v, .{
+                key: "remove", label: "Remove", name: "Remove from the portal"
+                msg: .TakeOff { slot: asking.slot, is_gone: !(asking.from is .Card(_)) }, kind: .Secondary, is_small: true
+            }, .Fill)
+        }
+    }
+    l.arrow(mut v, anchor, at)
+}
+
+/// Points from the question to what it's about. It covers a bit of the question's border.
+priv fn Look.arrow(l: Look, mut v: ui.View<Msg>, anchor: ui.Rect, at: Beside) {
+    let side = 0.625 * l.rem
+    let across = side * 1.4142
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let height = (across / 2.0).ceil()
+    let left = (anchor.x + anchor.w / 2.0 - across / 2.0).clamp(at.left + 8.0, l.width - across - 16.0)
+    let (top, bottom) = if at.is_below { (at.away - height + 1.0, 0.0f32) } else { (0.0f32, at.away - height + 1.0) }
+    v.col("arrow", ui.Box { style: layer, h: .Fill, justify: if at.is_below { .Start } else { .End }, pad: ui.Insets { left, top, right: 0.0, bottom } }) { mut v =>
+        let clip = v.style(ui.Style { clip_children: true })
+        let tip = v.style(ui.Style { rotation: 45.0, bg: .Some(l.background), border_w: 1.0, border: .Some(l.border) })
+        let inside = (across - side) / 2.0
+        v.col("clip", ui.Box { style: clip, w: .Fixed { pt: across }, h: .Fixed { pt: height }, justify: if at.is_below { .Start } else { .End }, pad: ui.Insets.all(inside) }) { mut v =>
+            v.rect("tip", ui.Box { style: tip, w: .Fixed { pt: side }, h: .Fixed { pt: side } })
+        }
+        v.decorative()
+    }
+}
+
+/// Something that a menu can do.
+pub struct MenuItem {
+    pub label: str
+    pub msg: Msg
+    pub is_off: bool = false
+    pub is_destructive: bool = false
+    /// Whether there's a line above it.
+    pub starts_part: bool = false
+}
+
+pub fn State.menu_items(s: State, menu: Menu) -> Vec<MenuItem> {
+    let .Some(.Ready { is_default, figures, .. }) = s.figures else { return [] }
+    let items: Vec<MenuItem> = []
+    match menu {
+        .Collection => {
+            let has_usable = figures.any({ it => it.usable })
+            items.push(.{ label: "Import .sky files", msg: .Do { area: .Actions, job: .Import } })
+            items.push(.{ label: "Export all figures", msg: .Do { area: .Actions, job: .ExportAll }, is_off: !has_usable })
+            items.push(.{ label: "Change folder", msg: .Do { area: .Figures, job: .ChooseFolder }, starts_part: true })
+            if !is_default { items.push(.{ label: "Use default folder", msg: .Do { area: .Figures, job: .ResetFolder } }) }
+        }
+        .Card(path) => for figure in figures {
+            if figure.path != path { continue }
+            let is_placed = s.slot_of(path).is_some()
+            items.push(.{ label: "Export .sky file", msg: .Do { area: .Actions, job: .Export(path.clone()) }, is_off: !figure.usable })
+            items.push(.{
+                label: if is_placed { "Take off portal to remove" } else { "Remove from collection" }
+                msg: .Open(.RemoveFigure(figure.clone())), is_off: is_placed, is_destructive: !is_placed
+            })
+        }
+    }
+    items
+}
+
+pub fn Look.menu(l: Look, mut v: ui.View<Msg>, s: State) {
+    let .Some(menu) = s.menu else { return }
+    let .Some(anchor) = s.anchor else { return }
+    let items = s.menu_items(menu)
+    if items.is_empty() { return }
+    let words = Words { size: 0.875, line: 1.4286 }
+    let pad = 0.25 * l.rem + 1.0
+    let wide = 0.0f32
+    for item in items { wide = wide.max(v.measure_text(item.label, l.font(words))) }
+    let width = (wide.ceil() + 1.25 * l.rem + pad * 2.0 + 1.0).max(11.0 * l.rem)
+    let high = 2.0 * l.rem
+    let at = l.beside(anchor, width, items.len().to_f32() * high + l.rem, if menu is .Collection { 6.0 } else { 4.0 }, true)
+    l.floating(mut v, "menu", at, width, pad, .CloseMenu) { mut v =>
+        let count = items.len()
+        v.key(.Down, ui.Mods {}, .MoveInMenu { by_up: false, count })
+        v.key(.Up, ui.Mods {}, .MoveInMenu { by_up: true, count })
+        v.key(.Tab, ui.Mods {}, .CloseMenu)
+        let chosen: Msg = .Nothing
+        if s.menu_at is .Some(at) && at < count && !items[at].is_off { chosen = items[at].msg.clone() }
+        v.key(.Enter, ui.Mods {}, chosen.clone())
+        v.key(.Space, ui.Mods {}, chosen)
+        for i in 0..count {
+            let item = items[i]
+            if item.starts_part {
+                l.space(mut v, "above $i", 0.25)
+                l.line(mut v, "line $i")
+                l.space(mut v, "below $i", 0.25)
+            }
+            let is_at = s.menu_at is .Some(at) && at == i
+            let color = if item.is_destructive { l.destructive } else { l.foreground }
+            let style = v.style(ui.Style {
+                radius: 0.375 * l.rem
+                bg: .Some(if is_at { l.muted } else { ui.Color.clear() })
+                hover_bg: .Some(l.muted)
+                color: .Some(color)
+                hover_color: .Some(color)
+                pressed_color: .Some(color)
+                font: l.font(words)
+                text_align: .Some(.Left)
+                text_trim: .Cap
+                pad: ui.Insets.xy(0.625 * l.rem, 0.0)
+                opacity: if item.is_off { l.faded(0.5) } else { 1.0 }
+            })
+            v.button_box(item.label, item.label, .Fill, .Fixed { pt: high }, style, if item.is_off { .Nothing } else { item.msg.clone() })
+            if item.is_off { v.describe(0, "Unavailable") }
+        }
+    }
+}
+
+/// Warns before permanently deleting a figure's `.sky` file and saved progress.
+pub fn Look.remove_figure_dialog(l: Look, mut v: ui.View<Msg>, s: State, figure: skylauncher.figures.FigureFile) {
+    let small = Words { size: 0.875, line: 1.4286 }
+    let is_off = s.is_busy(.Removing)
+    l.dialog(mut v, (30.0 * l.rem).min(l.width - 2.0 * l.rem), .None, .CloseDialog) { mut v =>
+        l.text(mut v, "title", "Remove ${figure.name}?", Words { size: 1.125, line: 1.5556, face: ui.FACE_SEMIBOLD })
+        v.describe_heading()
+        l.space(mut v, "below title", 0.375)
+        l.text(mut v, "about", "This permanently deletes ${figure.name}'s .sky file from your collection. All saved progress — level, stats, gold, upgrades, hats, and nickname — will be lost and can't be undone.", Words { size: 0.875, line: 1.625, color: .Some(l.muted_foreground) })
+        if s.backup is .Some(name) {
+            l.space(mut v, "above backup", 0.75)
+            l.text(mut v, "backup", "Saved a backup copy as $name.", Words { color: .Some(l.muted_foreground), ..small })
+            v.describe_live_polite()
+        }
+        if s.error(.Removing) is .Some(error) {
+            l.space(mut v, "above error", 0.75)
+            l.alert(mut v, "error", .Some(error), small)
+        }
+        l.space(mut v, "above buttons", 1.25)
+        l.dialog_buttons(mut v, figure, is_off)
+    }
+}
+
+priv fn Look.dialog_buttons(l: Look, mut v: ui.View<Msg>, figure: skylauncher.figures.FigureFile, is_off: bool) {
+    let backup = Button {
+        key: "backup", label: "Export backup first", msg: .Do { area: .Removing, job: .Export(figure.path.clone()) }, kind: .Ghost, is_small: true, is_off
+    }
+    v.row("buttons", ui.Box { gap: 0.5 * l.rem, align: .Center }) { mut v =>
+        if figure.usable { l.button(mut v, backup) }
+        v.spacer("between", .Fill, .Fixed { pt: 1.0 })
+        l.button(mut v, .{ key: "cancel", label: "Cancel", msg: .CloseDialog, kind: .Secondary, is_small: true, is_off })
+        l.button(mut v, .{
+            key: "confirm", label: "Remove permanently", kind: .Destructive, is_small: true, is_off
+            msg: .Do { area: .Removing, job: .Delete { path: figure.path.clone(), name: figure.name.clone() } }
+        })
+    }
+}

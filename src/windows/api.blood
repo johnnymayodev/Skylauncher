@@ -13,6 +13,7 @@ pub shareable extern service Kernel {
     fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
     fn read_file(file: u64, @ptr mut into: [u8], count: u32, mut done: u32, overlapped: u64) -> i32 = "ReadFile"
     fn free_space(@ptr folder: [u16], mut free: u64, total: u64, all_free: u64) -> i32 = "GetDiskFreeSpaceExW"
+    fn time_text(locale: u64, flags: u32, time: u64, format: u64, @ptr mut text: [u16], size: i32) -> i32 = "GetTimeFormatEx"
     fn milliseconds_running() -> u64 = "GetTickCount64"
     fn system_folder(@ptr mut path: [u16], size: u32) -> u32 = "GetSystemDirectoryW"
     fn snapshot(flags: u32, id: u32) -> u64 = "CreateToolhelp32Snapshot"
@@ -35,6 +36,7 @@ pub shareable extern service User {
     fn is_minimized(window: u64) -> i32 = "IsIconic"
     fn show_soon(window: u64, how: i32) -> i32 = "ShowWindowAsync"
     fn focus(window: u64) -> i32 = "SetForegroundWindow"
+    fn setting(which: u32, number: u32, mut value: i32, how: u32) -> i32 = "SystemParametersInfoW"
 }
 
 pub shareable extern service Shell {

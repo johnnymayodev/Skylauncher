@@ -62,6 +62,7 @@ pub layer WindowsComputer(downloads: str): skylauncher.driver.Computer needs { K
             std.sys.Clock.sleep(std.time.millis(200))
         }
     }
+    fn restart() fails { skylauncher.Problem } { restart()? }
 }
 
 /// Plugs the portal in with the driver's tool. What it returns is the virtual USB port,

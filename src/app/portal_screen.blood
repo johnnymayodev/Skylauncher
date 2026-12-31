@@ -1,0 +1,367 @@
+namespace skylauncher.app
+
+/// Where figures are placed on, swapped on and removed from the portal.
+pub fn Look.portal_screen(l: Look, mut v: ui.View<Msg>, s: State, width: f32, height: f32) {
+    let gap = 2.5 * l.rem
+    if l.is_narrow {
+        v.col("portal", ui.Box { gap }) { mut v =>
+            v.col("left", ui.Box {}) { mut v => l.portal_side(mut v, s, width, 0.0) }
+            v.col("right", ui.Box {}) { mut v => l.figure_list(mut v, s, width) }
+        }
+        return
+    }
+    let left = (width - gap) / 2.1
+    let right = width - gap - left
+    v.row("portal", ui.Box { gap, h: .Fixed { pt: height } }) { mut v =>
+        v.scroll("left", ui.Box { w: .Fixed { pt: left }, h: .Fill }) { mut v => l.portal_side(mut v, s, left, height) }
+        let line = v.style(ui.Style { bg: .Some(l.border) })
+        v.rect("line", ui.Box { style: line, w: .Fixed { pt: 1.0 }, h: .Fill })
+        v.decorative()
+        v.col("right", ui.Box { w: .Fixed { pt: right - gap - 1.0 }, h: .Fill }) { mut v => l.figure_list(mut v, s, right - gap - 1.0) }
+    }
+}
+
+priv fn Look.portal_side(l: Look, mut v: ui.View<Msg>, s: State, width: f32, height: f32) {
+    let is_off = s.is_busy(.Portal)
+    let is_connected = s.portal.connection is .Connected
+    let plug = Button {
+        key: "plug"
+        label: if is_connected { "Unplug" } else { "Plug in" }
+        msg: .Do { area: .Portal, job: if is_connected { .Unplug } else { .PlugIn } }
+        kind: if is_connected { .Secondary } else { .Default }
+        is_off: is_off || s.portal.connection is .Connecting
+    }
+    v.col("body", ui.Box { min_h: height }) { mut v =>
+        v.row("head", ui.Box { gap: l.rem }) { mut v =>
+            l.text(mut v, "title", "Portal", Words { size: 1.875, line: 1.2, face: ui.FACE_SEMIBOLD })
+            v.describe_heading()
+            l.button(mut v, plug)
+        }
+        l.connection(mut v, s, width)
+        let error = s.error(.Portal)
+        if error is .None { error = s.portal.save_error.clone() }
+        l.spaced_alert(mut v, "error", error)
+        l.space(mut v, "above stage", 1.0)
+        // As big as fits, whichever of the width and the height runs out first.
+        let high: ui.Sizing = if l.is_narrow { .Fixed { pt: 18.0 * l.rem } } else { .Fill }
+        v.stack("stage", ui.Box { h: high, min_h: 14.0 * l.rem }) { mut v =>
+            if s.flat_portal() is .Some(look) { l.board(mut v, s, look) } else { l.stage(mut v, s) }
+        }
+        l.space(mut v, "below stage", 1.0)
+        l.without_card(mut v, s, is_off)
+    }
+}
+
+priv fn Look.spaced_alert(l: Look, mut v: ui.View<Msg>, key: str, error: Option<str>) {
+    if error is .None { return }
+    l.space(mut v, "above $key", 1.0)
+    l.alert(mut v, key, error, Words { line: 1.625 })
+}
+
+/// How the portal is doing, and what to do next to use it in a game.
+priv fn Look.connection(l: Look, mut v: ui.View<Msg>, s: State, width: f32) {
+    let muted = Words { line: 1.625, color: .Some(l.muted_foreground) }
+    l.space(mut v, "below head", 0.25)
+    if !(s.portal.connection is .Connected) {
+        let words = if s.portal.connection is .Unplugged {
+            "Not plugged in, so games can't see it."
+        } else if s.is_locked() {
+            "Choose Yes when Windows asks for permission."
+        } else {
+            "Plugging in…"
+        }
+        l.text(mut v, "status", words, muted)
+        v.describe_live_polite()
+        l.spaced_alert(mut v, "problem", s.portal.problem)
+        if s.is_locked() {
+            l.space(mut v, "above locked", 0.75)
+            l.text(mut v, "locked", "Another program on this PC has locked the portal's driver, so Windows asks for permission each time you plug in. The prompt names Cloudyne Systems, the company that signs the driver.", Words { size: 0.875, ..muted })
+        }
+        return
+    }
+    let names: Vec<str> = []
+    let running = "A game"
+    if s.games is .Some(games) {
+        for game in games {
+            if game.uses_portal { names.push(game.name.clone()) }
+            if s.running_game() is .Some(id) && id == game.id { running = game.name.clone() }
+        }
+    }
+    let words = if s.portal.in_game {
+        "$running is using the portal."
+    } else if s.games is .None {
+        "Plugged in."
+    } else if names.is_empty() {
+        "Plugged in, but none of your games use it yet."
+    } else {
+        "Plugged in. Start ${either(names)} in Dolphin."
+    }
+    l.text(mut v, "status", words, muted)
+    v.describe_live_polite()
+    if s.portal.in_game { return }
+    if s.games is .None {
+        l.spaced_alert(mut v, "games error", s.error(.Games))
+        return
+    }
+    let choose = Button { key: "choose", label: "Choose games", msg: .ChooseGames, kind: if names.is_empty() { .Default } else { .Secondary } }
+    let buttons: Vec<Button> = []
+    if !names.is_empty() {
+        if s.is_dolphin_open() {
+            l.space(mut v, "above restart", 0.25)
+            l.text(mut v, "restart", "Already playing? Restart the game if you only just turned on the portal for it, or if you loaded a save state.", muted)
+        }
+        l.spaced_alert(mut v, "dolphin error", s.error(.Dolphin))
+        let is_closed = s.running is .Some(_) && !s.is_dolphin_open()
+        if is_closed || s.doing is .Some(.OpenDolphin) { buttons.push(dolphin_opener(s, .Default, false)) }
+    }
+    buttons.push(choose)
+    l.space(mut v, "above next", 1.0)
+    l.buttons(mut v, "next", buttons, width, 0.75, .Start)
+}
+
+/// "A", "A or B", or "A, B, or C".
+pub fn either(names: Vec<str>) -> str {
+    let count = names.len()
+    if count == 0 { return "" }
+    if count == 1 { return names[0].clone() }
+    if count == 2 { return "${names[0]} or ${names[1]}" }
+    let list = ""
+    for i in 0..count - 1 { list.push("${names[i]}, ") }
+    "${list}or ${names[count - 1]}"
+}
+
+/// Figures stay on the portal when the folder changes, and those have no card to click.
+priv fn Look.without_card(l: Look, mut v: ui.View<Msg>, s: State, is_off: bool) {
+    let paths: Set<str> = Set.new()
+    match s.figures {
+        .Some(.Ready { figures, .. }) => for figure in figures { paths.insert(figure.path.clone()) }
+        .Some(_) => ()
+        .None => if s.error(.Figures) is .None { return }
+    }
+    let others = [figure.clone() for figure in s.portal.figures if !paths.contains(figure.path)]
+    if others.is_empty() { return }
+    l.line(mut v, "others line")
+    l.space(mut v, "above others", 0.75)
+    l.text(mut v, "others title", "On the portal, but not in your figures folder", Words { size: 0.875, line: 1.4286, color: .Some(l.muted_foreground) })
+    v.describe_heading()
+    for figure in others {
+        v.row_at("other", figure.slot, ui.Box { gap: 0.25 * l.rem, align: .Center, pad: ui.Insets.xy(0.0, 0.375 * l.rem) }) { mut v =>
+            l.text(mut v, "name", figure.name, Words { face: ui.FACE_MEDIUM })
+            l.button(mut v, .{
+                key: "remove", label: "Remove", name: "Remove ${figure.name} from the portal"
+                msg: .TakeOff { slot: figure.slot, is_gone: true }, kind: .Ghost, is_off
+            })
+        }
+    }
+}
+
+/// The portal from Spyro's Adventure in 3D. The window draws it into the picture.
+priv fn Look.stage(l: Look, mut v: ui.View<Msg>, s: State) {
+    let style = v.style(ui.Style { radius: 0.375 * l.rem, bg: .Some(ui.Color.clear()), clip_children: true })
+    v.stack("view", ui.Box { style, h: .Fill }) { mut v =>
+        if s.portal_rect is .Some(area) && s.stage.is_open {
+            if s.stage.picture is .Some(picture) { v.image("picture", ui.Size.new(area.w, area.h), picture) }
+        }
+        v.decorative()
+    }
+    v.on_input({ move e =>
+        let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+        let at = e.time_ns.to_f64() / 1.0e9
+        match e.kind {
+            .Down { button: .Left, clicks } => .Send(.Stage(.Down { x, y, at, clicks: clicks.to_u64() }))
+            .Move => .Send(.Stage(.Move { x, y, at }))
+            .Up { .. } => .Send(.Stage(.Up { x, y, at }))
+            .Cancel => .Send(.Stage(.Cancel))
+            .Leave => .Send(.Stage(.Leave))
+            .Key { key, .. } => match key {
+                .Left | .Down => .Send(.Stage(.TurnBy(-15.0)))
+                .Right | .Up => .Send(.Stage(.TurnBy(15.0)))
+                .Home => .Send(.Stage(.Reset))
+                _ => .Pass
+            }
+            _ => .Pass
+        }
+    })
+    let turned = s.stage.stage.turned().to_f32()
+    v.describe_label("Turn the portal")
+    v.describe_range(turned, 0.0, 359.0, true, true)
+}
+
+/// Up to how many figures, and how wide the whole ones and the round ones are then, in parts
+/// of the space for them.
+priv const SIZES: [(u64, f32, f32); 5] = [(1, 0.78, 0.29), (2, 0.48, 0.29), (3, 0.32, 0.24), (8, 0.23, 0.2), (1000, 0.13, 0.11)]
+
+/// Where figures stand on a flat portal: how far in from the left, right and bottom.
+priv fn standing_space(look: skylauncher.assets.PortalLook) -> (f32, f32, f32) {
+    match look {
+        .SwapForce => (0.22, 0.22, 0.44)
+        .TrapTeam => (0.22, 0.22, 0.64)
+        _ => (0.3, 0.14, 0.24)
+    }
+}
+
+/// Where the flat portal is in the window: as big as fits in the middle of the space for it.
+pub fn State.board_area(s: State, look: skylauncher.assets.PortalLook) -> Option<ui.Rect> {
+    let space = s.portal_rect?
+    let aspect: f32 = match look {
+        .SwapForce => 941.0 / 717.0
+        .TrapTeam => 921.0 / 668.0
+        _ => 1012.0 / 400.0
+    }
+    let rem = Look.of(s).rem
+    let width = space.w.min(space.h * aspect).min(56.0 * rem)
+    let height = width / aspect
+    .Some(.{ x: space.x + (space.w - width) / 2.0, y: space.y + (space.h - height) / 2.0, w: width, h: height })
+}
+
+/// A figure's place on a flat portal, in the window.
+pub struct OnBoard { pub shown: ShownFigure, pub look: FigureLook, pub left: f32, pub top: f32, pub side: f32 }
+
+/// Puts the figures in rows, from the front to the back. They get smaller as it fills up.
+pub fn State.on_board(s: State, look: skylauncher.assets.PortalLook) -> Vec<OnBoard> {
+    let placed: Vec<OnBoard> = []
+    let .Some(area) = s.board_area(look) else { return placed }
+    let shown = s.shown()
+    let (whole, round) = (0.0f32, 0.0f32)
+    for (most, for_whole, for_round) in SIZES {
+        if whole == 0.0 && shown.len() <= most {
+            whole = for_whole
+            round = for_round
+        }
+    }
+    let (from_left, from_right, from_bottom) = standing_space(look)
+    let (left, width) = (area.x + area.w * from_left, area.w * (1.0 - from_left - from_right))
+    let gap = width * 0.015
+    let looks = [s.figure_look(.Some(one.figure.character), .Some(one.figure.model)) for one in shown]
+    let sides = [width * (if one is .Whole(_) { whole } else { round }) for one in looks]
+    let rows: Vec<(u64, u64, f32)> = []
+    let (start, wide) = (0u64, 0.0f32)
+    for i in 0..shown.len() {
+        if i > start && wide + gap + sides[i] > width + 0.1 {
+            rows.push((start, i, wide))
+            start = i
+            wide = 0.0
+        }
+        wide += sides[i] + (if i > start { gap } else { 0.0 })
+    }
+    if start < shown.len() { rows.push((start, shown.len(), wide)) }
+    let bottom = area.y + area.h * (1.0 - from_bottom)
+    for back in 0..rows.len() {
+        let (from, to, across) = rows[rows.len() - 1 - back]
+        let x = left + (width - across) / 2.0
+        let tallest = 0.0f32
+        for i in from..to {
+            placed.push(.{ shown: shown[i].clone(), look: looks[i].clone(), left: x, top: bottom - sides[i], side: sides[i] })
+            x += sides[i] + gap
+            tallest = tallest.max(sides[i])
+        }
+        bottom -= tallest + gap
+    }
+    // Those at the back are drawn first.
+    placed.sort_by_key({ it => (it.top + it.side).to_i64() })
+    placed
+}
+
+/// The portal that came with a game, lit when it can be used. Its pictures are decorative: the
+/// text says the same.
+priv fn Look.board(l: Look, mut v: ui.View<Msg>, s: State, look: skylauncher.assets.PortalLook) {
+    v.stack("board", ui.Box { h: .Fill }) { mut v =>
+        let .Some(space) = s.portal_rect else { return }
+        let .Some(area) = s.board_area(look) else { return }
+        let size = ui.Size.new(area.w, area.h)
+        if s.pictures.find(board_name(look), area.w * l.scale) is .Some(picture) {
+            place(mut v, "portal", area.x - space.x, area.y - space.y) { mut v => v.image("picture", size, picture.id) }
+        }
+        if s.pictures.find(light_name(look), area.w * l.scale) is .Some(picture) {
+            let is_lit = s.portal.connection is .Connected
+            let style = v.style(ui.Style { opacity: if is_lit { 1.0 } else { 0.0 }, animate: true, transition: .Curve(motion.Spring { duration: 0.7, bounce: 0.0 }) })
+            place(mut v, "light", area.x - space.x, area.y - space.y) { mut v => v.image_styled("picture", size, picture.id, style) }
+        }
+        let is_off = s.locks_figures()
+        let placed = s.on_board(look)
+        for one in placed { l.on_board(mut v, s, space, one, is_off, false) }
+        // The one that's being dragged off has to stay here, or the pointer would lose it.
+        if s.drag is .Dragging { grip, .. } && grip.figure.slot is .Some(slot) && !placed.any({ it => it.shown.figure.slot == slot }) {
+            for figure in s.portal.figures {
+                if figure.slot != slot { continue }
+                let hidden = OnBoard {
+                    shown: .{ figure: figure.clone(), is_preview: true }, look: .Unknown
+                    left: grip.bounds.x, top: grip.bounds.y, side: grip.bounds.w
+                }
+                l.on_board(mut v, s, space, hidden, true, true)
+            }
+        }
+    }
+}
+
+/// Draws something this far into what it's in.
+priv fn place(mut v: ui.View<Msg>, key: str, left: f32, top: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { pad: ui.Insets { left: left.max(0.0), top: top.max(0.0), right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+priv fn Look.on_board(l: Look, mut v: ui.View<Msg>, s: State, space: ui.Rect, one: OnBoard, is_off: bool, is_hidden: bool) {
+    let figure = one.shown.figure
+    let is_whole = one.look is .Whole(_)
+    let side = one.side
+    let is_asked = s.asking is .Some(asking) && asking.slot == figure.slot && asking.from is .Board
+    let is_outlined = one.shown.is_preview || is_asked || s.swapping is .Some(slot) && slot == figure.slot
+    let (left, top) = (one.left - space.x, one.top - space.y)
+    v.stack_at("figure", figure.slot, ui.Box {}) { mut v =>
+        if !one.shown.is_preview {
+            let shadow = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.srgb(0, 0, 0, 0.3)), shadow_blur: 4.0, shadow_alpha: 0.45 })
+            let (down, high): (f32, f32) = if is_whole { (0.9, 0.14) } else { (0.91, 0.16) }
+            place(mut v, "shadow", left + side * 0.12, top + side * down) { mut v =>
+                v.rect("shape", ui.Box { style: shadow, w: .Fixed { pt: side * 0.76 }, h: .Fixed { pt: side * high } })
+            }
+            v.decorative()
+        }
+        let button = v.scope_id().child("at").child("button")
+        let is_hovered = !is_off && v.is_hovered(button)
+        if !is_hidden && (is_outlined || is_hovered) { l.outline(mut v, s, one, left, top) }
+        let focus = if is_whole { 0.375 * l.rem } else { side / 2.0 }
+        let style = v.style(ui.Style { radius: focus, bg: .Some(ui.Color.clear()), fade_enter: true, enter_dy: -side / 3.0, opacity: if is_hidden { 0.0 } else { 1.0 } })
+        place(mut v, "at", left, top) { mut v => v.stack("button", ui.Box { style, w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+            let bounds = ui.Rect { x: one.left, y: one.top, w: side, h: side }
+            let grip = Grip { figure: Held.of_placed(figure), from: .Board, bounds }
+            v.on_click(if is_off { .Nothing } else { .Pick(grip.clone()) })
+            v.on_drag({ e => dragged(e, grip, is_off && s.drag is .None) })
+            v.describe_label("${figure.name}: Swap or remove")
+            if is_asked { v.describe(ui.EXPANDED, "") }
+            if is_hidden { return }
+            if !one.shown.is_preview {
+                l.figure(mut v, "picture", s, figure.name, one.look, .{ side, is_standing: true })
+            }
+        } }
+    }
+}
+
+/// The line around a figure: white, with a dark one inside it.
+priv fn Look.outline(l: Look, mut v: ui.View<Msg>, s: State, one: OnBoard, left: f32, top: f32) {
+    let side = one.side
+    let .Whole(model) = one.look else {
+        for (at, away, line, color) in [(0u64, 4.0f32, 2.5f32, 0xFFFFFFu32), (1u64, 1.5f32, 1.5f32, 0u32)] {
+            let style = v.style(ui.Style { corners: .Circle, border_w: line, border: .Some(ui.Color.from_rgb(color, 1.0)) })
+            let wide: ui.Sizing = .Fixed { pt: side + away * 2.0 }
+            place(mut v, "line $at", left - away, top - away) { mut v => v.rect("shape", ui.Box { style, w: wide, h: wide }) }
+        }
+        return
+    }
+    let .Some(picture) = s.pictures.find("outline/$model", side * l.scale) else { return }
+    let (width, height) = (picture.width.to_f32(), picture.height.to_f32())
+    // The space around the figure in it is the same part of its width on each side.
+    let edge = width * OUTLINE_SPACE / (1.0 + OUTLINE_SPACE * 2.0)
+    let part = side / (width - edge * 2.0).max(height - edge * 2.0)
+    let size = ui.Size.new(width * part, height * part)
+    place(mut v, "line", left + (side - size.w) / 2.0, top + side - (height - edge) * part) { mut v => v.image("picture", size, picture.id) }
+}
+
+/// What a drag of a figure does. A press that hardly moves is a click.
+pub fn dragged(e: ui.DragEvent, grip: Grip, is_off: bool) -> Option<Msg> {
+    if is_off { return .None }
+    .Some(match e.kind {
+        .Start => .Grab { grip: grip.clone(), x: e.x, y: e.y }
+        .Move => .Move { x: e.x, y: e.y }
+        .End => .LetGo { x: e.x, y: e.y }
+        .Cancel => .CancelDrag
+    })
+}

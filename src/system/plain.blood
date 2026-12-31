@@ -47,6 +47,19 @@ pub layer PlainSystem(home: str, named: Option<str>): System needs { std.sys.Pro
         let ran = try run(if std.os.target() is .MacOs { "open" } else { "xdg-open" }, [address.clone()], 30_000)
         ran is .Ok(done) && done.code == 0
     }
+    fn appearance() -> Appearance {
+        if std.os.target() is .MacOs {
+            // It only has a value in dark mode.
+            let ran = try run("defaults", ["read", "-g", "AppleInterfaceStyle"], 5_000)
+            return .{ is_light: !(ran is .Ok(done) && done.output.contains("Dark")) }
+        }
+        let ran = try run("gsettings", ["get", "org.gnome.desktop.interface", "color-scheme"], 5_000)
+        .{ is_light: !(ran is .Ok(done) && done.output.contains("dark")) }
+    }
+    fn time() -> str {
+        let ran = try run("date", ["+%X"], 5_000)
+        if ran is .Ok(done) { std.text.trim(done.output).clone() } else { "" }
+    }
 }
 
 /// The free bytes in what `df -Pk` prints: a line of headings, then one with the drive's

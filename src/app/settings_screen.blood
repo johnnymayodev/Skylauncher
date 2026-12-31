@@ -1,0 +1,265 @@
+namespace skylauncher.app
+
+/// One setting: its name and what it does, with its buttons beside them.
+priv struct Setting {
+    title: str
+    description: str = ""
+    /// What it's set to, or how it's doing.
+    status: Vec<(str, ui.Color)> = []
+    error: Option<str> = .None
+    buttons: Vec<Button> = []
+}
+
+pub fn Look.settings_screen(l: Look, mut v: ui.View<Msg>, s: State, width: f32) {
+    let most = width.min(56.0 * l.rem)
+    v.col("settings", ui.Box { pad: ui.Insets { left: (width - most) / 2.0, top: 0.0, right: (width - most) / 2.0, bottom: 0.0 } }) { mut v =>
+        v.col("title", ui.Box { pad: ui.Insets.xy(l.rem, 0.0) }) { mut v =>
+            l.text(mut v, "words", "Settings", Words { size: 1.875, line: 1.2, face: ui.FACE_SEMIBOLD })
+            v.describe_heading()
+        }
+        l.space(mut v, "below title", 1.5)
+        l.section(mut v, "dolphin", "Dolphin", "", .None) { mut v => l.setting(mut v, 0, dolphin_setting(l, s), most, .None) }
+        if s.shows_games() {
+            l.space(mut v, "above games", 2.0)
+            l.section(mut v, "games", "Games that use the portal", "Each game can use the Skylauncher portal or Dolphin's own.", s.error(.Games)) { mut v =>
+                if s.games is .Some(games) { for i in 0..games.len() { l.game_setting(mut v, i, s, games[i]) } }
+            }
+        }
+        if s.has_portal() {
+            l.space(mut v, "above figures", 2.0)
+            l.section(mut v, "figures", "Figures", "", .None) { mut v =>
+                l.setting(mut v, 0, folder_setting(l, s), most, .None)
+                l.setting(mut v, 1, pictures_setting(l, s), most, s.progress)
+            }
+            l.space(mut v, "above driver", 2.0)
+            l.section(mut v, "driver", "Portal", "", .None) { mut v => l.setting(mut v, 0, driver_setting(l, s), most, .None) }
+        }
+    }
+}
+
+/// Settings that belong together, in a box under a title.
+priv fn Look.section(l: Look, mut v: ui.View<Msg>, key: str, title: str, description: str, error: Option<str>, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 0.625 * l.rem }) { mut v =>
+        v.col("about", ui.Box { pad: ui.Insets.xy(l.rem, 0.0), gap: 0.125 * l.rem }) { mut v =>
+            l.text(mut v, "title", title, Words { size: 1.125, line: 1.5556, face: ui.FACE_SEMIBOLD })
+            v.describe_heading()
+            if !std.text.is_empty(description) {
+                l.text(mut v, "description", description, Words { size: 0.875, line: 1.4286, color: .Some(l.muted_foreground) })
+            }
+            l.alert(mut v, "error", error, Words { size: 0.875, line: 1.4286 })
+        }
+        let style = v.style(ui.Style {
+            radius: 0.75 * l.rem
+            border_w: 1.0
+            border: .Some(l.border)
+            bg: .Some(ui.Color.mix_srgb(l.background, l.muted, 0.15))
+            clip_children: true
+        })
+        v.col("rows", ui.Box { style }) { mut v => body(mut v) }
+    }
+}
+
+priv fn Look.setting(l: Look, mut v: ui.View<Msg>, at: u64, setting: Setting, width: f32, progress: Option<skylauncher.models.Progress>) {
+    let small = Words { size: 0.875, line: 1.4286 }
+    let inside = width - 2.0 * l.rem - 2.0
+    let of_buttons = -0.5 * l.rem
+    for button in setting.buttons { of_buttons += l.button_width(mut v, button) + 0.5 * l.rem }
+    // Beside each other as soon as the words have enough space.
+    let is_wide = inside >= 32.0 * l.rem
+    if at > 0 { l.line(mut v, "line $at") }
+    v.col_at("row", at, ui.Box { pad: ui.Insets.xy(l.rem, 0.875 * l.rem) }) { mut v =>
+        v.row("across", ui.Box { gap: 2.0 * l.rem, align: .Center }) { mut v =>
+            v.col("about", ui.Box { gap: 0.25 * l.rem }) { mut v =>
+                l.text(mut v, "title", setting.title, Words { face: ui.FACE_MEDIUM })
+                v.describe_heading()
+                if !std.text.is_empty(setting.description) { l.text(mut v, "description", setting.description, Words { color: .Some(l.muted_foreground), ..small }) }
+                for i in 0..setting.status.len() {
+                    let (words, color) = setting.status[i]
+                    l.text(mut v, "status $i", words, Words { color: .Some(color), ..small })
+                    v.describe_live_polite()
+                }
+                l.alert(mut v, "error", setting.error, small)
+                if !is_wide && !setting.buttons.is_empty() {
+                    l.space(mut v, "above", 0.5)
+                    l.buttons(mut v, "control", setting.buttons, inside, 0.5, .Start)
+                }
+            }
+            if is_wide && !setting.buttons.is_empty() {
+                v.col("beside", ui.Box { w: .Fixed { pt: of_buttons + 1.0 } }) { mut v => l.buttons(mut v, "control", setting.buttons, of_buttons + 1.0, 0.5, .End) }
+            }
+        }
+        if progress is .Some(now) { l.progress(mut v, now, inside) }
+    }
+}
+
+priv fn Look.progress(l: Look, mut v: ui.View<Msg>, now: skylauncher.models.Progress, width: f32) {
+    let words = if now.total > 0 { "Making pictures: ${now.done} of ${now.total}" } else { "Reading the game" }
+    let part: f32 = if now.total > 0 { now.done.to_f32() / now.total.to_f32() } else { 0.0 }
+    l.space(mut v, "above progress", 0.75)
+    v.col("progress", ui.Box { gap: 0.5 * l.rem }) { mut v =>
+        l.text(mut v, "words", words, Words { size: 0.875, line: 1.4286 })
+        let track = v.style(ui.Style { corners: .Capsule, bg: .Some(l.muted), clip_children: true })
+        let done = v.style(ui.Style { corners: .Capsule, bg: .Some(l.primary) })
+        v.row("track", ui.Box { style: track, h: .Fixed { pt: 0.375 * l.rem } }) { mut v =>
+            v.rect("done", ui.Box { style: done, w: .Fixed { pt: width * part }, h: .Fill })
+        }
+        v.describe_range(part, 0.0, 1.0)
+        v.describe_label(words)
+    }
+}
+
+/// A game and its switch. A click anywhere on the row turns it.
+priv fn Look.game_setting(l: Look, mut v: ui.View<Msg>, at: u64, s: State, game: skylauncher.games.PortalGame) {
+    if at > 0 { l.line(mut v, "line $at") }
+    let switch = v.id_at("row", at).child("switch")
+    let style = v.style(ui.Style { focus_for: switch, bg: .Some(ui.Color.clear()) })
+    v.row_at("row", at, ui.Box { style, gap: 2.0 * l.rem, align: .Center, pad: ui.Insets.xy(l.rem, 0.875 * l.rem) }) { mut v =>
+        v.on_click(if s.is_busy(.Games) { .Nothing } else { .Do { area: .Games, job: .SetPortalGame { id: game.id.clone(), uses_portal: !game.uses_portal } } })
+        v.describe_switch(game.uses_portal)
+        v.describe_label(game.name)
+        v.col("about", ui.Box { gap: 0.25 * l.rem }) { mut v =>
+            l.text(mut v, "title", game.name, Words { face: ui.FACE_MEDIUM })
+            if s.needs_restart(game) {
+                l.text(mut v, "restart", "Restart the game for this change to take effect.", Words { size: 0.875, line: 1.4286, color: .Some(l.warning) })
+                v.describe_live_polite()
+            }
+        }
+        l.switch(mut v, "switch", game.uses_portal)
+    }
+}
+
+priv fn dolphin_setting(l: Look, s: State) -> Setting {
+    let path = if s.dolphin is .Some(.Ready { path }) { path.clone() } else { "" }
+    .{
+        title: "Dolphin app"
+        description: "Your installation of Dolphin."
+        status: [(path, l.foreground)]
+        error: s.error(.Dolphin)
+        buttons: [
+            dolphin_opener(s, .Secondary, true)
+            .{ key: "change", label: "Change", msg: .Do { area: .Dolphin, job: .ChooseDolphin }, kind: .Secondary, is_small: true, is_off: s.is_busy(.Dolphin) }
+        ]
+    }
+}
+
+priv fn folder_setting(l: Look, s: State) -> Setting {
+    let is_off = s.is_busy(.Figures) || s.is_busy(.Exporting)
+    let status: Vec<(str, ui.Color)> = []
+    let (can_reset, has_usable) = (false, false)
+    match s.figures {
+        .None => ()
+        .Some(.Unavailable { folder }) => {
+            status.push(("$folder can't be opened. Reconnect its drive, or choose another folder.", l.destructive))
+            can_reset = true
+        }
+        .Some(.Ready { folder, is_default, figures }) => {
+            status.push((folder.clone(), l.foreground))
+            if s.notice(.Exporting) is .Some(notice) { status.push((notice.clone(), l.muted_foreground)) }
+            can_reset = !is_default
+            has_usable = figures.any({ it => it.usable })
+        }
+    }
+    let buttons: Vec<Button> = []
+    if can_reset { buttons.push(.{ key: "reset", label: "Use default", msg: .Do { area: .Figures, job: .ResetFolder }, kind: .Ghost, is_small: true, is_off }) }
+    if has_usable { buttons.push(.{ key: "export", label: "Export all", msg: .Do { area: .Exporting, job: .ExportAll }, kind: .Secondary, is_small: true, is_off }) }
+    buttons.push(.{ key: "change", label: "Change", msg: .Do { area: .Figures, job: .ChooseFolder }, kind: .Secondary, is_small: true, is_off })
+    let error = s.error(.Figures)
+    if error is .None { error = s.error(.Exporting) }
+    .{
+        title: "Figures folder"
+        description: "Where your .sky files are. Games save progress to them, so keep a backup."
+        status
+        error
+        buttons
+    }
+}
+
+/// Where the user makes pictures and 3D models of the figures from their own copy of the game.
+priv fn pictures_setting(l: Look, s: State) -> Setting {
+    let setting = Setting {
+        title: "Figure pictures and 3D models"
+        description: "Made from your copy of Spyro's Adventure."
+        error: s.error(.Models)
+    }
+    let .Some(status) = s.models else { return setting }
+    let is_made = !status.pictures.is_empty()
+    let has_game = status.games.any({ it => it.is_found })
+    let is_off = s.is_busy(.Models) || s.progress is .Some(_)
+    if s.progress is .None {
+        if !has_game && (!is_made || status.is_outdated) {
+            setting.status.push(("Spyro's Adventure isn't in Dolphin's game folders. Add its folder in Dolphin first.", l.foreground))
+        } else if is_made && status.is_outdated {
+            setting.status.push(("Make them again to get the 3D models that this version of Skylauncher can show.", l.foreground))
+        } else if is_made {
+            setting.status.push(("${status.pictures.len()} figures are ready.", l.foreground))
+        }
+    }
+    if has_game {
+        setting.buttons.push(.{
+            key: "make", label: if is_made { "Make them again" } else { "Make pictures" }
+            msg: .Do { area: .Models, job: .MakeModels }
+            kind: if is_made && !status.is_outdated { .Secondary } else { .Default }
+            is_small: true, is_off
+        })
+    }
+    if is_made {
+        setting.buttons.push(.{ key: "remove", label: "Remove pictures", msg: .Do { area: .Models, job: .RemoveModels }, kind: .Secondary, is_small: true, is_off })
+    }
+    setting
+}
+
+/// The portal's driver once it's there. The Portal screen explains it and installs it.
+priv fn driver_setting(l: Look, s: State) -> Setting {
+    let status: Vec<(str, ui.Color)> = []
+    let buttons: Vec<Button> = []
+    let is_ours = true
+    let error = s.error(.Driver)
+    let check = driver_button("check", "Check again", .CheckDriver, .Secondary, true, s)
+    match s.driver {
+        .None => if error is .Some(_) { buttons.push(check) }
+        .Some(.Unsupported) => ()
+        .Some(.NotInstalled) => {
+            status.push(("Not installed.", l.foreground))
+            buttons.push(.{ key: "set up", label: "Set up", msg: .Go(.Portal), is_small: true })
+        }
+        .Some(.Changing { change, step }) => status.push((describe_step(change, step), l.foreground))
+        .Some(.RestartNeeded { change }) => {
+            let words = if change is .Install {
+                "Installed. The portal will be ready after your PC restarts. Save your work first."
+            } else {
+                "Removed. Windows clears away the last of it when your PC restarts. Save your work first."
+            }
+            status.push((words, l.foreground))
+            buttons.push(driver_button("restart", "Restart now", .Restart, .Default, true, s))
+        }
+        .Some(.Ready { version, removable }) => {
+            is_ours = removable
+            status.push(("usbip-win2 $version is installed.", l.foreground))
+            if removable { buttons.push(driver_remover(true, s)) }
+        }
+        .Some(.Locked { version }) => status.push((
+            "usbip-win2 $version is installed. Another program on this PC has locked it, so Windows asks for permission each time you plug in the portal. Skylauncher leaves the driver and its lock as they are.",
+            l.foreground,
+        ))
+        .Some(.NotResponding { reason, removable, .. }) => {
+            is_ours = removable
+            let more = if removable { " If that doesn't help, remove it and set it up again." } else { "" }
+            status.push(("It isn't responding. Restart your PC, then check again.$more", l.destructive))
+            status.push((reason.clone(), l.foreground))
+            if s.checked_at is .Some(time) { status.push(("Checked again at $time. It still isn't responding.", l.foreground)) }
+            buttons.push(check)
+            if removable { buttons.push(driver_remover(true, s)) }
+        }
+    }
+    .{
+        title: "USB driver"
+        description: if is_ours {
+            "Lets games see the portal."
+        } else {
+            "Lets games see the portal. Installed by another program, so you can only remove it in Windows Settings."
+        }
+        status: move status
+        error
+        buttons: move buttons
+    }
+}

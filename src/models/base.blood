@@ -11,6 +11,28 @@ pub struct Base {
 @derive(Copy, Eq, Show)
 pub enum Element { Air, Earth, Fire, Water, Magic, Tech, Life, Undead }
 
+pub const ELEMENTS: [Element; 8] = [.Air, .Earth, .Fire, .Water, .Magic, .Tech, .Life, .Undead]
+
+pub fn Element.name(element: Element) -> str {
+    match element {
+        .Air => "Air"
+        .Earth => "Earth"
+        .Fire => "Fire"
+        .Water => "Water"
+        .Magic => "Magic"
+        .Tech => "Tech"
+        .Life => "Life"
+        .Undead => "Undead"
+    }
+}
+
+pub fn Element.named(name: str) -> Option<Element> {
+    for element in ELEMENTS {
+        if element.name() == name { return .Some(element) }
+    }
+    .None
+}
+
 @derive(Copy, Eq, Show)
 pub enum Plastic {
     SpyrosAdventure,

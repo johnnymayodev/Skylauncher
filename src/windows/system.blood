@@ -28,6 +28,20 @@ pub layer WindowsSystem: skylauncher.system.System needs { Kernel, User, Shell, 
         if program != 0 { Kernel.close(program) }
         true
     }
+    fn appearance() -> skylauncher.system.Appearance {
+        let animates: i32 = 1
+        let _ = User.setting(0x1042, 0, mut animates, 0)
+        let is_still = animates == 0
+        let .Some(key) = Key.open(.CurrentUser, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize") else { return .{ is_light: true, is_still } }
+        let is_light = (key.number("AppsUseLightTheme") ?? 1) != 0
+        key.close()
+        .{ is_light, is_still }
+    }
+    fn time() -> str {
+        let written = Vec.filled<u16>(64, 0)
+        let length = Kernel.time_text(0, 0, 0, 0, mut written.view_of_mut(), 64)
+        if length <= 1 { "" } else { narrow(written) }
+    }
 }
 
 priv fn user_folder(which: skylauncher.system.UserFolder) -> Option<str> needs { Kernel, Shell, Ole } {

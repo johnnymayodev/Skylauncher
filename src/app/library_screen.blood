@@ -1,0 +1,185 @@
+namespace skylauncher.app
+
+/// The game that's in front on the shelf: the one the user chose last, or else the first one
+/// that Dolphin has.
+pub fn State.shown_game(s: State, library: skylauncher.library.GameLibrary) -> skylauncher.library.LibraryGame {
+    if s.selected_game is .Some(id) {
+        for game in library.games { if game.id == id { return game.clone() } }
+    }
+    for game in library.games { if game.found { return game.clone() } }
+    library.games[0].clone()
+}
+
+/// How far the outline of a case goes out from it, with some space between them.
+priv const AROUND: f32 = 6.0
+
+/// Every Skylanders game for Wii on a shelf, with the ones that Dolphin has in color.
+pub fn Look.library_screen(l: Look, mut v: ui.View<Msg>, s: State, width: f32, height: f32) {
+    let .Some(library) = s.library else {
+        l.alert(mut v, "error", s.error(.Library), Words { line: 1.625 })
+        return
+    }
+    let game = s.shown_game(library)
+    v.col("library", ui.Box { min_h: height, justify: .SpaceBetween }) { mut v =>
+        // Puts the shelf in the middle of what's left.
+        v.spacer("top", .Fill, .Fixed { pt: 0.0 })
+        l.shelf(mut v, s, library, game.id, width)
+        v.col("game", ui.Box {}) { mut v =>
+            l.line(mut v, "line")
+            l.space(mut v, "above", 1.5)
+            l.game_details(mut v, s, library, game, width)
+        }
+    }
+}
+
+priv fn Look.shelf(l: Look, mut v: ui.View<Msg>, s: State, library: skylauncher.library.GameLibrary, selected: str, width: f32) {
+    // The outlines are in the space between the cases.
+    let gap = 1.25 * l.rem
+    let count = library.games.len().to_f32()
+    let sizes: Vec<f32> = []
+    let total = 0.0f32
+    for game in library.games {
+        // It grows as it comes to the front.
+        let size = v.spring("size ${game.id}", if game.id == selected { 1.0 } else { 0.0 }, motion.SETTLE)
+        sizes.push(size)
+        total += 1.0 + size * 0.8
+    }
+    // As wide as fits without the covers getting too tall for the window.
+    let most = (30.0 * l.rem).max((l.height - 17.0 * l.rem) * 2.4 + 5.0 * l.rem)
+    let shelf = if l.is_narrow { width } else { width.min(most) }
+    let widths: Vec<f32> = []
+    for size in sizes {
+        widths.push(if l.is_narrow {
+            (9.0 + size * 5.0) * l.rem
+        } else {
+            (shelf - gap * (count - 1.0)) * (1.0 + size * 0.8) / total
+        })
+    }
+    // In a narrow window they go on as many lines as they need.
+    v.col("shelf", ui.Box { pad: ui.Insets.xy(0.0, 1.5 * l.rem) }) { mut v =>
+        v.row("across", ui.Box { justify: .Center }) { mut v =>
+            v.col("fit", ui.Box { w: .Fixed { pt: shelf + AROUND * 2.0 } }) { mut v =>
+                if l.is_narrow {
+                    l.lines(mut v, "games", [each + AROUND * 2.0 for each in widths], shelf + AROUND * 2.0, gap - AROUND * 2.0, .Center) { mut v, i => l.game_case(mut v, s, library.games[i], library.games[i].id == selected, widths[i]) }
+                } else {
+                    v.row("games", ui.Box { gap: gap - AROUND * 2.0, align: .End }) { mut v =>
+                        for i in 0..widths.len() { l.game_case(mut v, s, library.games[i], library.games[i].id == selected, widths[i]) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn Look.game_case(l: Look, mut v: ui.View<Msg>, s: State, game: skylauncher.library.LibraryGame, is_selected: bool, width: f32) {
+    let height = width * 4.0 / 3.0
+    let outline = v.style(ui.Style {
+        radius: 0.25 * l.rem + AROUND
+        border_w: if is_selected { 3.0 } else { 2.0 }
+        border: .Some(if is_selected { l.foreground } else { ui.Color.clear() })
+        hover_border: .Some(if is_selected { l.foreground } else { l.muted_foreground })
+        pressed_border: .Some(if is_selected { l.foreground } else { ui.Color.clear() })
+        inherit_hover: true
+    })
+    let clear = v.style(ui.Style { radius: 0.25 * l.rem + AROUND, bg: .Some(ui.Color.clear()) })
+    v.stack(game.id, ui.Box { style: clear, w: .Fixed { pt: width + AROUND * 2.0 }, h: .Fixed { pt: height + AROUND * 2.0 } }) { mut v =>
+        v.on_click(.SelectGame(game.id.clone()))
+        v.describe_label(if game.found { game.name.clone() } else { "${game.name}, not in Dolphin" })
+        v.describe(if is_selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        v.rect("outline", ui.Box { style: outline, h: .Fill })
+        v.stack("inside", ui.Box { h: .Fill, pad: ui.Insets.all(AROUND) }) { mut v =>
+            let case = v.style(ui.Style {
+                radius: 0.25 * l.rem
+                border_w: 1.0
+                border: .Some(l.border)
+                bg: if game.found { .Some(l.muted) } else { .None }
+            })
+            v.rect("case", ui.Box { style: case, h: .Fill })
+            if s.pictures.find(if game.found { "cover/${game.id}" } else { "gray/${game.id}" }, width * l.scale) is .Some(picture) {
+                let style = v.style(ui.Style { radius: 0.25 * l.rem - 1.0, opacity: if game.found { 1.0 } else { l.faded(0.45) } })
+                v.stack("border", ui.Box { h: .Fill, pad: ui.Insets.all(1.0) }) { mut v => v.image_styled("cover", ui.Size.new(width - 2.0, height - 2.0), picture.id, style) }
+            } else {
+                v.col("name", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.all(width * 0.08) }) { mut v =>
+                    l.text(mut v, "words", game.name, Words {
+                        size: width * 0.105 / l.rem, line: 1.25, face: ui.FACE_SEMIBOLD
+                        color: .Some(if game.found { l.foreground } else { l.muted_foreground })
+                    })
+                }
+            }
+        }
+        v.decorative()
+    }
+}
+
+priv fn Look.game_details(l: Look, mut v: ui.View<Msg>, s: State, library: skylauncher.library.GameLibrary, game: skylauncher.library.LibraryGame, width: f32) {
+    let covers = s.is_busy(.Covers)
+    let buttons: Vec<Button> = []
+    if s.own_covers.contains(game.id) {
+        buttons.push(.{ key: "reset", label: "Reset cover", msg: .Do { area: .Covers, job: .ResetCover(game.id.clone()) }, kind: .Ghost, is_off: covers })
+    }
+    buttons.push(.{ key: "cover", label: "Change cover", msg: .Do { area: .Covers, job: .ChooseCover(game.id.clone()) }, kind: .Secondary, is_off: covers })
+    buttons.push(dolphin_opener(s, .Default, false))
+    let toggles: Option<skylauncher.games.PortalGame> = .None
+    if game.found && s.shows_games() && s.games is .Some(games) {
+        for each in games { if each.id == game.id { toggles = .Some(each.clone()) } }
+    }
+    let gap = 1.5 * l.rem
+    let of_buttons = -0.75 * l.rem
+    for button in buttons { of_buttons += l.button_width(mut v, button) + 0.75 * l.rem }
+    let of_toggle: f32 = if toggles is .Some(_) { v.measure_text("Use the portal", l.font(Words {})) + 4.0 * l.rem } else { 0.0 }
+    let beside = of_buttons + (if of_toggle > 0.0 { of_toggle + gap } else { 0.0 })
+    let is_beside = 17.0 * l.rem + gap + beside <= width
+    if is_beside {
+        v.row("details", ui.Box { gap, align: .Center }) { mut v =>
+            v.col("about", ui.Box {}) { mut v => l.about_game(mut v, s, library, game) }
+            if toggles is .Some(each) { l.portal_toggle(mut v, s, each, of_toggle) }
+            l.buttons(mut v, "buttons", buttons, of_buttons + 1.0, 0.75, .Start)
+        }
+        return
+    }
+    v.col("details", ui.Box { gap: l.rem }) { mut v =>
+        v.col("about", ui.Box {}) { mut v => l.about_game(mut v, s, library, game) }
+        if toggles is .Some(each) { l.portal_toggle(mut v, s, each, of_toggle) }
+        l.buttons(mut v, "buttons", buttons, width, 0.75, .Start)
+    }
+}
+
+priv fn Look.portal_toggle(l: Look, mut v: ui.View<Msg>, s: State, game: skylauncher.games.PortalGame, width: f32) {
+    let switch = v.scope_id().child("use").child("switch")
+    let style = v.style(ui.Style { focus_for: switch, bg: .Some(ui.Color.clear()), radius: 0.375 * l.rem })
+    v.row("use", ui.Box { style, w: .Fixed { pt: width }, gap: 0.75 * l.rem, align: .Center }) { mut v =>
+        v.on_click(if s.is_busy(.Games) { .Nothing } else { .Do { area: .Games, job: .SetPortalGame { id: game.id.clone(), uses_portal: !game.uses_portal } } })
+        v.describe_switch(game.uses_portal)
+        v.describe_label("Use the portal")
+        l.switch(mut v, "switch", game.uses_portal)
+        l.text(mut v, "label", "Use the portal", Words { hugs: true })
+        v.decorative()
+    }
+}
+
+priv fn Look.about_game(l: Look, mut v: ui.View<Msg>, s: State, library: skylauncher.library.GameLibrary, game: skylauncher.library.LibraryGame) {
+    let muted = Words { color: .Some(l.muted_foreground) }
+    l.text(mut v, "name", game.name, Words { size: 1.875, line: 1.2, face: ui.FACE_SEMIBOLD })
+    v.describe_heading()
+    l.space(mut v, "below name", 0.25)
+    if game.found {
+        l.text(mut v, "found", "In Dolphin", muted)
+    } else if library.folders.is_empty() {
+        l.text(mut v, "add", "To add your games, open Dolphin, double-click its empty game list, and choose the folder with your games.", muted)
+    } else {
+        let folders = [if library.unavailable.contains(folder) { "$folder (can't be opened)" } else { folder.clone() } for folder in library.folders]
+        l.text(mut v, "add", "Not in Dolphin's game folders: ${std.text.join(folders, ", ")}", muted)
+    }
+    // Only while it's open, when a folder that was just added can still be missing.
+    if !game.found && s.is_dolphin_open() {
+        l.text(mut v, "close", "Just added a folder in Dolphin? Its games show up here once you close Dolphin.", muted)
+    }
+    let areas: [Area; 4] = [.Library, .Dolphin, .Covers, .Games]
+    for area in areas {
+        if area is .Games && !s.shows_games() { continue }
+        if s.error(area) is .Some(error) {
+            l.space(mut v, "above ${area.place()}", 0.5)
+            l.alert(mut v, "error ${area.place()}", .Some(error.clone()), Words { line: 1.625 })
+        }
+    }
+}

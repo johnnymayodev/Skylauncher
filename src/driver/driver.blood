@@ -120,6 +120,7 @@ pub shareable service Computer {
     /// Waits until the driver is gone from the list of installed programs, and returns
     /// whether it went.
     fn wait_until_removed() -> bool;
+    fn restart() fails { skylauncher.Problem };
 }
 
 /// Hears which step a change has reached.

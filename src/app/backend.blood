@@ -1,0 +1,516 @@
+namespace skylauncher.app
+
+priv const DOWNLOAD_PAGE: str = "https://dolphin-emu.org/download/"
+/// What the app's folders are called. It's the ID that the app has always had, so that
+/// people keep their settings.
+priv const APP_ID: str = "com.skylauncher.desktop"
+
+/// Where the app keeps things.
+pub struct Folders {
+    /// Settings, figures and covers.
+    pub config: str
+    /// The pictures of whole figures. They're big and can be made again.
+    pub made: str
+    /// Things that can be deleted at any time.
+    pub cache: str
+}
+
+/// `config`, `local` and `cache` are the computer's own folders for each.
+pub fn Folders.within(config: str, local: str, cache: str) -> Folders {
+    .{
+        config: join(config, APP_ID)
+        made: join(join(local, APP_ID), "figures")
+        cache: join(cache, APP_ID)
+    }
+}
+
+priv fn join(folder: str, name: str) -> str { skylauncher.paths.join(folder, name) }
+
+/// Does the work, away from the window. Several jobs can run at once.
+pub struct Backend {
+    pub folders: Folders
+    pub platform: skylauncher.dolphin.Platform
+    /// Where Dolphin could be.
+    pub locations: skylauncher.dolphin.SearchLocations
+    /// Where its settings could be.
+    pub places: skylauncher.user_folder.Places
+    /// How many things can be worked on at once.
+    pub lanes: u64
+    pub lock: skylauncher.settings.SettingsLock
+    pub portal: skylauncher.portal.PortalService
+    pub driver: skylauncher.driver.DriverChange
+    pub models: skylauncher.models.FigureModels
+}
+
+pub fn Backend.new(
+    move folders: Folders,
+    move locations: skylauncher.dolphin.SearchLocations,
+    move places: skylauncher.user_folder.Places,
+    lanes: u64,
+) -> Backend {
+    .{
+        folders: move folders
+        platform: skylauncher.dolphin.Platform.current()
+        locations: move locations
+        places: move places
+        lanes
+        lock: skylauncher.settings.SettingsLock.new()
+        portal: skylauncher.portal.PortalService.new()
+        driver: skylauncher.driver.DriverChange.new()
+        models: skylauncher.models.FigureModels.new()
+    }
+}
+
+pub fn Backend.close(move backend: Backend) needs { std.sys.Net } {
+    let Backend { lock, portal, driver, models, .. } = move backend
+    lock.close()
+    portal.close()
+    driver.close()
+    models.close()
+}
+
+/// Finds the app's folders, and where Dolphin and its settings could be.
+pub fn Backend.of_computer(lanes: u64) -> Backend needs { skylauncher.system.System, std.sys.Env } {
+    let platform = skylauncher.dolphin.Platform.current()
+    let home = std.sys.home_dir()
+    let at_home = (home ?? ".").clone()
+    let config = match platform {
+        .Windows => std.sys.config_dir() ?? at_home.clone()
+        .MacOs => join(at_home, "Library/Application Support")
+        .Linux => std.sys.config_dir() ?? join(at_home, ".config")
+    }
+    let data = match platform {
+        .Windows | .MacOs => config.clone()
+        .Linux => std.sys.Env.var("XDG_DATA_HOME") ?? join(at_home, ".local/share")
+    }
+    let cache = match platform {
+        .Windows => std.sys.cache_dir() ?? at_home.clone()
+        .MacOs => join(at_home, "Library/Caches")
+        .Linux => std.sys.cache_dir() ?? join(at_home, ".cache")
+    }
+    let local = if platform is .Windows { cache.clone() } else { data.clone() }
+    let searched: Vec<str> = []
+    let kinds: [skylauncher.system.UserFolder; 3] = [.Downloads, .Desktop, .Documents]
+    for which in kinds {
+        if skylauncher.system.System.user_folder(which) is .Some(folder) { searched.push(folder.clone()) }
+    }
+    let of_dolphin = skylauncher.system.System.dolphin_places()
+    Backend.new(
+        Folders.within(config, local, cache),
+        skylauncher.dolphin.SearchLocations.for_platform(platform, home, searched),
+        skylauncher.user_folder.Places {
+            home: home.clone()
+            documents: skylauncher.system.System.user_folder(.Documents)
+            config: .Some(config.clone())
+            data: .Some(data.clone())
+            named: of_dolphin.named.clone()
+            beside_program: of_dolphin.beside_program
+        },
+        lanes,
+    )
+}
+
+pub fn Backend.settings(b: Backend) -> skylauncher.settings.Settings needs { std.sys.Fs } {
+    skylauncher.settings.Settings.load(b.folders.config)
+}
+
+priv fn Backend.dolphin(b: Backend) -> skylauncher.dolphin.DolphinStatus needs { std.sys.Fs } {
+    skylauncher.dolphin.DolphinStatus.resolve(b.settings().dolphin_path, b.platform, b.locations)
+}
+
+priv fn Backend.usable_dolphin(b: Backend) -> str needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let status = b.dolphin()
+    let .Some(path) = status.usable_path() else {
+        fail skylauncher.problem("Dolphin couldn't be found. Choose where it is first.")
+    }
+    path.clone()
+}
+
+priv fn Backend.save_dolphin(b: Backend, path: str) -> Event needs { std.sys.Fs } fails { skylauncher.Problem } {
+    b.lock.update(b.folders.config, { mut settings => settings.dolphin_path = .Some(path.clone()) })?
+    .Dolphin(.Ready(path.clone()))
+}
+
+/// Where this copy of Dolphin keeps its settings.
+priv fn Backend.user_folder(b: Backend, dolphin: str) -> skylauncher.user_folder.UserFolder needs { std.sys.Fs } fails { skylauncher.Problem } {
+    b.places.user_folder(dolphin, b.platform)?
+}
+
+priv fn Backend.covers(b: Backend) -> skylauncher.covers.OwnCovers { .{ folder: join(b.folders.config, "covers") } }
+
+priv fn Backend.figures(b: Backend) -> skylauncher.figures.FiguresFolder needs { std.sys.Fs } {
+    if b.settings().figures_folder is .Some(folder) { return .{ path: folder.clone(), is_default: false } }
+    .{ path: join(b.folders.config, "collection"), is_default: true }
+}
+
+/// The game's file, if Dolphin has it.
+priv fn Backend.disc(b: Backend, dolphin: str, game: str) -> Option<str> needs { std.sys.Fs } fails { skylauncher.Problem } {
+    skylauncher.library.find_game(b.user_folder(dolphin)?.dolphin_ini(), skylauncher.paths.parent(dolphin), game)?
+}
+
+priv fn Backend.model_discs(b: Backend, dolphin: str) -> Vec<skylauncher.models.GameDisc> needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let discs: Vec<skylauncher.models.GameDisc> = []
+    for game in skylauncher.models.GAMES {
+        if b.disc(dolphin, game)? is .Some(path) { discs.push(.{ game: game.clone(), path: path.clone() }) }
+    }
+    discs
+}
+
+/// Without Dolphin there are no games, but there may be pictures from before.
+pub fn Backend.model_status(b: Backend) -> skylauncher.models.ModelStatus needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    if (try b.usable_dolphin()) is .Ok(dolphin) && (try b.model_discs(dolphin)) is .Ok(discs) {
+        for disc in discs { found.push(disc.game.clone()) }
+    }
+    skylauncher.models.status(b.folders.made, found)
+}
+
+pub fn Backend.driver_status(b: Backend) -> skylauncher.driver.DriverStatus needs { skylauncher.driver.Computer, std.sys.Fs } {
+    if b.driver.status() is .Some(changing) { return changing.clone() }
+    let settings = b.settings()
+    skylauncher.driver.status(settings.driver_restart, settings.own_driver)
+}
+
+/// Asks the user for one thing. `None` if they close the dialog.
+priv fn choose_one(question: skylauncher.system.Question) -> Option<str> needs { skylauncher.system.System } fails { skylauncher.Problem } {
+    let chosen = skylauncher.system.System.choose(question)?
+    if chosen.is_empty() { .None } else { .Some(chosen[0].clone()) }
+}
+
+/// Figures come and go while the app is open.
+priv fn check_there(path: str) needs { std.sys.Fs } fails { skylauncher.Problem } {
+    if !skylauncher.paths.is_file(path) { fail skylauncher.problem("That figure is no longer in your figures folder.") }
+}
+
+pub fn Backend.run(b: Backend, job: Job) -> Event needs {
+    skylauncher.system.System,
+    skylauncher.driver.Computer,
+    skylauncher.portal.Socket,
+    skylauncher.assets.Embedded,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Threads,
+    std.tasks.Tasks,
+} fails { skylauncher.Problem } {
+    match job {
+        .LookForDolphin => .Dolphin(b.dolphin())
+        .UseDetected => {
+            let status = b.dolphin()
+            if status.usable_path() is .Some(path) { return b.save_dolphin(path)? }
+            .Dolphin(move status)
+        }
+        .ChooseDolphin => b.choose_dolphin()?
+        .OpenDolphin => {
+            skylauncher.dolphin.open(b.usable_dolphin()?, b.platform)?
+            .Opened
+        }
+        .OpenDownloadPage => {
+            if !skylauncher.system.System.open_page(DOWNLOAD_PAGE) {
+                fail skylauncher.problem("Your browser couldn't be opened. Go to $DOWNLOAD_PAGE to get Dolphin.")
+            }
+            .Done
+        }
+        .Watch => .Watched { running: skylauncher.dolphin.running(), appearance: skylauncher.system.System.appearance() }
+        .RememberGame(game) => {
+            b.lock.update(b.folders.config, { mut settings => settings.last_game = .Some(game.clone()) })?
+            .Done
+        }
+
+        .LookAtDriver => .Driver(b.driver_status())
+        .CheckDriver => {
+            let status = b.driver_status()
+            .CheckedDriver { status: move status, time: skylauncher.system.System.time() }
+        }
+        .InstallDriver => b.change_driver(.Install)?
+        .RemoveDriver => {
+            let was_connected = b.portal.is_connected()
+            b.portal.disconnect()
+            let result = try b.change_driver(.Remove)
+            if result.is_err() && was_connected { b.portal.connect(.None) }
+            result?
+        }
+        .Restart => {
+            if !(b.driver_status() is .RestartNeeded { .. }) { fail skylauncher.problem("Your PC doesn't need a restart.") }
+            skylauncher.driver.Computer.restart()?
+            .Done
+        }
+
+        .PlugInAtStart => {
+            // Anything else would only fail, or need a permission prompt.
+            if !b.settings().portal_unplugged && b.driver_status() is .Ready { .. } { b.portal.connect(.None) }
+            .Portal(b.portal.state())
+        }
+        .PlugIn => {
+            b.set_unplugged(false)?
+            // Without a window of its own, the prompt still shows in front of everything.
+            b.portal.connect(.Some(skylauncher.system.own_window() ?? 0))
+            .Portal(b.portal.state())
+        }
+        .Unplug => {
+            b.portal.disconnect()
+            b.set_unplugged(true)?
+            .Portal(b.portal.state())
+        }
+        .Place(path) => {
+            check_there(path)?
+            b.portal.place(path)?
+            .Portal(b.portal.state())
+        }
+        .Swap { slot, path } => {
+            check_there(path)?
+            b.portal.swap(slot, path)?
+            .Portal(b.portal.state())
+        }
+        .TakeOff(slot) => {
+            b.portal.remove(slot)?
+            .Portal(b.portal.state())
+        }
+
+        .LookAtGames => {
+            let dolphin = b.usable_dolphin()?
+            .Library(skylauncher.library.GameLibrary.look(b.user_folder(dolphin)?.dolphin_ini(), skylauncher.paths.parent(dolphin))?)
+        }
+        .LoadCovers => b.all_covers()
+        .ChooseCover(game) => {
+            let question = skylauncher.system.Question {
+                title: "Choose a cover"
+                wanted: .File
+                kind: "Pictures"
+                extensions: [it.clone() for it in skylauncher.covers.EXTENSIONS]
+            }
+            let .Some(path) = choose_one(question)? else { return .Done }
+            let file = b.covers().choose(game, path)?
+            .Cover { game: game.clone(), is_own: true, sizes: cover_sizes(game, file) }
+        }
+        .ResetCover(game) => {
+            b.covers().reset(game)?
+            .Cover { game: game.clone(), is_own: false, sizes: cover_sizes(game, built_in_cover(game)) }
+        }
+        .LookAtPortalGames => .PortalGames(b.game_settings()?.games()?)
+        .SetPortalGame { id, uses_portal } => {
+            let settings = b.game_settings()?
+            settings.set(id, uses_portal)?
+            .PortalGames(settings.games()?)
+        }
+
+        .LookAtFigures => .Figures(b.figures().look())
+        .Create(character) => {
+            let folder = b.figures()
+            let created = folder.create(character)?
+            .Created { library: folder.look(), name: created.name.clone() }
+        }
+        .Import => {
+            let question = skylauncher.system.Question { title: "Import figure files", wanted: .Files, kind: "Figure files", extensions: ["sky"] }
+            let chosen = skylauncher.system.System.choose(question)?
+            if chosen.is_empty() { return .Done }
+            let folder = b.figures()
+            let result = folder.import(chosen)?
+            .Imported { library: folder.look(), result: move result }
+        }
+        .Delete { path, name } => {
+            check_there(path)?
+            // Otherwise a game could save over the deleted file.
+            if b.portal.has_figure(path) { fail skylauncher.problem("Remove this figure from the portal first.") }
+            skylauncher.figures.delete(path)?
+            .Deleted { library: b.figures().look(), name: name.clone() }
+        }
+        .Export(path) => {
+            check_there(path)?
+            let name = "${skylauncher.paths.stem(path)}.sky"
+            let question = skylauncher.system.Question { title: "Export figure", wanted: .NewFile(name), kind: "Figure files", extensions: ["sky"] }
+            let .Some(chosen) = choose_one(question)? else { return .Done }
+            .Exported(skylauncher.figures.export_file(path, chosen)?)
+        }
+        .ExportAll => {
+            let folder = b.figures()
+            let .Some(chosen) = choose_one(.{ title: "Export all figures", wanted: .Folder })? else { return .Done }
+            .ExportedAll(folder.export_all(chosen)?)
+        }
+        .ChooseFolder => {
+            let .Some(chosen) = choose_one(.{ title: "Choose your figures folder", wanted: .Folder })? else { return .Done }
+            b.lock.update(b.folders.config, { mut settings => settings.figures_folder = .Some(chosen.clone()) })?
+            .Figures(b.figures().look())
+        }
+        .ResetFolder => {
+            b.lock.update(b.folders.config, { mut settings => settings.figures_folder = .None })?
+            .Figures(b.figures().look())
+        }
+
+        .LookAtPortraits => {
+            let dolphin = b.usable_dolphin()?
+            let .Some(disc) = b.disc(dolphin, skylauncher.pictures.GAME)? else { return .Portraits([]) }
+            .Portraits(skylauncher.pictures.of_disc(disc, dolphin, join(b.folders.cache, "pictures")))
+        }
+        .LookAtModels => .Models(b.model_status())
+        .MakeModels => {
+            let dolphin = b.usable_dolphin()?
+            let discs = b.model_discs(dolphin)?
+            let temporary = b.work_folder()
+            b.models.make(discs, dolphin, b.folders.made, temporary, skylauncher.system.System.free_space(temporary), b.lanes)?
+            .Models(b.model_status())
+        }
+        .RemoveModels => {
+            b.models.remove(b.folders.made)?
+            .Models(b.model_status())
+        }
+
+        .LoadPicture(model) => {
+            let whole = b.made_picture(model)
+            let outline: Option<Picture> = .None
+            if whole is .Some(it) { outline = .Some(it.outline()) }
+            .Loaded([sizes("figure/$model", move whole), sizes("outline/$model", move outline)])
+        }
+        .LoadPortal => {
+            let shapes = skylauncher.scene.load(skylauncher.assets.read(skylauncher.assets.PORTAL)) catch {
+                skylauncher.scene.BadModel { .. } => fail skylauncher.problem("The portal's 3D model couldn't be loaded.")
+            }
+            .PortalLoaded(move shapes)
+        }
+        .LoadModel(file) => {
+            let model: Option<skylauncher.scene.Model> = .None
+            if (try std.sys.Fs.read(join(b.folders.made, "${file.model}.glb"))) is .Ok(bytes) { model = (try skylauncher.scene.Model.read(bytes)).ok() }
+            .ModelLoaded { name: file.name.clone(), model: move model }
+        }
+        .LoadBase(name) => {
+            let base: Option<skylauncher.scene.Base> = .None
+            if skylauncher.models.Element.named(name) is .Some(element) {
+                base = (try skylauncher.scene.Base.read(skylauncher.assets.read(skylauncher.assets.base(element)))).ok()
+            }
+            .BaseLoaded { name: name.clone(), base: move base }
+        }
+        .LoadFlat { name, flat } => .FlatLoaded { name: name.clone(), picture: b.flat(flat) }
+        .LoadPortalPicture(look) => {
+            let picture = Picture.read(skylauncher.assets.read(skylauncher.assets.portal(look, false)))
+            let light = Picture.read(skylauncher.assets.read(skylauncher.assets.portal(look, true)))
+            if move picture is .Some(it) && move light is .Some(lit) {
+                return .PortalPicture { look, picture: move it, light: move lit }
+            }
+            .Done
+        }
+    }
+}
+
+priv fn Backend.choose_dolphin(b: Backend) -> Event needs { skylauncher.system.System, std.sys.Fs } fails { skylauncher.Problem } {
+    let question = match b.platform {
+        .Windows => skylauncher.system.Question { title: "Choose Dolphin", wanted: .File, kind: "Dolphin.exe", extensions: ["exe"] }
+        .MacOs => skylauncher.system.Question { title: "Choose Dolphin", wanted: .File, kind: "Dolphin.app", extensions: ["app"] }
+        .Linux => skylauncher.system.Question { title: "Choose Dolphin", wanted: .File }
+    }
+    let .Some(path) = choose_one(question)? else { return .Done }
+    if skylauncher.dolphin.problem_with(path, b.platform) is .Some(wrong) { fail skylauncher.problem(wrong.explain()) }
+    b.save_dolphin(path)?
+}
+
+priv fn Backend.set_unplugged(b: Backend, unplugged: bool) needs { std.sys.Fs } fails { skylauncher.Problem } {
+    b.lock.update(b.folders.config, { mut settings => settings.portal_unplugged = unplugged })?
+}
+
+priv fn Backend.change_driver(b: Backend, change: skylauncher.driver.Change) -> Event needs {
+    skylauncher.driver.Computer,
+    std.sys.Fs,
+} fails { skylauncher.Problem } {
+    b.driver.begin(change, if change is .Install { .Downloading } else { .Approval })?
+    let result = try b.make_driver_change(change)
+    b.driver.end()
+    result?
+    .Driver(b.driver_status())
+}
+
+priv fn Backend.make_driver_change(b: Backend, change: skylauncher.driver.Change) needs {
+    skylauncher.driver.Computer,
+    std.sys.Fs,
+} fails { skylauncher.Problem } {
+    let pending = provide { skylauncher.driver.ProgressOf(b.driver) } {
+        match change {
+            .Install => skylauncher.driver.install()?
+            .Remove => skylauncher.driver.remove(b.settings().own_driver)?
+        }
+    }
+    // What's there now is Skylauncher's own, or nothing after a removal.
+    let own: Option<u64> = .None
+    if skylauncher.driver.Computer.installed() is .Some(installed) { own = .Some(installed.recorded_at) }
+    b.lock.update(b.folders.config, { mut settings =>
+        settings.driver_restart = .Some(pending)
+        settings.own_driver = own
+    })?
+}
+
+priv fn Backend.game_settings(b: Backend) -> skylauncher.games.GameSettings needs { std.sys.Fs } fails { skylauncher.Problem } {
+    skylauncher.games.GameSettings.open(b.user_folder(b.usable_dolphin()?)?)?
+}
+
+priv fn Backend.work_folder(b: Backend) -> str { join(b.folders.cache, "models") }
+
+/// Deletes what's left if Skylauncher was closed while it made pictures.
+pub fn Backend.clean_up(b: Backend) needs { std.sys.Fs } { std.sys.Fs.remove_tree(b.work_folder()) ?? () }
+
+priv fn built_in_cover(game: str) -> Vec<u8> needs { skylauncher.assets.Embedded } {
+    let .Some(index) = skylauncher.assets.cover(game) else { return [] }
+    skylauncher.assets.read(index)
+}
+
+/// The usual one, and one without colors for when the game isn't there.
+priv fn cover_sizes(game: str, file: Vec<u8>) -> Vec<Sizes> {
+    let picture: Option<Picture> = .None
+    if Picture.read(file) is .Some(it) { picture = .Some(it.cut_to(3, 4)) }
+    let gray: Option<Picture> = .None
+    if picture is .Some(it) { gray = .Some(it.gray()) }
+    [sizes("cover/$game", move picture), sizes("gray/$game", move gray)]
+}
+
+priv fn Backend.all_covers(b: Backend) -> Event needs { skylauncher.assets.Embedded, std.sys.Fs, std.tasks.Tasks } {
+    let own = b.covers().all()
+    let files: Vec<(str, Vec<u8>)> = []
+    for game in skylauncher.games.all() {
+        let file: Vec<u8> = []
+        for cover in own { if cover.game == game.id { file = cover.picture.clone() } }
+        if file.is_empty() { file = built_in_cover(game.id) }
+        files.push((game.id.clone(), move file))
+    }
+    let made = std.tasks.par_map_dynamic(files, 1, { it => cover_sizes(it.0, it.1) })
+    let covers: Vec<Sizes> = []
+    while move made.try_pop() is .Some(each) { covers.append_move(move each) }
+    .Covers { own: [cover.game.clone() for cover in own], covers: move covers }
+}
+
+priv fn Backend.made_picture(b: Backend, model: str) -> Option<Picture> needs { std.sys.Fs } {
+    let .Ok(file) = try std.sys.Fs.read(join(b.folders.made, "$model.png")) else { return .None }
+    Picture.read(file)
+}
+
+/// How a figure without a model looks on the portal.
+priv fn Backend.flat(b: Backend, flat: Flat) -> skylauncher.scene.Texture needs { std.sys.Fs } {
+    match flat {
+        .Whole(model) => match b.made_picture(model) {
+            .Some(picture) => skylauncher.scene.whole_picture(picture.pixels, picture.width, picture.height)
+            .None => skylauncher.scene.round_picture(.Nothing)
+        }
+        .Portrait(pixels) => skylauncher.scene.round_picture(.Portrait { pixels: pixels.clone(), side: skylauncher.pictures.SIDE })
+        .Letters(initials) => skylauncher.scene.round_picture(match initials_picture(initials) {
+            .Some(letters) => .Letters(letters.clone())
+            .None => .Nothing
+        })
+        .Nothing => skylauncher.scene.round_picture(.Nothing)
+    }
+}
+
+/// The computer's own fonts that look like the app's text.
+priv const FONTS: [str; 6] = [
+    "C:/Windows/Fonts/seguisb.ttf"
+    "C:/Windows/Fonts/segoeuib.ttf"
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf"
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf"
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
+]
+
+priv fn initials_picture(initials: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    for font in FONTS {
+        if (try std.sys.Fs.read(font)) is .Ok(file) && skylauncher.scene.letters(initials, file) is .Some(letters) { return .Some(letters.clone()) }
+    }
+    .None
+}
