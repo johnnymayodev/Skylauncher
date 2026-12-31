@@ -50,7 +50,28 @@ pub fn SettingsLock.update(lock: SettingsLock, config: str, change: (mut Setting
 
 pub fn Settings.save(settings: Settings, config: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(config)?
-    let json = std.json.format_pretty(std.json.encode(settings)) ?? "{}"
+    let file = skylauncher.paths.join(config, FILE_NAME)
+    let saved = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => [] }
+    let known = std.json.encode(settings)
+    let all = with_unknown(known, saved) catch { std.json.Bad { .. } => known }
+    let json = std.json.format_pretty(all) ?? "{}"
     // Writes beside the real file and swaps it in, so a crash can't leave half a file.
-    std.sys.Fs.write_atomic(skylauncher.paths.join(config, FILE_NAME), json)?
+    std.sys.Fs.write_atomic(file, json)?
+}
+
+/// Adds the saved settings that this version doesn't know. The Tauri version uses the same
+/// file and gets new settings first, so without this they'd be lost here.
+priv fn with_unknown(known: str, saved: [u8]) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(known)
+    let mine = std.json.Cursor.new(bytes.view_of())
+    let fields = std.json.Cursor.new(saved)
+    let all = std.text.strip_suffix(known, "}") ?? known
+    while fields.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if mine.get_field(key)? is .None {
+            let value = std.text.from_utf8_lossy(field.value.raw()?)
+            all = "$all,${std.json.encode(key)}:$value"
+        }
+    }
+    "$all}"
 }

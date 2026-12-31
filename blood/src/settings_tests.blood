@@ -53,3 +53,17 @@ test "settings from before Skylauncher was rewritten are kept" {
         assert std.sys.Fs.read_text(file)? == std.text.replace(old, "\n}", ",\n  \"lastGame\": null\n}")
     }
 }
+
+test "settings from a newer Tauri version are kept" {
+    provide { std.sys.MemFs } {
+        let lock = SettingsLock.new()
+        defer SettingsLock.close(move lock)
+        std.sys.Fs.make_dir_all("/config")?
+        let file = skylauncher.paths.join("/config", FILE_NAME)
+        std.sys.write_text(file, "{\"theme\": {\"name\": \"a, \\\"b\\\"}\", \"sizes\": [1, 2]}, \"dolphinPath\": \"here\", \"volume\": 0.5, \"none\": null}")?
+        lock.update("/config") { mut settings => settings.portal_unplugged = true }?
+        lock.update("/config") { mut settings => settings.dolphin_path = .Some("there") }?
+        assert Settings.load("/config") == Settings { dolphin_path: .Some("there"), portal_unplugged: true }
+        assert std.sys.Fs.read_text(file)? == "{\n  \"dolphinPath\": \"there\",\n  \"figuresFolder\": null,\n  \"portalUnplugged\": true,\n  \"driverRestart\": null,\n  \"ownDriver\": null,\n  \"lastGame\": null,\n  \"theme\": {\n    \"name\": \"a, \\\"b\\\"}\",\n    \"sizes\": [\n      1,\n      2\n    ]\n  },\n  \"volume\": 0.5,\n  \"none\": null\n}"
+    }
+}
