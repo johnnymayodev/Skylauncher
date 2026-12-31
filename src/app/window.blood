@@ -6,6 +6,8 @@ priv const WATCH_INTERVAL: f64 = 1.0
 /// it stops moving.
 priv const FRAME_TIME: f64 = 0.012
 priv const LEAST_SHARP: f32 = 0.6
+/// How long it has to be still before it's sharp again, in seconds.
+priv const REST: f64 = 0.1
 
 /// Shows the window until the user closes it.
 pub fn show(backend: Backend) needs {
@@ -107,6 +109,8 @@ priv struct Shown {
     sharp: f32
     /// Whether the last frame was less sharp than the window can show.
     is_rough: bool
+    /// When the 3D portal last moved.
+    moved: f64
     /// The last control with keyboard focus.
     focused: ui.Id
     /// Whether the keyboard was used last, which is when to show where its focus is.
@@ -126,7 +130,7 @@ priv fn run_window(
     defer sh.close()
     let _ = sh.set_min_size(360.0, 420.0)
     let w = ui.Scene.new<Msg>(1100.0, 720.0)
-    let shown = Shown { slot: ui.ExternalSlot.new(1), pixels: [], sharp: 1.0, is_rough: false, focused: ui.Id.none(), by_keyboard: false, is_light: false }
+    let shown = Shown { slot: ui.ExternalSlot.new(1), pixels: [], sharp: 1.0, is_rough: false, moved: 0.0, focused: ui.Id.none(), by_keyboard: false, is_light: false }
     let ev = Vec.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let start = std.perf.now_ns()
     let (last, watched) = (0.0f64, 0.0f64)
@@ -166,7 +170,7 @@ priv fn run_window(
         after_drawing(mut w, mut s, shown.by_keyboard)
         shown.reveal(mut w)
 
-        let wait: u64 = if is_moving || w.wants_frame() || !s.arrived.is_empty() { 0 } else if s.is_working() { 30 } else { 100 }
+        let wait: u64 = if is_moving || w.wants_frame() || !s.arrived.is_empty() { 0 } else if s.is_working() || shown.is_rough { 30 } else { 100 }
         let count = sh.poll_window(wait, mut ev.view_of_mut(), mut w, ui.OutlineText {})
         for i in 0..count {
             let event = ev[i]
@@ -247,8 +251,12 @@ priv fn draw_stage(mut sh: ui.Window, mut s: State, mut shown: Shown, passed: f3
     if !s.stage.is_open || s.flat_portal() is .Some(_) || area.w < 1.0 || area.h < 1.0 { return false }
     let .Some(slot) = shown.slot else { return false }
     let is_light = s.appearance.is_light
-    let is_moving = s.stage.stage.advance(passed)
-    if !is_moving && !s.stage.stage.is_changed && !shown.is_rough && shown.is_light == is_light && s.stage.picture is .Some(_) && fits(s, area, 1.0) { return false }
+    // It also moves when the user turns it.
+    let is_moving = s.stage.stage.advance(passed) || s.stage.stage.is_changed
+    if is_moving { shown.moved = s.now }
+    // The user can turn it again right away, so it isn't sharp again right away either.
+    if !is_moving && shown.is_rough && s.now - shown.moved < REST { return false }
+    if !is_moving && !shown.is_rough && shown.is_light == is_light && s.stage.picture is .Some(_) && fits(s, area, 1.0) { return false }
     let sharp = if is_moving { shown.sharp } else { 1.0 }
     if !fits(s, area, sharp) {
         let (width, height) = canvas_size(s, area, sharp)
@@ -264,8 +272,7 @@ priv fn draw_stage(mut sh: ui.Window, mut s: State, mut shown: Shown, passed: f3
     shown.is_rough = sharp < 1.0
     shown.is_light = is_light
     if sh.upload_external(slot, shown.pixels, s.stage.canvas.width, s.stage.canvas.height, .Rgba8) { s.stage.picture = .Some(ui.ImageId.external(slot)) }
-    // One more frame makes it sharp again.
-    true
+    is_moving
 }
 
 priv fn canvas_size(s: State, area: ui.Rect, sharp: f32) -> (u64, u64) {
