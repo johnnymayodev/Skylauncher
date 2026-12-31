@@ -66,6 +66,7 @@ pub struct Base {
 }
 
 /// A model of which the shapes are in `Stage.shapes`, from the first to before the second.
+@derive(Copy)
 priv struct Known<T> { about: T, from: u64, to: u64 }
 
 @derive(Copy)
@@ -410,6 +411,7 @@ priv fn Stage.arrange(mut s: Stage) {
 }
 
 /// One number on its way to another, and whether it's still moving.
+@derive(Copy)
 priv struct Moving { seconds: f32, is_still: bool, any: bool }
 
 priv fn Moving.closer(mut m: Moving, now: f32, goal: f32, speed: f32, done: f32) -> f32 {

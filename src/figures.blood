@@ -50,9 +50,11 @@ pub struct ImportedFigures {
 
 pub fn FiguresFolder.look(folder: FiguresFolder) -> FigureLibrary needs { std.sys.Fs } {
     let paths: Vec<str> = []
-    try { skylauncher.files.find(folder.path, MAX_DEPTH, ["sky"], mut paths)? } catch {
-        std.sys.IoError { kind: .NotFound, .. } if folder.is_default => ()
-        std.sys.IoError { .. } => return .Unavailable { folder: folder.path.clone() }
+    match try skylauncher.files.find(folder.path, MAX_DEPTH, ["sky"], mut paths) {
+        .Ok(()) => ()
+        // Skylauncher's own folder is only made when there's something to put in it.
+        .Err(std.sys.IoError { kind: .NotFound, .. }) if folder.is_default => ()
+        .Err(_) => return .Unavailable { folder: folder.path.clone() }
     }
     paths.sort_by_key({ path => "${std.text.lower(skylauncher.paths.stem(path))}\0$path" })
     .Ready {
@@ -156,9 +158,9 @@ priv fn real_path(path: str) -> Option<str> needs { std.sys.Fs } {
 
 /// Permanently deletes a figure's file.
 pub fn delete(path: str) needs { std.sys.Fs } fails { skylauncher.Problem } {
-    std.sys.Fs.remove(path) catch {
-        std.sys.IoError { kind: .NotFound, .. } => ()
-        error => fail skylauncher.problem("The figure couldn't be removed: ${skylauncher.reason(error)}")
+    match try std.sys.Fs.remove(path) {
+        .Ok(()) | .Err(std.sys.IoError { kind: .NotFound, .. }) => ()
+        .Err(error) => fail skylauncher.problem("The figure couldn't be removed: ${skylauncher.reason(error)}")
     }
 }
 

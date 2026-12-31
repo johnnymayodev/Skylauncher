@@ -129,6 +129,7 @@ priv fn bring_to_front(mut last: [u64; 4], which: u64) {
 }
 
 /// Reads bits, each with a chance that adapts to what came before.
+@derive(Copy)
 priv struct Bits {
     data: [u8]
     at: u64

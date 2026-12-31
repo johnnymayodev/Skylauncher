@@ -350,6 +350,7 @@ priv const BONES: u8 = 8
 priv const END: u8 = 0x2C
 
 /// One value that every corner has.
+@derive(Copy)
 priv struct Value {
     format: u8
     stream: u8

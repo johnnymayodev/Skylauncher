@@ -47,9 +47,9 @@ pub fn OwnCovers.choose(covers: OwnCovers, id: str, path: str) -> Vec<u8> needs 
 /// Goes back to the cover in the app.
 pub fn OwnCovers.reset(covers: OwnCovers, id: str) needs { std.sys.Fs } fails { skylauncher.Problem } {
     check_known(id)?
-    std.sys.Fs.remove(skylauncher.paths.join(covers.folder, id)) catch {
-        std.sys.IoError { kind: .NotFound, .. } => ()
-        error => fail skylauncher.problem("Your cover couldn't be removed: ${skylauncher.reason(error)}")
+    match try std.sys.Fs.remove(skylauncher.paths.join(covers.folder, id)) {
+        .Ok(()) | .Err(std.sys.IoError { kind: .NotFound, .. }) => ()
+        .Err(error) => fail skylauncher.problem("Your cover couldn't be removed: ${skylauncher.reason(error)}")
     }
 }
 

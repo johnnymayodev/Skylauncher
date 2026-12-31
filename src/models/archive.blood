@@ -15,6 +15,7 @@ priv const STORED: u32 = 0xFFFF_FFFF
 priv const PACKED: u16 = 0x8000
 
 /// What differs between the games.
+@derive(Copy)
 priv struct Layout {
     header: u64
     /// How long the description of each file is, and where its parts are.

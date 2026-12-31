@@ -118,7 +118,7 @@ priv struct Shown {
 priv fn run_window(
     backend: Backend, lanes: Lanes, answers: std.sync.Channel<Answer>,
     states: std.sync.Channel<skylauncher.portal.PortalState>,
-) -> bool needs { ui.WindowHost, skylauncher.system.System, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+) -> bool needs { ui.WindowHost, skylauncher.system.System, std.sys.Fs, std.tasks.Tasks } {
     let s = State.new(backend.settings().last_game)
     s.appearance = skylauncher.system.System.appearance()
     let sh = ui.Window.open(1100.0, 720.0, "Skylauncher", theme_of(s.appearance), ui.SurfaceMode.Standard {})

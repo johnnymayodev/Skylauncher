@@ -143,6 +143,7 @@ pub fn Canvas.new(width: u64, height: u64) -> Canvas {
 }
 
 @inline
+@overflow(wrap)
 priv fn rows_in(strip: u64, height: u64) -> u64 { std.num.min(ROWS, height - strip * ROWS) }
 
 /// Draws everything into the canvas, which has to be as big as the setting says.
@@ -486,6 +487,7 @@ priv struct Ready {
 }
 
 @inline
+@overflow(wrap)
 priv fn dye_of(dyes: [u8], corner: u64) -> simd<f32, 4> {
     std.simd.f32x4.from_array([dyes[corner * 4].to_f32(), dyes[corner * 4 + 1].to_f32(), dyes[corner * 4 + 2].to_f32(), dyes[corner * 4 + 3].to_f32()]) * std.simd.f32x4.splat(1.0 / 255.0)
 }
@@ -636,9 +638,9 @@ priv fn shade(r: Ready, item: Item, shape: Shape, x: f32, y: f32, s: Setting) ->
     // The shadows are just above it, so they're in front of only what's below them.
     if s.shadows.len() > 0 && at[1] < s.shadows[0].y {
         let part = (s.shadows[0].y - s.eye[1]) / (at[1] - s.eye[1])
-        let (x, z) = (at[0] * part, s.eye[2] + (at[2] - s.eye[2]) * part)
+        let (across, away) = (at[0] * part, s.eye[2] + (at[2] - s.eye[2]) * part)
         let left = 1.0f32
-        for shadow in s.shadows { left *= 1.0 - darkness(shadow, x, z) }
+        for shadow in s.shadows { left *= 1.0 - darkness(shadow, across, away) }
         for k in 0..3 { shown[k] = shown[k].min(1.0) * left }
     }
     shown

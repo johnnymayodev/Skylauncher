@@ -9,16 +9,16 @@ priv struct GlbAsset { generator: str, version: str }
 @derive(std.Json)
 priv struct GlbScene { nodes: Vec<u64> }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct GlbNode { mesh: u64 }
 
 @derive(std.Json)
 priv struct GlbMesh { primitives: Vec<GlbShape> }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct GlbShape { attributes: GlbAttributes, indices: u64, material: u64 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 @std.Json(rename_all: "SCREAMING_SNAKE_CASE")
 priv struct GlbAttributes { normal: u64, position: u64, texcoord_0: u64 }
 
@@ -35,21 +35,21 @@ priv struct GlbMaterial {
 @std.Json(rename_all: "camelCase")
 priv struct GlbColor { base_color_factor: Vec<f64>, base_color_texture: GlbIndex, metallic_factor: f64 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct GlbIndex { index: u64 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct GlbTexture { source: u64 }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct GlbImage { buffer_view: u64, mime_type: str }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct GlbBuffer { byte_length: u64 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct GlbView { buffer: u64, byte_length: u64, byte_offset: u64 }
 

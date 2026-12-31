@@ -24,6 +24,7 @@ pub struct Scene {
 }
 
 /// One of the file's lists, by a number in older files and by letters in newer ones.
+@derive(Copy)
 priv struct List {
     key: u32
     count: u64

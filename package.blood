@@ -2,6 +2,7 @@ Package {
     name: "skylauncher"
     entry: "skylauncher.main"
     toolchain: "0.0.28"
+    version: "0.1.0"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
@@ -39,6 +40,7 @@ Package {
             "skylauncher_asset_*"
         ]
         common: Link { c_sources: ["src/assets/assets.c"], c_flags: ["-std=c23"] }
-        windows: Link { libs: ["advapi32", "bcrypt", "cfgmgr32", "ole32", "shell32", "user32", "wintrust"] }
+        windows: Link { libs: ["advapi32", "bcrypt", "cfgmgr32", "ole32", "shell32", "user32", "wintrust"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
+    windows: Windows { icon: "src/assets/icon.ico", product: "Skylauncher", description: "Skylauncher" }
 }

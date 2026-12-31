@@ -135,7 +135,7 @@ test "a failing tool is explained" {
             ["/c", "exit", "3"]
             ["/c", "echo", "broken", "&", "exit", "3"]
         ]
-        let results = [try answer(skylauncher.system.run(system_program("cmd.exe"), it.clone(), 60_000)?) for it in answer_to]
+        let results = [try answer(skylauncher.system.run(system_program("cmd.exe"), it, 60_000)?) for it in answer_to]
         assert results[0] is .Ok(text) && text == "fine"
         assert results[1] is .Err(problem) && problem.text == "The portal's driver failed (exit code: 3)."
         assert results[2] is .Err(problem) && std.text.contains(problem.text, "exit code: 3") && std.text.contains(problem.text, "broken")

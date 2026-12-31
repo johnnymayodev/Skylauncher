@@ -32,12 +32,13 @@ pub struct Shape {
     cutoff: f32
 }
 
+@derive(Copy)
 pub struct BadModel {}
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct TextureUse { index: u64 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Attributes {
     POSITION: u64
     NORMAL: u64
@@ -45,7 +46,7 @@ priv struct Attributes {
     COLOR_0: Option<u64>
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Primitive { attributes: Attributes, indices: u64, material: u64 }
 
 @derive(std.Json)
@@ -66,13 +67,13 @@ priv struct Material {
 @derive(std.Json)
 priv struct Accessor { bufferView: u64, componentType: u64, count: u64, r#type: str }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct BufferView { byteOffset: Option<u64>, byteLength: u64 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct TextureSource { source: u64 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct ImageSource { bufferView: u64 }
 
 @derive(std.Json)

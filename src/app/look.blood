@@ -329,6 +329,7 @@ pub fn Look.figure(l: Look, mut v: ui.View<Msg>, key: str, s: State, name: str, 
 }
 
 /// Where something small goes, beside the button that opened it.
+@derive(Copy)
 pub struct Beside {
     pub left: f32
     pub is_below: bool
