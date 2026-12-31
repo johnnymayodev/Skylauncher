@@ -1,0 +1,68 @@
+/// Reading which Wii game a file has.
+///
+/// Only the first few bytes are read, so this is quick even for a folder full of games.
+/// The formats are the ones Dolphin opens, as its source describes them in `DiscIO`.
+namespace skylauncher.disc
+
+/// The extensions of the files that can be read here.
+pub const EXTENSIONS: [str; 8] = ["iso", "gcm", "bin", "ciso", "gcz", "wbfs", "wia", "rvz"]
+
+/// Every disc starts with its ID, and has this number a bit further on if it's for Wii.
+priv const HEADER_SIZE: u64 = 0x20
+priv const ID_SIZE: u64 = 6
+priv const MAGIC_AT: u64 = 0x18
+priv const MAGIC: u32 = 0x5D1C_9EA3
+
+/// Marks a block of a GCZ file that isn't compressed.
+priv const STORED: u64 = 1 << 63
+/// Enough of a compressed block for a header, however badly it's compressed.
+priv const COMPRESSED_START: u64 = 0x4000
+
+/// The ID of the game in a file, such as `SSPE52`. `None` if it isn't a Wii game, or if it
+/// can't be read.
+pub fn wii_game_id(path: str) -> Option<str> needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return .None }
+    let id = try read_id(file)
+    std.sys.Fs.close_quiet(move file)
+    match id {
+        .Ok(id) => id
+        .Err(std.sys.IoError { .. }) => .None
+    }
+}
+
+priv fn read_id(file: std.os.Fd) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let start = std.sys.Fs.read_exact_at(file, 0, 0x28)?
+    let kind = std.bytes.load_u32_be(start, 0)
+    let header: Vec<u8> = if kind == 0x57424653 {
+        // "WBFS". A sector with details of the file itself comes first.
+        let sector = start[8].to_u64()
+        std.sys.Fs.read_exact_at(file, if sector < 63 { 1 << sector } else { 0 }, HEADER_SIZE)?
+    } else if kind == 0x4349534F {
+        // "CISO"
+        std.sys.Fs.read_exact_at(file, 0x8000, HEADER_SIZE)?
+    } else if kind == 0x57494101 || kind == 0x52565A01 {
+        // "WIA" and "RVZ" keep a copy that isn't compressed.
+        std.sys.Fs.read_exact_at(file, 0x58, HEADER_SIZE)?
+    } else if kind == 0x01C00BB1 {
+        gcz_header(file, start.view_of())?
+    } else {
+        start.slice(0, HEADER_SIZE)
+    }
+    if header.len() < HEADER_SIZE || std.bytes.load_u32_be(header, MAGIC_AT) != MAGIC { return .None }
+    .Some(std.text.from_utf8_lossy(header.view_range(0, ID_SIZE)))
+}
+
+/// GCZ files are compressed in blocks, and the header is at the start of the first one.
+/// Empty if that one is damaged.
+priv fn gcz_header(file: std.os.Fd, start: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let blocks = std.bytes.load_u32_le(start, 28).to_u64()
+    let first = std.bytes.load_u64_le(start, 32)
+    // An offset and a checksum for each block come before the first one.
+    let at = 32 + blocks * 12 + (first & (STORED - 1)) % std.sys.MAX_FILE_LEN
+    if first & STORED != 0 { return std.sys.Fs.read_exact_at(file, at, HEADER_SIZE)? }
+    let compressed = std.bytes.Bytes.new()
+    std.sys.Fs.read_at(file, at, COMPRESSED_START, mut compressed)?
+    let header: Vec<u8> = []
+    let _ = try std.compress.deflate.inflate_zlib_prefix_into(compressed.view_of(), .{ max_out: HEADER_SIZE }, mut header)
+    header
+}

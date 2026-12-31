@@ -1,0 +1,165 @@
+/// The figures of Spyro's Adventure, and creating new `.sky` files for them.
+namespace skylauncher.catalog
+
+/// Sector 0's fixed MIFARE key A on Skylanders figures.
+priv const SECTOR_0_KEY_A: [u8; 6] = [0x4B, 0x0B, 0x20, 0x10, 0x7C, 0xCB]
+priv const SECTOR_0_ACCESS: [u8; 4] = [0x0F, 0x0F, 0x0F, 0x69]
+priv const DATA_SECTOR_ACCESS: [u8; 4] = [0x7F, 0x0F, 0x08, 0x69]
+/// SAK and ATQA bytes in block 0, after the UID and BCC.
+priv const CARD_HEADER: [u8; 3] = [0x81, 0x01, 0x0F]
+
+/// A Skylander that users can add to their collection.
+@derive(Eq, Show)
+pub struct Entry {
+    /// The number in the figure.
+    pub character: u16
+    pub name: str
+    pub element: skylauncher.models.Element
+}
+
+/// Its picture.
+pub fn Entry.model(entry: Entry) -> skylauncher.models.Model {
+    skylauncher.models.Model.of_figure(entry.character, 0)
+}
+
+priv fn entry(character: u16, name: str, element: skylauncher.models.Element) -> Entry {
+    Entry { character, name: name.clone(), element }
+}
+
+/// The 32 characters of Spyro's Adventure, Dark Spyro, and the four Legendary versions.
+pub fn spyros_adventure() -> Vec<Entry> {
+    [
+        entry(0, "Whirlwind", .Air)
+        entry(1, "Sonic Boom", .Air)
+        entry(2, "Warnado", .Air)
+        entry(3, "Lightning Rod", .Air)
+        entry(4, "Bash", .Earth)
+        entry(5, "Terrafin", .Earth)
+        entry(6, "Dino-Rang", .Earth)
+        entry(7, "Prism Break", .Earth)
+        entry(8, "Sunburn", .Fire)
+        entry(9, "Eruptor", .Fire)
+        entry(10, "Ignitor", .Fire)
+        entry(11, "Flameslinger", .Fire)
+        entry(12, "Zap", .Water)
+        entry(13, "Wham-Shell", .Water)
+        entry(14, "Gill Grunt", .Water)
+        entry(15, "Slam Bam", .Water)
+        entry(16, "Spyro", .Magic)
+        entry(17, "Voodood", .Magic)
+        entry(18, "Double Trouble", .Magic)
+        entry(19, "Trigger Happy", .Tech)
+        entry(20, "Drobot", .Tech)
+        entry(21, "Drill Sergeant", .Tech)
+        entry(22, "Boomer", .Tech)
+        entry(23, "Wrecking Ball", .Magic)
+        entry(24, "Camo", .Life)
+        entry(25, "Zook", .Life)
+        entry(26, "Stealth Elf", .Life)
+        entry(27, "Stump Smash", .Life)
+        entry(28, "Dark Spyro", .Magic)
+        entry(29, "Hex", .Undead)
+        entry(30, "Chop Chop", .Undead)
+        entry(31, "Ghost Roaster", .Undead)
+        entry(32, "Cynder", .Undead)
+        entry(404, "Legendary Bash", .Earth)
+        entry(416, "Legendary Spyro", .Magic)
+        entry(419, "Legendary Trigger Happy", .Tech)
+        entry(430, "Legendary Chop Chop", .Undead)
+    ]
+}
+
+/// The same ones, by name.
+pub fn all() -> Vec<Entry> {
+    let entries = spyros_adventure()
+    entries.sort_by_key({ entry => std.text.lower(entry.name) })
+    entries
+}
+
+pub fn find(character: u16) -> Option<Entry> {
+    for entry in spyros_adventure() {
+        if entry.character == character { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+/// Builds a fresh, unplayed figure with a random UID.
+pub fn new_figure(entry: Entry) -> Vec<u8> needs { std.sys.Random } fails { skylauncher.Problem } {
+    build_figure(entry.character, random_uid()?)
+}
+
+/// Builds a fresh, unplayed MIFARE Classic 1K figure with a valid header checksum and keys
+/// for its sectors.
+pub fn build_figure(character: u16, uid: [u8; 4]) -> Vec<u8> {
+    let data = Vec.zeroed_u8(skylauncher.portal.FIGURE_SIZE)
+
+    // Block 0: UID, BCC (XOR of UID bytes), SAK and ATQA.
+    data.copy_from_slice(0, uid, 0, 4)
+    data[4] = uid[0] ^ uid[1] ^ uid[2] ^ uid[3]
+    data.copy_from_slice(5, CARD_HEADER, 0, 3)
+
+    // Block 1: character ID, version ID (0), and Type 0 CRC-16 over the first 30 bytes.
+    put_number(mut data, skylauncher.portal.CHARACTER_AT, character)
+    let checked = skylauncher.portal.VERSION_AT + 2
+    let checksum = crc16(data.view_range(0, checked))
+    put_number(mut data, checked, checksum)
+
+    // Sector trailers (blocks 3, 7, 11, ..., 63).
+    for sector in 0..16 {
+        let at = (sector * 4 + 3) * skylauncher.portal.BLOCK_SIZE
+        if sector == 0 {
+            data.copy_from_slice(at, SECTOR_0_KEY_A, 0, 6)
+            data.copy_from_slice(at + 6, SECTOR_0_ACCESS, 0, 4)
+        } else {
+            data.copy_from_slice(at, sector_key_a(uid, sector.to_u8()), 0, 6)
+            data.copy_from_slice(at + 6, DATA_SECTOR_ACCESS, 0, 4)
+        }
+    }
+    data
+}
+
+priv fn put_number(mut data: Vec<u8>, at: u64, number: u16) {
+    data[at] = (number & 0xFF).to_u8()
+    data[at + 1] = (number >> 8).to_u8()
+}
+
+/// Four random bytes for a figure's UID, avoiding all-zeros and the ISO 14443A cascade tag.
+priv fn random_uid() -> [u8; 4] needs { std.sys.Random } fails { skylauncher.Problem } {
+    for _ in 0..100 {
+        let bytes = std.sys.Random.bytes(4) catch { std.os.Errno { .. } => break }
+        let uid: [u8; 4] = [bytes[0], bytes[1], bytes[2], bytes[3]]
+        let is_zero = uid[0] == 0 && uid[1] == 0 && uid[2] == 0 && uid[3] == 0
+        if !is_zero && uid[0] != 0x88 { return uid }
+    }
+    fail skylauncher.problem("The figure couldn't be made. Try again.")
+}
+
+/// CRC-16/CCITT-FALSE (polynomial 0x1021, initial value 0xFFFF).
+priv fn crc16(bytes: [u8]) -> u16 {
+    let crc: u16 = 0xFFFF
+    for byte in bytes {
+        crc = crc ^ (byte.to_u16() << 8)
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 }
+        }
+    }
+    crc
+}
+
+/// Derives key A for sectors 1 to 15 from the UID and the number of the sector, using the
+/// 48-bit CRC of Skylanders toys.
+priv fn sector_key_a(uid: [u8; 4], sector: u8) -> [u8; 6] {
+    let crc: u64 = 2 * 2 * 3 * 1103 * 12868356821
+    let bytes: [u8; 5] = [uid[0], uid[1], uid[2], uid[3], sector]
+    for byte in bytes {
+        crc = crc ^ (byte.to_u64() << 40)
+        for _ in 0..8 {
+            let next = crc << 1
+            if crc & (1 << 47) != 0 { next = next ^ 0x42F0_E1EB_A9EA_3693 }
+            crc = next & ((1 << 48) - 1)
+        }
+    }
+    let key: [u8; 6] = [0; 6]
+    for at in 0..6 { key[at] = (crc >> (at * 8) & 0xFF).to_u8() }
+    key
+}

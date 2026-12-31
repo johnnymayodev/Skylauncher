@@ -1,0 +1,55 @@
+namespace skylauncher.lzma
+
+priv const PROPERTIES: [u8; 5] = [0x5D, 0x00, 0x80, 0x00, 0x00]
+
+/// `text()`, compressed by Python's `lzma` module.
+priv const PACKED: [str; 7] = [
+    "ADMaSRreNCzqLzJDlLIRp9Y69s5LGNwKFAAc4hGX7Khdy70IqtMVsEKWDGYnKp8HarLQLtQmxuj4/dY3o++winIQrm",
+    "hWmiGN1lg+xim67FURYoVY1b9zWkXbOZwt9c7N0dV+ueqo1jLpyvj8VGyCepw3I7EWdZ1k5YbeEw51xHEvp3jD/mpJ",
+    "f5ycF7ngWbhQHUtdqu0EIOsf5B8Fim0kZtQnVfbZM2aRaSL95lQi0HAIOEOepyzsKKsw2NljXhmB2MJ3oIVFIPdw89",
+    "xSyIlLI+o7xHm6NZrTirUIfRkSJ/2EuskOcVd5TFVptYcLDLVkEJ9Rs1QQCaFbIu3QFepfStmGRDSkpvAVLR6mjpoQ",
+    "78AoASqmXtACs38mQNqyiZLcYUmoizTsccI84O87rE2xUnxhywfPpgqKhyEvlRTy0wzENaPZhCi3OkYraI74XJz2bK",
+    "suRg+AWa9DoroxjguPRxz2aw8/lwIrrShrJhFuhlb7jGn1stvytjethkY12ywebSd6WeBm7DYLCockBBqLXaAkRK6S",
+    "p2Ios9y38Ssihf/97K6J",
+]
+
+priv fn packed() -> Vec<u8> {
+    let whole = std.text.join([it.clone() for it in PACKED], "")
+    std.enc.base64_decode_vec(std.bytes.of_str(whole), .Standard) ?? []
+}
+
+priv fn text() -> Vec<u8> {
+    let text: Vec<u8> = []
+    for i in 0..120 {
+        text.push_bytes(std.bytes.of_str("figure ${i * i * 31 % 977} on slot ${i % 16}. "))
+    }
+    for _ in 0..400 { text.push('=') }
+    let start = text.slice(0, 900)
+    text.append_copy(start)
+    text
+}
+
+test "unpacks what another program packed" {
+    let packed = packed()
+    assert unpack(PROPERTIES, packed.view_of(), text().len()) == .Some(text())
+    assert unpack(PROPERTIES, packed.view_of(), 0) == .Some([])
+    assert unpack(PROPERTIES, packed.view_of(), 100) == .Some(text().slice(0, 100))
+}
+
+test "damaged data never crashes" {
+    let packed = packed()
+    let bad: [u8; 5] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+    let none: [u8; 0] = []
+    assert unpack(none, packed.view_of(), 10) == .None
+    assert unpack(bad, packed.view_of(), 10) == .None
+    assert unpack(PROPERTIES, packed.view_range(0, 200), text().len()) == .None
+    for at in 0..packed.len() {
+        let damaged = packed.clone()
+        damaged[at] = damaged[at] ^ 0x55
+        let _ = unpack(PROPERTIES, damaged.view_of(), text().len())
+    }
+    for settings in 0..256 {
+        let header: [u8; 5] = [settings.to_u8(), 0, 0, 0, 0]
+        let _ = unpack(header, packed.view_of(), text().len())
+    }
+}

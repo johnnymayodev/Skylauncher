@@ -1,0 +1,81 @@
+namespace skylauncher.disc
+
+/// The start of a made-up disc.
+pub fn wii_disc(id: str) -> Vec<u8> {
+    let bytes = Vec.zeroed_u8(0x100)
+    bytes.copy_from_str(0, id, 0, ID_SIZE)
+    let magic: [u8; 4] = [0x5D, 0x1C, 0x9E, 0xA3]
+    bytes.copy_from_slice(MAGIC_AT, magic, 0, 4)
+    bytes
+}
+
+priv fn read(bytes: Vec<u8>) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("/disc", bytes.view_of())?
+    wii_game_id("/disc")
+}
+
+/// `disc` at an offset, after the start of a file in some format.
+priv fn inside(start: [u8], at: u64, disc: [u8]) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(start)
+    bytes.resize_u8(at, 0)
+    bytes.push_bytes(disc)
+    bytes
+}
+
+test "reads discs in every format" {
+    provide { std.sys.MemFs } {
+        let disc = wii_disc("SSPE52")
+        let id: Option<str> = .Some("SSPE52")
+        assert read(disc)? == id
+        let wbfs: [u8; 10] = ['W', 'B', 'F', 'S', 0, 0x80, 0, 0, 9, 0x15]
+        assert read(inside(wbfs, 0x200, disc.view_of()))? == id
+        assert read(inside(std.bytes.of_str("CISO"), 0x8000, disc.view_of()))? == id
+        let wia: [u8; 4] = ['W', 'I', 'A', 1]
+        assert read(inside(wia, 0x58, disc.view_of()))? == id
+        let rvz: [u8; 4] = ['R', 'V', 'Z', 1]
+        assert read(inside(rvz, 0x58, disc.view_of()))? == id
+
+        let packed = std.compress.deflate.deflate_zlib(disc.view_of())
+        assert read(gcz(0, packed.view_of()))? == id
+        assert read(gcz(STORED, disc.view_of()))? == id
+    }
+}
+
+priv fn gcz(first: u64, block: [u8]) -> Vec<u8> {
+    let start: Vec<u8> = [0x01, 0xC0, 0x0B, 0xB1]
+    start.resize_u8(28, 0)
+    start.push_u32_le(2)
+    start.push_u64_le(first)
+    inside(start.view_of(), 32 + 2 * 12, block)
+}
+
+test "other and damaged files are not Wii games" {
+    provide { std.sys.MemFs } {
+        assert read([])? == .None
+        assert read(Vec.filled<u8>(0x1000, 0xFF))? == .None
+        let wbfs: [u8; 9] = ['W', 'B', 'F', 'S', 0, 0, 0, 0, 0xFF]
+        let many: Vec<u8> = []
+        for _ in 0..20 { many.push_bytes(wbfs) }
+        assert read(many)? == .None
+        let whole = wii_disc("SSPE52")
+        assert read(whole.slice(0, 0x1A))? == .None
+        let rvz: [u8; 4] = ['R', 'V', 'Z', 1]
+        assert read(inside(rvz, 0x58, whole.view_range(0, 0x10)))? == .None
+        let junk: [u8; 40] = [0xFF; 40]
+        assert read(gcz(0, junk))? == .None
+        assert read(gcz(STORED - 1, junk))? == .None
+
+        let gamecube = Vec.zeroed_u8(0x100)
+        gamecube.copy_from_str(0, "GZWE01", 0, 6)
+        let magic: [u8; 4] = [0xC2, 0x33, 0x9F, 0x3D]
+        gamecube.copy_from_slice(0x1C, magic, 0, 4)
+        assert read(gamecube)? == .None
+    }
+}
+
+test "a file that is gone is not a Wii game" {
+    provide { std.sys.MemFs } {
+        assert wii_game_id("/gone.iso") == .None
+    }
+}
