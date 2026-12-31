@@ -204,24 +204,29 @@ impl PortalService {
     }
 
     /// Plugs the portal into the computer. Does nothing if it already is. A failure is
-    /// part of the state.
+    /// also stored as part of the state.
     ///
     /// If the driver is locked, Windows asks for permission in front of `window`. Without
     /// one, plugging in fails instead of surprising the user with a prompt.
-    pub fn connect(&self, window: Option<isize>) {
+    pub fn connect(&self, window: Option<isize>) -> Result<(), String> {
         let mut plug = lock(&self.plug);
         if self.is_attached() {
-            return;
+            return Ok(());
         }
         // Clears away a connection that was cut from the other side.
         *plug = None;
         self.connecting.store(true, Ordering::SeqCst);
         self.shared.changed();
         let result = self.plug_in(window);
-        *lock(&self.problem) = result.as_ref().err().cloned();
+        let error = result.as_ref().err().cloned();
+        *lock(&self.problem) = error.clone();
         *plug = result.ok();
         self.connecting.store(false, Ordering::SeqCst);
         self.shared.changed();
+        match error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     fn plug_in(&self, window: Option<isize>) -> Result<Plug, String> {

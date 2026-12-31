@@ -13,6 +13,7 @@ use std::{
     thread,
 };
 
+use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, Manager, Runtime, State, UriSchemeContext, UriSchemeResponder,
     WebviewWindow,
@@ -30,7 +31,7 @@ use crate::{
         KnownFigures,
     },
     files,
-    games::{GameSettings, PortalGame},
+    games::{self, GameSettings, PortalGame},
     library::{self, GameLibrary},
     models::{self, FigureModels, ModelStatus},
     pictures::{self, FigurePictures, Pictures},
@@ -123,10 +124,81 @@ pub fn choose_dolphin(
     save_dolphin(&app, path).map(Some)
 }
 
+/// What `play_game` changed while launching a game.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayResult {
+    /// Updated portal game settings, if the portal was set up for this launch.
+    pub portal_games: Option<Vec<PortalGame>>,
+    /// Whether the portal is ready and plugged in for this launch.
+    pub portal_ready: bool,
+}
+
 /// Opens Dolphin, or brings it to the front if it's already open.
 #[tauri::command(async)]
 pub fn open_dolphin(app: AppHandle) -> Result<(), String> {
     dolphin::open(&usable_dolphin(&app)?, Platform::current())
+}
+
+/// Launches a game directly in Dolphin, automatically enabling and plugging in the
+/// Skylauncher portal when its driver is ready.
+#[tauri::command(async)]
+pub fn play_game(
+    app: AppHandle,
+    window: WebviewWindow,
+    portal: State<PortalService>,
+    id: &str,
+) -> Result<PlayResult, String> {
+    let (id, name) = games::game(id)?;
+    let dolphin = usable_dolphin(&app)?;
+    let folder = user_folder(&app, &dolphin)?;
+
+    let portal_usable = matches!(
+        driver_status(app.clone()),
+        Ok(DriverStatus::Ready { .. } | DriverStatus::Locked { .. })
+    );
+
+    if let Some(running) = dolphin::running_game(&dolphin) {
+        if running != id {
+            let other = games::game(running).map_or("Another Skylanders game", |(_, name)| name);
+            return Err(format!(
+                "{other} is already running in Dolphin. Close it first to play {name}."
+            ));
+        }
+        if portal_usable && !portal.is_connected() {
+            portal.connect(Some(window_handle(&window)))?;
+            set_portal_unplugged(&app, false)?;
+        }
+        if dolphin::focus_game(&dolphin, id)? {
+            return Ok(PlayResult {
+                portal_games: None,
+                portal_ready: false,
+            });
+        }
+    }
+
+    let disc = library::find_game(
+        &folder.dolphin_ini(),
+        dolphin.parent().unwrap_or(Path::new("")),
+        id,
+    )?
+    .ok_or_else(|| format!("{name} isn't in Dolphin's game folders."))?;
+
+    let portal_games = if portal_usable {
+        portal.connect(Some(window_handle(&window)))?;
+        set_portal_unplugged(&app, false)?;
+        let settings = GameSettings::open(folder)?;
+        settings.set(id, true)?;
+        Some(settings.games()?)
+    } else {
+        None
+    };
+
+    dolphin::launch_game(&dolphin, &disc, Platform::current())?;
+    Ok(PlayResult {
+        portal_games,
+        portal_ready: portal_usable,
+    })
 }
 
 #[tauri::command(async)]
@@ -166,7 +238,7 @@ pub fn start_portal(app: &AppHandle) {
     thread::spawn(move || {
         let wanted = config_dir(&app).is_ok_and(|dir| !Settings::load(&dir).portal_unplugged);
         if wanted && matches!(driver_status(app.clone()), Ok(DriverStatus::Ready { .. })) {
-            app.state::<PortalService>().connect(None);
+            let _ = app.state::<PortalService>().connect(None);
         }
     });
 }
@@ -206,7 +278,7 @@ pub fn remove_driver(app: AppHandle, window: WebviewWindow) -> Result<(), String
     portal.disconnect();
     let result = change_driver(&app, &window, Change::Remove);
     if result.is_err() && was_connected {
-        portal.connect(None);
+        let _ = portal.connect(None);
     }
     result
 }
@@ -274,7 +346,7 @@ pub fn plug_in_portal(
     portal: State<PortalService>,
 ) -> Result<(), String> {
     set_portal_unplugged(&app, false)?;
-    portal.connect(Some(window_handle(&window)));
+    let _ = portal.connect(Some(window_handle(&window)));
     Ok(())
 }
 

@@ -33,6 +33,13 @@ pub fn frontmost(processes: &[u32]) -> Option<Window> {
     find(processes, |window| Some(Window(window)))
 }
 
+/// The frontmost window of these processes whose title matches `matches`.
+pub fn find_by_title(processes: &[u32], mut matches: impl FnMut(&str) -> bool) -> Option<Window> {
+    find(processes, |window| {
+        matches(&title(window)).then_some(Window(window))
+    })
+}
+
 /// The first answer that `look` gives for the title of a window of these processes.
 pub fn find_title<T>(processes: &[u32], mut look: impl FnMut(&str) -> Option<T>) -> Option<T> {
     find(processes, |window| look(&title(window)))
@@ -141,6 +148,11 @@ mod tests {
         let others = [window(0, false), window(WS_EX_TOOLWINDOW, true)];
 
         assert_eq!(frontmost(&own), Some(Window(front)));
+        assert_eq!(
+            find_by_title(&own, |title| title == "Skylauncher test"),
+            Some(Window(front))
+        );
+        assert_eq!(find_by_title(&own, |title| title == "Something else"), None);
         let mut titles = Vec::new();
         let answer = find_title(&own, |title| {
             titles.push(title.to_owned());

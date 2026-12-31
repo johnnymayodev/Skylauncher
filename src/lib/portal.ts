@@ -207,6 +207,7 @@ export function usePortalGames(dolphinPath: string | null, running: string | nul
     list,
     busy,
     error,
+    sync: setList,
     /** Whether the game is running with another setting, because it only reads it as it starts. */
     needsRestart: ({ id, usesPortal }: PortalGame) =>
       changed?.id === id && changed.usesPortal !== usesPortal,

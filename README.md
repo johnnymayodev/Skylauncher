@@ -34,7 +34,7 @@ Finding, checking and starting Dolphin happens in `src-tauri/src/dolphin.rs`. Th
 
 ### Game library
 
-The Library shows the five Skylanders games for the original Wii: Spyro's Adventure, Giants, Swap Force, Trap Team and SuperChargers Racing. The ones in Dolphin's game folders are in color, and the others are gray. Skylauncher never changes those folders. Users can also turn the portal on for a game here.
+The Library shows the five Skylanders games for the original Wii: Spyro's Adventure, Giants, Swap Force, Trap Team and SuperChargers Racing. The ones in Dolphin's game folders are in color, and the others are gray. Skylauncher never changes those folders. Users can launch any found game directly with **Play** (which also turns on and plugs in the portal automatically when its driver is ready, then opens the Portal screen), or toggle the portal for a game on its own.
 
 - It reads the folders from `Dolphin.ini`, and looks inside subfolders only if Dolphin does. It looks again when Skylauncher's window gets focus and when Dolphin opens or closes. On macOS and Linux it only notices the window getting focus.
 - Dolphin saves a new folder when its Settings window or Dolphin itself closes. Until then Skylauncher can't see it, and says so while Dolphin is open.

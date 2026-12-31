@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
+import type { PortalGame } from "@/lib/portal";
 
 /** Mirrors `DolphinStatus` in src-tauri/src/dolphin.rs. */
 export type DolphinStatus =
@@ -8,7 +9,13 @@ export type DolphinStatus =
   | { state: "missing"; savedPath: string; detected: string | null }
   | { state: "notFound" };
 
-export type DolphinAction = "check" | "accept" | "choose" | "open" | "download";
+export type DolphinAction = "check" | "accept" | "choose" | "open" | "play" | "download";
+
+/** Mirrors `PlayResult` in src-tauri/src/commands.rs. */
+export type PlayResult = {
+  portalGames: PortalGame[] | null;
+  portalReady: boolean;
+};
 
 export type Dolphin = ReturnType<typeof useDolphin>;
 
@@ -16,6 +23,7 @@ export function useDolphin() {
   /** `null` until the first check finishes. */
   const [status, setStatus] = useState<DolphinStatus | null>(null);
   const [pending, setPending] = useState<DolphinAction | null>("check");
+  const [launchingGame, setLaunchingGame] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [opened, setOpened] = useState(false);
 
@@ -51,6 +59,7 @@ export function useDolphin() {
   return {
     status,
     pending,
+    launchingGame,
     error,
     opened,
     check,
@@ -73,6 +82,20 @@ export function useDolphin() {
           setStatus(await invoke<DolphinStatus>("dolphin_status"));
         }
       }),
+    play: async (id: string) => {
+      let result: PlayResult | null = null;
+      setLaunchingGame(id);
+      await run("play", async () => {
+        try {
+          result = await invoke<PlayResult>("play_game", { id });
+        } finally {
+          setLaunchingGame(null);
+          // The saved copy may have been moved or deleted since the last check.
+          setStatus(await invoke<DolphinStatus>("dolphin_status"));
+        }
+      });
+      return result;
+    },
     getDolphin: () =>
       run("download", () => invoke("open_dolphin_download_page")),
   };
@@ -118,7 +141,7 @@ export function useLastGame(running: RunningDolphin | null) {
   const game = running?.game ?? null;
   if (game !== null && game !== last) setLast(game);
   useEffect(() => {
-    if (game !== null) localStorage.setItem(LAST_GAME, game);
-  }, [game]);
-  return last;
+    if (last !== null) localStorage.setItem(LAST_GAME, last);
+  }, [last]);
+  return [last, setLast] as const;
 }

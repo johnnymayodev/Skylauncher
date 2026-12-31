@@ -18,7 +18,7 @@ import {
 export function App() {
   const dolphin = useDolphin();
   const running = useRunningDolphin();
-  const lastGame = useLastGame(running);
+  const [lastGame, rememberGame] = useLastGame(running);
   const driver = useDriver();
   const portal = useSkylauncherPortal();
   // Hidden until it's known, so that it never shows up only to go away.
@@ -66,10 +66,19 @@ export function App() {
           <LibraryScreen
             dolphin={dolphin}
             dolphinOpen={running?.open === true}
+            runningGame={running?.game ?? null}
             covers={covers}
             portalGames={portalSupported && showGames ? games : null}
             selected={selectedGame}
             onSelect={setSelectedGame}
+            onPlayed={(id, result) => {
+              if (result.portalGames) games.sync(result.portalGames);
+              rememberGame(id);
+              if (result.portalReady) {
+                setChoosingGames(false);
+                setView("portal");
+              }
+            }}
           />
         )}
         {view === "portal" &&

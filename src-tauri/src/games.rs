@@ -31,13 +31,17 @@ pub const GAMES: [(&str, &str); 5] = [
     ("SKN", "SuperChargers Racing"),
 ];
 
-/// Checks an ID that came from the frontend.
-pub fn known_game(id: &str) -> Result<&'static str, String> {
+/// Checks an ID that came from the frontend, returning its canonical ID and name.
+pub fn game(id: &str) -> Result<(&'static str, &'static str), String> {
     GAMES
         .into_iter()
-        .map(|(known, _)| known)
-        .find(|known| *known == id)
+        .find(|(known, _)| *known == id)
         .ok_or_else(|| "Skylauncher doesn't know that game.".into())
+}
+
+/// Checks an ID that came from the frontend.
+pub fn known_game(id: &str) -> Result<&'static str, String> {
+    game(id).map(|(id, _)| id)
 }
 
 /// The portal's USB vendor and product, as Dolphin writes them.
