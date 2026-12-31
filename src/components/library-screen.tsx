@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import type { Dolphin } from "@/lib/dolphin";
+import type { Dolphin, PlayResult } from "@/lib/dolphin";
 import {
   useGameLibrary,
   type GameCovers,
@@ -15,19 +15,23 @@ import { cn } from "@/lib/utils";
 export function LibraryScreen({
   dolphin,
   dolphinOpen,
+  runningGame,
   covers,
   portalGames,
   selected,
   onSelect,
+  onPlayed,
 }: {
   dolphin: Dolphin;
   dolphinOpen: boolean;
+  runningGame: string | null;
   covers: GameCovers;
   /** `null` if there's no portal to use. */
   portalGames: PortalGames | null;
   /** The ID of the game the user chose last. */
   selected: string | null;
   onSelect: (id: string) => void;
+  onPlayed: (id: string, result: PlayResult) => void;
 }) {
   const { library, error } = useGameLibrary(dolphinOpen);
 
@@ -39,6 +43,8 @@ export function LibraryScreen({
   const game =
     games.find(({ id }) => id === selected) ?? games.find(({ found }) => found) ?? games[0];
   const portalGame = game.found && portalGames?.list?.find(({ id }) => id === game.id);
+  const isPlaying = game.found && runningGame === game.id;
+  const isStarting = dolphin.pending === "play" && dolphin.launchingGame === game.id;
   const problems = [error, dolphin.error, covers.error, portalGames?.error];
 
   return (
@@ -74,7 +80,9 @@ export function LibraryScreen({
             {game.name}
           </h1>
           <div className="mt-1 text-muted-foreground">
-            {game.found ? (
+            {isPlaying ? (
+              <p>Playing now</p>
+            ) : game.found ? (
               <p>In Dolphin</p>
             ) : (
               <NotFound library={library} dolphinOpen={dolphinOpen} />
@@ -110,9 +118,30 @@ export function LibraryScreen({
           >
             Change cover
           </Button>
-          <Button onClick={dolphin.open} disabled={dolphin.pending !== null}>
+          <Button
+            variant={game.found ? "secondary" : "default"}
+            onClick={dolphin.open}
+            disabled={dolphin.pending !== null}
+          >
             {dolphin.pending === "open" ? "Opening Dolphin…" : "Open Dolphin"}
           </Button>
+          {game.found && (
+            <Button
+              onClick={async () => {
+                const result = await dolphin.play(game.id);
+                if (result) onPlayed(game.id, result);
+              }}
+              disabled={dolphin.pending !== null || portalGames?.busy}
+            >
+              {isStarting
+                ? isPlaying
+                  ? "Switching…"
+                  : "Starting…"
+                : isPlaying
+                  ? "Switch to game"
+                  : "Play"}
+            </Button>
+          )}
         </div>
       </section>
     </div>

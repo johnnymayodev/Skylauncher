@@ -307,17 +307,62 @@ pub fn open(path: &Path, platform: Platform) -> Result<(), String> {
     // way to do it that works on every desktop.
     #[cfg(windows)]
     if let Some(window) = open_window(path, WINDOW_WAIT) {
-        return if window.bring_to_front() {
-            Ok(())
-        } else {
-            Err(
-                "Dolphin is already open, but Windows didn't let Skylauncher bring it to \
-                 the front. Choose it on the taskbar."
-                    .into(),
-            )
-        };
+        return bring_to_front(&window);
     }
-    launch(path, platform)
+    spawn(command(path, None, platform))
+}
+
+/// Which Skylanders game this copy of Dolphin is running, if any.
+pub fn running_game(path: &Path) -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        let ids = running_copies(path);
+        crate::windows::find_title(&ids, game_in_title)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Brings this copy of Dolphin's window for `game_id` to the front. Returns `Ok(false)` if
+/// this copy is no longer open.
+pub fn focus_game(path: &Path, game_id: &str) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let ids = running_copies(path);
+        let window =
+            crate::windows::find_by_title(&ids, |title| game_in_title(title) == Some(game_id))
+                .or_else(|| crate::windows::frontmost(&ids));
+        match window {
+            Some(window) => bring_to_front(&window).map(|()| true),
+            None => Ok(false),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, game_id);
+        Ok(false)
+    }
+}
+
+/// Starts `game` directly in Dolphin, closing Dolphin when the game ends.
+pub fn launch_game(path: &Path, game: &Path, platform: Platform) -> Result<(), String> {
+    spawn(command(path, Some(game), platform))
+}
+
+#[cfg(windows)]
+fn bring_to_front(window: &crate::windows::Window) -> Result<(), String> {
+    if window.bring_to_front() {
+        Ok(())
+    } else {
+        Err(
+            "Dolphin is already open, but Windows didn't let Skylauncher bring it to \
+             the front. Choose it on the taskbar."
+                .into(),
+        )
+    }
 }
 
 /// The window of this copy of Dolphin, or `None` if it isn't open. A copy that has no
@@ -358,19 +403,36 @@ fn running_copies(path: &Path) -> Vec<u32> {
         .collect()
 }
 
-/// Starts Dolphin and leaves it running. Fails if it can't start, or if it exits with
-/// an error straight away, which is how a missing system library shows up.
-fn launch(path: &Path, platform: Platform) -> Result<(), String> {
+/// Builds the command that opens Dolphin, optionally booting straight into `game`.
+fn command(path: &Path, game: Option<&Path>, platform: Platform) -> Command {
     let mut command = if platform == Platform::MacOs {
         let mut open = Command::new("open");
-        open.arg(path);
+        if let Some(game) = game {
+            // `-n` starts a fresh copy so macOS passes `--args` even if Dolphin is open.
+            open.arg("-n")
+                .arg(path)
+                .args(["--args", "-b", "-e"])
+                .arg(game);
+        } else {
+            open.arg(path);
+        }
         open
     } else {
-        Command::new(path)
+        let mut dolphin = Command::new(path);
+        if let Some(game) = game {
+            dolphin.args(["-b", "-e"]).arg(game);
+        }
+        dolphin
     };
     if let (Platform::Windows, Some(folder)) = (platform, path.parent()) {
         command.current_dir(folder);
     }
+    command
+}
+
+/// Starts Dolphin and leaves it running. Fails if it can't start, or if it exits with
+/// an error straight away, which is how a missing system library shows up.
+fn spawn(mut command: Command) -> Result<(), String> {
     let child = command
         .spawn()
         .map_err(|error| format!("Dolphin couldn't be opened: {error}"))?;
@@ -696,7 +758,69 @@ mod tests {
     #[test]
     fn a_program_that_cannot_start_is_reported() {
         let dir = TempDir::new();
-        let error = launch(&dir.path().join("Dolphin.exe"), Platform::Windows).unwrap_err();
+        let error = spawn(command(
+            &dir.path().join("Dolphin.exe"),
+            None,
+            Platform::Windows,
+        ))
+        .unwrap_err();
         assert!(error.starts_with("Dolphin couldn't be opened"), "{error}");
+
+        let error = launch_game(
+            &dir.path().join("Dolphin.exe"),
+            &dir.path().join("game.wbfs"),
+            Platform::Windows,
+        )
+        .unwrap_err();
+        assert!(error.starts_with("Dolphin couldn't be opened"), "{error}");
+    }
+
+    #[test]
+    fn launch_commands_pass_batch_and_exec_per_platform() {
+        fn args(cmd: &Command) -> Vec<&OsStr> {
+            cmd.get_args().collect()
+        }
+        let game = Path::new("games/spyro.wbfs");
+
+        let win = command(
+            Path::new("C:/Dolphin/Dolphin.exe"),
+            Some(game),
+            Platform::Windows,
+        );
+        assert_eq!(win.get_program(), OsStr::new("C:/Dolphin/Dolphin.exe"));
+        assert_eq!(
+            args(&win),
+            [OsStr::new("-b"), OsStr::new("-e"), game.as_os_str()]
+        );
+        assert_eq!(win.get_current_dir(), Some(Path::new("C:/Dolphin")));
+
+        let mac = command(
+            Path::new("/Applications/Dolphin.app"),
+            Some(game),
+            Platform::MacOs,
+        );
+        assert_eq!(mac.get_program(), OsStr::new("open"));
+        assert_eq!(
+            args(&mac),
+            [
+                OsStr::new("-n"),
+                OsStr::new("/Applications/Dolphin.app"),
+                OsStr::new("--args"),
+                OsStr::new("-b"),
+                OsStr::new("-e"),
+                game.as_os_str(),
+            ]
+        );
+
+        let linux = command(
+            Path::new("/usr/bin/dolphin-emu"),
+            Some(game),
+            Platform::Linux,
+        );
+        assert_eq!(linux.get_program(), OsStr::new("/usr/bin/dolphin-emu"));
+        assert_eq!(
+            args(&linux),
+            [OsStr::new("-b"), OsStr::new("-e"), game.as_os_str()]
+        );
     }
 }
