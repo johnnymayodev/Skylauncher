@@ -3,6 +3,7 @@ import { Button as ButtonPrimitive } from "@base-ui/react/button";
 import { Menu } from "@base-ui/react/menu";
 import { useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
 import { AddFigures, describeImport } from "@/components/add-figures";
+import { FigureButton } from "@/components/figure-button";
 import { FigurePicture } from "@/components/figure-picture";
 import { isOriginal, Portal } from "@/components/portal";
 import { Portal3D } from "@/components/portal-3d";
@@ -64,7 +65,13 @@ export function PortalScreen({
 
   // Looked up each time, so removing the figure also ends the swap.
   const swapping = state.figures.find(({ slot }) => slot === swappingSlot);
-  const placed = new Set(state.figures.map(({ id }) => id));
+  const placed = new Map(state.figures.map(({ id, slot }) => [id, slot]));
+  // Figures stay on the portal when the folder changes, and those have no card to click.
+  const inFolder = figures.library?.state === "ready" ? figures.library.figures : [];
+  const withoutCard =
+    figures.library || figures.error
+      ? state.figures.filter((figure) => !inFolder.some(({ id }) => id === figure.id))
+      : [];
   const owned = new Map<string, number>();
   let usableCount = 0;
   if (figures.library?.state === "ready") {
@@ -177,6 +184,11 @@ export function PortalScreen({
               color={state.light}
               figures={state.figures}
               pictures={pictures}
+              swappingSlot={swapping?.slot}
+              disabled={busy || swapping !== undefined}
+              searchBox={searchBox}
+              onSwap={setSwappingSlot}
+              onTakeOff={(slot) => void portal.remove(slot)}
               onFail={use2D}
               className="size-full"
             />
@@ -191,45 +203,43 @@ export function PortalScreen({
                 figures={state.figures}
                 pictures={pictures}
                 fromAbove={isOriginal(playing)}
+                swappingSlot={swapping?.slot}
+                disabled={busy || swapping !== undefined}
+                searchBox={searchBox}
+                onSwap={setSwappingSlot}
+                onTakeOff={async (slot) => {
+                  // Its button is about to disappear, so focus moves somewhere useful.
+                  if (await portal.remove(slot)) heading.current?.focus();
+                }}
               />
             </Portal>
           )}
         </div>
 
-        {state.figures.length > 0 ? (
-          <ul aria-label="On the portal" className="divide-y border-t">
-            {state.figures.map(({ slot, name }) => (
-              <li key={slot} className="flex items-center gap-1 py-1.5">
-                <span className="mr-auto min-w-0 font-medium wrap-anywhere">{name}</span>
-                <Button
-                  variant="ghost"
-                  aria-label={`Swap ${name}`}
-                  aria-pressed={slot === swappingSlot}
-                  className="aria-pressed:bg-muted aria-pressed:text-foreground"
-                  disabled={busy}
-                  onClick={() => {
-                    setSwappingSlot(slot === swappingSlot ? null : slot);
-                    searchBox.current?.focus();
-                  }}
-                >
-                  Swap
-                </Button>
-                <Button
-                  variant="ghost"
-                  aria-label={`Remove ${name}`}
-                  disabled={busy}
-                  onClick={async () => {
-                    // The button is about to disappear, so focus moves somewhere useful.
-                    if (await portal.remove(slot)) heading.current?.focus();
-                  }}
-                >
-                  Remove
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="border-t pt-3 text-muted-foreground">No figures on the portal.</p>
+        {withoutCard.length > 0 && (
+          <>
+            <h2 id="without-card" className="border-t pt-3 text-sm text-muted-foreground">
+              On the portal, but not in your figures folder
+            </h2>
+            <ul aria-labelledby="without-card">
+              {withoutCard.map(({ slot, name }) => (
+                <li key={slot} className="flex items-center gap-1 py-1.5">
+                  <span className="mr-auto min-w-0 font-medium wrap-anywhere">{name}</span>
+                  <Button
+                    variant="ghost"
+                    aria-label={`Remove ${name} from the portal`}
+                    disabled={busy}
+                    onClick={async () => {
+                      // The button is about to disappear, so focus moves somewhere useful.
+                      if (await portal.remove(slot)) heading.current?.focus();
+                    }}
+                  >
+                    Remove
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </section>
 
@@ -368,11 +378,13 @@ export function PortalScreen({
                 figures={figures.library.figures}
                 pictures={pictures}
                 placed={placed}
-                action={swapping ? "Swap in" : "Place"}
+                swapping={swapping !== undefined}
                 busy={busy}
-                manageable={!swapping && !figureActionBusy}
+                manageable={!figureActionBusy}
                 searchBox={searchBox}
                 onChoose={choose}
+                onSwap={setSwappingSlot}
+                onTakeOff={(slot) => void portal.remove(slot)}
                 onExport={(id) => void exportOne(id)}
                 onRemove={setRemoving}
               />
@@ -438,11 +450,22 @@ function Standing({
   figures,
   pictures,
   fromAbove,
+  swappingSlot,
+  disabled,
+  searchBox,
+  onSwap,
+  onTakeOff,
 }: {
   figures: PlacedFigure[];
   pictures: FigurePictures;
   /** Whether the portal is seen from above, so they go all over it. */
   fromAbove: boolean;
+  /** The slot of the figure that's being swapped, which stays outlined. */
+  swappingSlot: number | undefined;
+  disabled: boolean;
+  searchBox: RefObject<HTMLInputElement | null>;
+  onSwap: (slot: number) => void;
+  onTakeOff: (slot: number) => void;
 }) {
   const size = (fromAbove ? SIZES_FROM_ABOVE : SIZES).find(
     ({ count }) => figures.length <= count,
@@ -469,13 +492,27 @@ function Standing({
                 "absolute inset-x-[12%] rounded-[50%] bg-black/45 blur-[3px]",
                 picture?.whole ? "-bottom-[4%] h-[14%]" : "-bottom-[7%] h-[16%]",
               )} />
-            <FigurePicture
+            <FigureButton
               name={name}
-              picture={picture}
-              className="relative"
-              wholeClassName="object-bottom"
-              roundClassName="border-[0.14rem] border-white bg-neutral-800 text-white"
-            />
+              label={`${name}: Swap or remove`}
+              disabled={disabled}
+              isPlaced
+              searchBox={searchBox}
+              onSwap={() => onSwap(slot)}
+              onTakeOff={() => onTakeOff(slot)}
+              className={cn(
+                "relative block w-full cursor-pointer outline-none select-none focus-visible:ring-3 focus-visible:ring-ring aria-disabled:cursor-default hover:not-aria-disabled:figure-outline data-popup-open:figure-outline",
+                slot === swappingSlot && "figure-outline",
+                picture?.whole ? "rounded-md" : "rounded-full",
+              )}
+            >
+              <FigurePicture
+                name={name}
+                picture={picture}
+                wholeClassName="object-bottom"
+                roundClassName="border-[0.14rem] border-white bg-neutral-800 text-white"
+              />
+            </FigureButton>
           </div>
         );
       })}
@@ -594,22 +631,28 @@ function Figures({
   figures,
   pictures,
   placed,
-  action,
+  swapping,
   busy,
   manageable,
   searchBox,
   onChoose,
+  onSwap,
+  onTakeOff,
   onExport,
   onRemove,
 }: {
   figures: FigureFile[];
   pictures: FigurePictures;
-  placed: Set<string>;
-  action: "Place" | "Swap in";
+  /** The slots of the figures on the portal, by ID. */
+  placed: Map<string, number>;
+  /** Whether the next figure that's chosen replaces one on the portal. */
+  swapping: boolean;
   busy: boolean;
   manageable: boolean;
   searchBox: RefObject<HTMLInputElement | null>;
   onChoose: (id: string) => void;
+  onSwap: (slot: number) => void;
+  onTakeOff: (slot: number) => void;
   onExport: (id: string) => void;
   onRemove: (figure: FigureFile) => void;
 }) {
@@ -664,15 +707,20 @@ function Figures({
         <ul className="-mx-1.5 mt-3 grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] content-start gap-x-2 gap-y-3 p-1.5 md:min-h-0 md:flex-1 md:overflow-y-auto md:[scrollbar-gutter:stable]">
           {found.map((figure) => {
             const { id, name, group, usable } = figure;
-            const isPlaced = placed.has(id);
+            const slot = placed.get(id);
+            const isPlaced = slot !== undefined;
             const status = !usable ? "Not a figure file" : isPlaced ? "On the portal" : null;
             return (
               <li key={id} className="group/card relative">
-                <ButtonPrimitive
-                  focusableWhenDisabled
-                  aria-label={status ? `${name}: ${status}` : `${action} ${name}`}
-                  disabled={busy || status !== null}
-                  onClick={() => onChoose(id)}
+                <FigureButton
+                  name={name}
+                  label={status ? `${name}: ${status}` : `${swapping ? "Swap in" : "Place"} ${name}`}
+                  disabled={busy || !usable || (isPlaced && swapping)}
+                  isPlaced={isPlaced}
+                  searchBox={searchBox}
+                  onChoose={() => onChoose(id)}
+                  onSwap={() => isPlaced && onSwap(slot)}
+                  onTakeOff={() => isPlaced && onTakeOff(slot)}
                   className="group flex size-full flex-col items-center rounded-md p-2 text-center outline-none select-none hover:not-aria-disabled:bg-muted focus-visible:ring-3 focus-visible:ring-ring"
                 >
                   <FigurePicture
@@ -698,8 +746,8 @@ function Figures({
                       {status ?? group}
                     </span>
                   )}
-                </ButtonPrimitive>
-                {manageable && (
+                </FigureButton>
+                {manageable && !swapping && (
                   <Menu.Root>
                     <Menu.Trigger
                       render={

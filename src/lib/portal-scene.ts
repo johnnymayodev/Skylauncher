@@ -60,6 +60,8 @@ uniform int kind;
 uniform sampler2D picture, glow;
 uniform vec3 color, light, eye;
 uniform float lit, cutoff, strength;
+/** The number to draw in place of colors, or less than zero to draw as usual. */
+uniform float mark;
 out vec4 result;
 
 const int PORTAL = 0, SURFACE = 1, FIGURE = 2, FLAT = 3, SHADOW = 4;
@@ -72,7 +74,7 @@ float shine(vec3 n, vec3 toEye, vec3 toLight, float sharp) {
   return pow(max(0.0, dot(n, normalize(normalize(toLight) + toEye))), sharp);
 }
 
-void main() {
+void show() {
   if (kind == SHADOW) {
     float edge = clamp(1.0 - length(spot * 2.0 - 1.0), 0.0, 1.0);
     result = vec4(0.0, 0.0, 0.0, strength * edge * edge * (3.0 - 2.0 * edge));
@@ -134,6 +136,48 @@ void main() {
     shown += (base.rgb * 0.75 + 0.08) * light * lit * below * below * exp(-at.y * 38.0);
   }
   result = vec4(min(shown, 1.0), 1.0);
+}
+
+void main() {
+  show();
+  if (mark >= 0.0) result = vec4(mark / 255.0, 0.0, 0.0, 1.0);
+}`;
+
+/** One triangle that covers the whole view. */
+const OUTLINE_VERTEX = `#version 300 es
+out vec2 spot;
+void main() {
+  spot = vec2(gl_VertexID == 1 ? 2.0 : 0.0, gl_VertexID == 2 ? 2.0 : 0.0);
+  gl_Position = vec4(spot * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+/**
+ * A white line around what's in the mask, with a dark one inside it, so that it can be seen
+ * against any light and any figure.
+ */
+const OUTLINE_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 spot;
+uniform sampler2D mask;
+/** How many of the canvas's pixels are in one of the window's. */
+uniform float scale;
+out vec4 result;
+
+/** Whether the mask is this many pixels away in any direction. */
+float near(float pixels) {
+  vec2 size = pixels * scale / vec2(textureSize(mask, 0));
+  float found = 0.0;
+  for (int step = 0; step < 16; step++) {
+    float angle = float(step) * 0.39269908;
+    found = max(found, texture(mask, spot + vec2(cos(angle), sin(angle)) * size).r);
+  }
+  return found;
+}
+
+void main() {
+  float dark = max(near(0.75), near(1.5));
+  float all = max(dark, max(near(2.75), near(4.0)));
+  result = vec4(vec3(1.0 - dark), all * (1.0 - texture(mask, spot).r));
 }`;
 
 const KINDS = { portal: 0, surface: 1, figure: 2, flat: 3, shadow: 4, mound: 5, plastic: 6 };
@@ -205,6 +249,15 @@ export class PortalScene {
   private readonly uniforms = new Map<string, WebGLUniformLocation | null>();
   private readonly white: WebGLTexture;
   private readonly square: WebGLVertexArrayObject;
+  /** A single pixel, for finding out which figure is there. */
+  private readonly pixel: WebGLFramebuffer;
+  private readonly program: WebGLProgram;
+  private readonly outline: WebGLProgram;
+  /** Where the outlined figures are in the view, in white. */
+  private readonly mask: { buffer: WebGLFramebuffer; picture: WebGLTexture; depth: WebGLRenderbuffer };
+  private maskSize = [0, 0];
+  /** The keys of the figures that have an outline. */
+  private outlined = new Set<string>();
   private readonly watcher: ResizeObserver;
   private readonly still = matchMedia("(prefers-reduced-motion: reduce)");
   private readonly models = new Map<string, Promise<Model>>();
@@ -237,24 +290,13 @@ export class PortalScene {
     this.canvas.addEventListener("webglcontextlost", this.fail);
     this.canvas.className = "absolute inset-0 size-full";
 
-    const program = gl.createProgram();
-    for (const [type, source] of [
-      [gl.VERTEX_SHADER, VERTEX],
-      [gl.FRAGMENT_SHADER, FRAGMENT],
-    ] as const) {
-      const shader = gl.createShader(type)!;
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      gl.attachShader(program, shader);
-    }
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      throw new Error(gl.getProgramInfoLog(program) ?? "The shaders don't work.");
-    }
+    this.outline = link(gl, OUTLINE_VERTEX, OUTLINE_FRAGMENT);
+    const program = link(gl, VERTEX, FRAGMENT);
+    this.program = program;
     gl.useProgram(program);
     for (const name of [
       ...["camera", "model", "kind", "picture", "glow", "color"],
-      ...["light", "eye", "lit", "cutoff", "strength"],
+      ...["light", "eye", "lit", "cutoff", "strength", "mark"],
     ]) {
       this.uniforms.set(name, gl.getUniformLocation(program, name));
     }
@@ -271,6 +313,32 @@ export class PortalScene {
       new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]),
       new Uint16Array([0, 1, 2, 0, 2, 3]),
     );
+    this.pixel = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.pixel);
+    for (const [part, format] of [
+      [gl.COLOR_ATTACHMENT0, gl.RGBA8],
+      [gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT16],
+    ]) {
+      const buffer = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+      gl.renderbufferStorage(gl.RENDERBUFFER, format, 1, 1);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, part, gl.RENDERBUFFER, buffer);
+    }
+    this.mask = {
+      buffer: gl.createFramebuffer(),
+      picture: gl.createTexture(),
+      depth: gl.createRenderbuffer(),
+    };
+    gl.bindTexture(gl.TEXTURE_2D, this.mask.picture);
+    for (const [name, value] of [
+      [gl.TEXTURE_MIN_FILTER, gl.LINEAR],
+      [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+      [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+      [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
+    ]) {
+      gl.texParameteri(gl.TEXTURE_2D, name, value);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.watcher = new ResizeObserver(() => this.resize());
     this.watcher.observe(parent);
   }
@@ -336,6 +404,12 @@ export class PortalScene {
     this.arrange();
   }
 
+  /** Draws a line around these figures, and no others. */
+  setOutlined(keys: string[]) {
+    this.outlined = new Set(keys);
+    this.draw();
+  }
+
   /** Turns it along with the pointer. The distances are parts of the view's width. */
   drag(right: number, down: number, seconds: number) {
     this.held = true;
@@ -380,6 +454,55 @@ export class PortalScene {
   get turned() {
     const degrees = Math.round(((this.goal?.turn ?? this.turn) * 180) / Math.PI);
     return ((degrees % 360) + 360) % 360;
+  }
+
+  /** The key of the figure at a place in the window, or `null` if there isn't one. */
+  figureAt(clientX: number, clientY: number) {
+    const { gl, canvas } = this;
+    if (this.portal.length === 0 || canvas.width === 0 || canvas.height === 0) return null;
+    const bounds = canvas.getBoundingClientRect();
+    const column = Math.floor(((clientX - bounds.left) / bounds.width) * canvas.width);
+    const row = Math.floor(((bounds.bottom - clientY) / bounds.height) * canvas.height);
+    // Draws a number in place of each figure, moved so that only this pixel is in it.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.pixel);
+    gl.viewport(-column, -row, canvas.width, canvas.height);
+    this.paint((number) => number);
+    const found = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, found);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return this.placed[found[0] - 1]?.key ?? null;
+  }
+
+  /** About where a figure is in the window, or `null` if it isn't there. */
+  boundsOf(key: string) {
+    const figure = this.placed.find((figure) => figure.key === key);
+    if (!figure?.body || !figure.now) return null;
+    const { body, now } = figure;
+    const [sin, cos] = [Math.sin(this.turn), Math.cos(this.turn)];
+    const x = now.x * cos + now.z * sin;
+    const z = now.z * cos - now.x * sin;
+    const flat = "flat" in body;
+    const side = flat ? (now.size * body.aspect) / 2 : now.base || now.size * body.model.reach * 0.6;
+    const top = flat ? now.size * Math.cos(this.tilt) : now.lift + now.size * body.model.height;
+    const { camera } = look(this.tilt, this.canvas.width / this.canvas.height, this.room);
+    const bounds = this.canvas.getBoundingClientRect();
+    const places = [
+      [x - side, 0, z],
+      [x + side, 0, z],
+      [x, 0, z + (flat ? 0 : side)],
+      [x, top, z],
+    ].map(([x, y, z]) => {
+      const [across, up, , away] = [0, 1, 2, 3].map(
+        (row) => camera[row] * x + camera[row + 4] * y + camera[row + 8] * z + camera[row + 12],
+      );
+      return [
+        bounds.left + ((across / away + 1) / 2) * bounds.width,
+        bounds.top + ((1 - up / away) / 2) * bounds.height,
+      ];
+    });
+    const [across, down] = [0, 1].map((axis) => places.map((place) => place[axis]));
+    const [left, up] = [Math.min(...across), Math.min(...down)];
+    return new DOMRect(left, up, Math.max(...across) - left, Math.max(...down) - up);
   }
 
   private readonly fail = () => {
@@ -628,15 +751,65 @@ export class PortalScene {
   }
 
   private render(time: number) {
-    const { gl, canvas, tilt } = this;
+    const { gl, canvas } = this;
     if (this.portal.length === 0 || canvas.width === 0 || canvas.height === 0) return;
     // After a pause it starts moving now, and not from the last time it was drawn.
     const seconds = this.last === 0 ? 0.016 : clamp((time - this.last) / 1000, 0, 0.05);
     const moving = this.move(seconds);
     this.last = moving ? time : 0;
 
-    const { camera, eye } = look(tilt, canvas.width / canvas.height, this.room);
     gl.viewport(0, 0, canvas.width, canvas.height);
+    this.paint(null);
+    this.drawOutline();
+    if (moving) this.draw();
+  }
+
+  private drawOutline() {
+    const { gl, canvas, mask } = this;
+    const chosen = this.placed.map(({ key, body }) => body !== null && this.outlined.has(key));
+    if (!chosen.includes(true)) return;
+    const { width, height } = canvas;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, mask.buffer);
+    if (this.maskSize[0] !== width || this.maskSize[1] !== height) {
+      this.maskSize = [width, height];
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, mask.picture);
+      gl.texImage2D(
+        ...[gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null] as const,
+      );
+      gl.framebufferTexture2D(
+        ...[gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, mask.picture, 0] as const,
+      );
+      gl.bindRenderbuffer(gl.RENDERBUFFER, mask.depth);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, width, height);
+      gl.framebufferRenderbuffer(
+        ...[gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, mask.depth] as const,
+      );
+    }
+    // Only what can be seen of them, so what's in front of them hides that part.
+    this.paint((number) => (chosen[number - 1] ? 255 : 0));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    gl.useProgram(this.outline);
+    gl.uniform1f(gl.getUniformLocation(this.outline, "scale"), width / this.parent.clientWidth);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, mask.picture);
+    gl.bindVertexArray(null);
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    // The mask can't be in use the next time it's drawn on.
+    gl.bindTexture(gl.TEXTURE_2D, this.white);
+    gl.useProgram(this.program);
+  }
+
+  /** Draws everything as it is now, or only a number from 0 to 255 in place of each figure. */
+  private paint(marks: ((number: number) => number) | null) {
+    const { gl, canvas, tilt } = this;
+    const { camera, eye } = look(tilt, canvas.width / canvas.height, this.room);
+    const mark = (number: number) => gl.uniform1f(this.at("mark"), marks ? marks(number) : -1);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.uniformMatrix4fv(this.at("camera"), false, camera);
@@ -644,25 +817,28 @@ export class PortalScene {
     gl.uniform3fv(this.at("light"), this.light.now);
     gl.uniform1f(this.at("lit"), this.lit.now);
 
+    // The portal can be in front of a figure, so it's drawn as a zero.
+    gl.uniform1f(this.at("mark"), marks ? 0 : -1);
     // What the portal stands on is in the way of nothing.
-    this.shadow(0, PORTAL_BOTTOM - 0.001, 0, PORTAL_RADIUS * 1.2, 0.6);
+    if (!marks) this.shadow(0, PORTAL_BOTTOM - 0.001, 0, PORTAL_RADIUS * 1.2, 0.6);
     const [sin, cos] = [Math.sin(this.turn), Math.cos(this.turn)];
     this.parts(this.portal, turned(sin, cos, 1, 0, 0, 0), ({ glows }) =>
       glows ? KINDS.surface : KINDS.portal,
     );
 
-    const standing = this.placed.flatMap(({ body, now }) => {
+    const standing = this.placed.flatMap(({ body, now }, index) => {
       if (!body || !now) return [];
       const x = now.x * cos + now.z * sin;
       const z = now.z * cos - now.x * sin;
-      return [{ ...now, body, x, z }];
+      return [{ ...now, body, x, z, number: index + 1 }];
     });
-    for (const { body, x, y, z, size, base } of standing) {
+    for (const { body, x, y, z, size, base } of marks ? [] : standing) {
       const wide = "model" in body ? Math.min(body.model.reach, body.model.height * 0.45) : 0.4;
       this.shadow(x, 0.0004, z, base * 1.35 || size * wide * 1.25, 0.5 * clamp(1 - y * 20, 0, 1));
     }
-    for (const { body, x, y, z, size, base, lift } of standing) {
+    for (const { body, x, y, z, size, base, lift, number } of standing) {
       if (!("model" in body)) continue;
+      mark(number);
       const { parts, center, ground, feet } = body.model;
       if (body.base) {
         const place = turned(sin, cos, base, x, y, z);
@@ -685,10 +861,11 @@ export class PortalScene {
       );
     }
     // Flat ones always face the view, and have soft edges, so the closest comes last.
-    gl.enable(gl.BLEND);
+    if (!marks) gl.enable(gl.BLEND);
     gl.uniform1i(this.at("kind"), KINDS.flat);
-    for (const { body, x, y, z, size } of standing.sort((a, b) => a.z - b.z)) {
+    for (const { body, x, y, z, size, number } of standing.sort((a, b) => a.z - b.z)) {
       if (!("flat" in body)) continue;
+      mark(number);
       const [up, back] = [Math.cos(tilt) * size, Math.sin(tilt) * size];
       gl.uniformMatrix4fv(this.at("model"), false, [
         ...[size * body.aspect, 0, 0, 0],
@@ -702,7 +879,6 @@ export class PortalScene {
       gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
     }
     gl.disable(gl.BLEND);
-    if (moving) this.draw();
   }
 
   private parts(
@@ -744,6 +920,25 @@ export class PortalScene {
     gl.depthMask(true);
     gl.disable(gl.BLEND);
   }
+}
+
+/** Throws if the shaders don't work on this PC. */
+function link(gl: WebGL2RenderingContext, vertex: string, fragment: string) {
+  const program = gl.createProgram();
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, vertex],
+    [gl.FRAGMENT_SHADER, fragment],
+  ] as const) {
+    const shader = gl.createShader(type)!;
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    throw new Error(gl.getProgramInfoLog(program) ?? "The shaders don't work.");
+  }
+  return program;
 }
 
 /** Where a model that's this tall touches the ground. */

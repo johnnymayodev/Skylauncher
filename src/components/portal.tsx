@@ -68,7 +68,7 @@ export function isOriginal(game: string | null) {
 
 /**
  * The portal that came with a game, or else the original one, lit when it can be used.
- * Decorative: the text says the same. `children` stand on top of it.
+ * Its pictures are decorative: the text says the same. `children` stand on top of it.
  */
 export function Portal({
   game,
@@ -89,7 +89,6 @@ export function Portal({
   const shape = `url("${look.light}")`;
   return (
     <div
-      aria-hidden
       className={cn("relative aspect-(--portal-aspect)", className)}
       style={
         {
