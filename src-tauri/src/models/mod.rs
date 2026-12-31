@@ -45,6 +45,8 @@ const FOLDER: &str = "character";
 /// Goes up when the pictures or models get better, so that users can make them again.
 const VERSION: u32 = 2;
 const RECORD: &str = "made.json";
+/// What the files from a disc and the new pictures need while they're being made.
+const SPACE_NEEDED: u64 = 1 << 30;
 
 /// Which picture a figure has. Some characters have a figure with other colors too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -247,13 +249,15 @@ impl FigureModels {
     }
 
     /// Makes the pictures from `discs`, each with the ID of its game. The ones there are
-    /// stay until all new ones are done. `temporary` needs up to a gigabyte for a moment.
+    /// stay until all new ones are done. `free` is the space on the drive of `temporary`, if
+    /// that's known, and nothing happens if there isn't enough.
     pub fn make(
         &self,
         discs: &[(&'static str, PathBuf)],
         dolphin: &Path,
         folder: &Path,
         temporary: &Path,
+        free: Option<u64>,
         changed: impl Fn() + Sync,
     ) -> Result<(), String> {
         let first = discs
@@ -263,6 +267,11 @@ impl FigureModels {
             "This copy of Dolphin doesn't have DolphinTool.exe, which Skylauncher needs to \
              read your games. Get Dolphin again from its website.",
         )?;
+        if free.is_some_and(|free| free < SPACE_NEEDED) {
+            return Err(
+                "This needs 1 GB of free space on your PC. Free some up, then try again.".into(),
+            );
+        }
         let _working = self.start(first.0, &changed)?;
         let new = temporary.join("pictures");
         let _ = fs::remove_dir_all(temporary);
@@ -575,17 +584,24 @@ mod tests {
         let dolphin = dir.path().join("Dolphin.exe");
         let discs = [("SSP", dir.path().join("game.iso"))];
         let changes = AtomicUsize::new(0);
-        let make = |discs: &[_]| {
-            models.make(discs, &dolphin, &folder, &temporary, || {
+        let make_with = |discs: &[_], free| {
+            models.make(discs, &dolphin, &folder, &temporary, free, || {
                 changes.fetch_add(1, Ordering::Relaxed);
             })
         };
+        let make = |discs: &[_]| make_with(discs, None);
 
         assert!(make(&[]).unwrap_err().contains("game folders"));
         assert!(make(&discs).unwrap_err().contains("DolphinTool.exe"));
         // A tool that doesn't start.
         fs::write(dir.path().join("DolphinTool.exe"), "").unwrap();
+        let full = make_with(&discs, Some(SPACE_NEEDED - 1)).unwrap_err();
+        assert!(full.contains("free space"));
+        // It didn't even start.
+        assert_eq!(changes.load(Ordering::Relaxed), 0);
         assert!(make(&discs).unwrap_err().contains("No figures"));
+        let enough = make_with(&discs, Some(SPACE_NEEDED)).unwrap_err();
+        assert!(enough.contains("No figures"));
         assert!(changes.into_inner() > 0);
         assert!(!temporary.exists());
 
@@ -665,6 +681,7 @@ mod tests {
                 &path("SKYLAUNCHER_DOLPHIN"),
                 &folder,
                 &dir.path().join("t"),
+                files::free_space(dir.path()),
                 || {
                     if let Some(Progress { game, done, total }) = lock(&models.0).clone() {
                         let mut last = lock(&last);

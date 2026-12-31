@@ -25,6 +25,7 @@ use crate::{
     dolphin::{self, DolphinStatus, Platform, RunningDolphin, SearchLocations},
     driver::{self, Change, Computer, DriverChange, DriverStatus, Step, ThisComputer},
     figures::{FigureLibrary, KnownFigures},
+    files,
     games::{GameSettings, PortalGame},
     library::{self, GameLibrary},
     models::{self, FigureModels, ModelStatus},
@@ -421,13 +422,9 @@ pub fn make_figure_models(app: AppHandle, models: State<FigureModels>) -> Result
             models.status(&folder, &ids(&games)),
         );
     };
-    let result = models.make(
-        &games,
-        &dolphin,
-        &folder,
-        &models_work_folder(&app)?,
-        notify,
-    );
+    let temporary = models_work_folder(&app)?;
+    let free = files::free_space(&temporary);
+    let result = models.make(&games, &dolphin, &folder, &temporary, free, notify);
     notify();
     result
 }

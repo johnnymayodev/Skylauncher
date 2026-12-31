@@ -14,6 +14,7 @@
   --primary-foreground: light-dark(#ffffff, #000000);
   --ring: light-dark(#0b62d6, #4a9eff);
   --destructive: light-dark(#b42318, #ff8a75);
+  --warning: light-dark(#8a5700, #f5c451);
 
   --portal-light: light-dark(#1487ff, #45b8ff);
 }
@@ -30,6 +31,7 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-ring: var(--ring);
   --color-destructive: var(--destructive);
+  --color-warning: var(--warning);
 
   /* Detection is usually instant; only show that it's happening if it isn't. */
   --animate-appear-late: appear 150ms 300ms both;

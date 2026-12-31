@@ -3,7 +3,6 @@ import { cn } from "@/lib/utils";
 
 /** One thing to set up: what state it's in, and what the user can do about it. */
 export function SetupPanel({
-  heading: Heading,
   title,
   body,
   actions,
@@ -11,7 +10,6 @@ export function SetupPanel({
   note,
   className,
 }: {
-  heading: "h1" | "h2";
   title: string;
   body: ReactNode;
   actions?: ReactNode;
@@ -23,9 +21,9 @@ export function SetupPanel({
   return (
     <div className={cn("max-w-xl", className)}>
       <div role="status">
-        <Heading className="text-4xl font-semibold tracking-tight text-balance">
+        <h1 className="text-4xl font-semibold tracking-tight text-balance">
           {title}
-        </Heading>
+        </h1>
         <div className="mt-4 space-y-3 leading-relaxed text-muted-foreground">
           {body}
         </div>

@@ -3,14 +3,8 @@ import { SetupPanel } from "@/components/setup-panel";
 import { Button } from "@/components/ui/button";
 import type { Dolphin } from "@/lib/dolphin";
 
-/** Shows where Dolphin is and lets the user fix it. Used for first-run setup and in Settings. */
-export function DolphinSetup({
-  dolphin,
-  heading,
-}: {
-  dolphin: Dolphin;
-  heading: "h1" | "h2";
-}) {
+/** Shows where Dolphin is and lets the user fix it, until it's ready. */
+export function DolphinSetup({ dolphin }: { dolphin: Dolphin }) {
   const { status, pending, error, opened } = dolphin;
   const busy = pending !== null;
 
@@ -19,8 +13,8 @@ export function DolphinSetup({
       Use this copy
     </Button>
   );
-  const open = (variant: "default" | "secondary") => (
-    <Button variant={variant} onClick={dolphin.open} disabled={busy}>
+  const open = (
+    <Button variant="secondary" onClick={dolphin.open} disabled={busy}>
       {pending === "open" ? "Opening Dolphin…" : "Open Dolphin"}
     </Button>
   );
@@ -52,20 +46,7 @@ export function DolphinSetup({
       actions = error ? recover : null;
       break;
     case "ready":
-      title = "Dolphin is ready";
-      body = (
-        <>
-          <p>Skylauncher runs your games with this copy.</p>
-          <FilePath path={status.path} />
-        </>
-      );
-      actions = (
-        <>
-          {open("default")}
-          {choose("secondary", "Choose another")}
-        </>
-      );
-      break;
+      return null;
     case "detected":
       title = "Found Dolphin";
       body = (
@@ -78,7 +59,7 @@ export function DolphinSetup({
         <>
           {accept}
           {choose("secondary", "Choose another")}
-          {open("secondary")}
+          {open}
         </>
       );
       break;
@@ -102,7 +83,7 @@ export function DolphinSetup({
         <>
           {accept}
           {choose("secondary", "Choose another")}
-          {open("secondary")}
+          {open}
         </>
       ) : (
         recover
@@ -128,7 +109,6 @@ export function DolphinSetup({
 
   return (
     <SetupPanel
-      heading={heading}
       title={title}
       body={body}
       actions={actions}

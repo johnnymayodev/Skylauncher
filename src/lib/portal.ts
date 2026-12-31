@@ -142,10 +142,16 @@ export function useSkylauncherPortal() {
 
 export type PortalGames = ReturnType<typeof usePortalGames>;
 
-/** Which games use the portal. `dolphinPath` is `null` while there's no Dolphin to ask. */
-export function usePortalGames(dolphinPath: string | null) {
+/**
+ * Which games use the portal. `dolphinPath` is `null` while there's no Dolphin to ask, and
+ * `running` is the ID of the game that's running.
+ */
+export function usePortalGames(dolphinPath: string | null, running: string | null) {
   /** `null` until the first answer. */
   const [list, setList] = useState<PortalGame[] | null>(null);
+  /** The running game, if it was changed since it started, and what it started with. */
+  const [changed, setChanged] = useState<Omit<PortalGame, "name"> | null>(null);
+  if (changed && changed.id !== running) setChanged(null);
   const { busy, error, run } = useCommands();
 
   useEffect(() => {
@@ -162,10 +168,14 @@ export function usePortalGames(dolphinPath: string | null) {
     list,
     busy,
     error,
+    /** Whether the game is running with another setting, because it only reads it as it starts. */
+    needsRestart: ({ id, usesPortal }: PortalGame) =>
+      changed?.id === id && changed.usesPortal !== usesPortal,
     set: (id: string, usesPortal: boolean) =>
-      run(async () =>
-        setList(await invoke<PortalGame[]>("set_portal_game", { id, usesPortal })),
-      ),
+      run(async () => {
+        setList(await invoke<PortalGame[]>("set_portal_game", { id, usesPortal }));
+        if (id === running) setChanged((first) => first ?? { id, usesPortal: !usesPortal });
+      }),
   };
 }
 

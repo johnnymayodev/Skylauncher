@@ -50,7 +50,7 @@ The Skylauncher portal is a virtual Portal of Power. Users place, swap and remov
 
 - Figures are `.sky` files. The user chooses a folder, and Skylauncher lists every figure in it and in the folders inside it. The choice is saved in `settings.json`.
 - The game saves progress straight to the figure's file, so users should keep a backup. It saves in its own time, about 20 seconds after collecting gold in Spyro's Adventure. Progress it hasn't saved is lost when the figure is removed, as with a real portal.
-- The user turns the portal on for each Skylanders game in Settings. After that it doesn't matter how or when they open Dolphin, and they can plug the portal in while the game runs. A game that was already running when it was turned on needs a restart, but Dolphin doesn't.
+- The user turns the portal on for each Skylanders game in Settings. After that it doesn't matter how or when they open Dolphin, and they can plug the portal in while the game runs. A game that was already running when it was turned on needs a restart, but Dolphin doesn't. Settings says so if the user changes the game that's running.
 - A Dolphin save state brings back the game as it was, including which portal it was using, so the game may not see this one after loading an older state. If that happens, start the game normally and make a new state. Saves made inside the game aren't affected.
 
 ### Pictures
@@ -58,7 +58,7 @@ The Skylauncher portal is a virtual Portal of Power. Users place, swap and remov
 - At first, the figures' pictures are the round portraits from Spyro's Adventure. Skylauncher reads them from the user's own copy of the game, with the `DolphinTool.exe` that comes with Dolphin, and only keeps them in memory. **Never commit pictures from a game.**
 - A figure's file has a number for its character, so its name doesn't matter. There are pictures for the 32 characters of Spyro's Adventure and five of their Dark and Legendary versions. Other figures show their initials, and so does every figure if there's no copy of the game or no `DolphinTool.exe`.
 - **Make pictures** in Settings replaces the portraits with pictures of the whole figures, made from the 3D models in the user's copy of the game. That gives 37 pictures: the 32 characters, Dark Spyro and four Legendary versions. It also makes a 3D model of each, which is what stands on the 3D portal. Only Spyro's Adventure works for now.
-- Skylauncher keeps those pictures and models (`.glb` files) in `figures` in its local data folder (`%LOCALAPPDATA%\com.skylauncher.desktop` on Windows). While it makes them, it unpacks about 1 GB of the game into its cache folder, and removes that afterwards. **Remove pictures** in Settings deletes them.
+- Skylauncher keeps those pictures and models (`.glb` files) in `figures` in its local data folder (`%LOCALAPPDATA%\com.skylauncher.desktop` on Windows). While it makes them, it unpacks about 1 GB of the game into its cache folder, and removes that afterwards. It doesn't start if the drive has less than 1 GB free. **Remove pictures** in Settings deletes them.
 - The Portal screen shows the portal that came with the game that's running, or with the last one that ran. Skylauncher reads the game's ID from Dolphin's window title. If the user has turned off **Show Active Title in Window Title** in Dolphin, it can't tell, and the portal stays as it was.
 - The portal from Spyro's Adventure is in 3D, and Giants shows it too. Users turn it by dragging or with the arrow keys, and a double-click turns it back. Figures without a model stand on it as flat pictures. If the PC can't show WebGL 2, it's a picture like the others.
 - The 3D portal is `src/assets/portals/spyros-adventure.glb`, made from a 3D scan of the real one in [Skylanders-Models](https://github.com/TheDevAtlas/Skylanders-Models). The scan has a million triangles and this has 24,000. Its sizes are in meters, and the middle of the surface that figures stand on is at zero. That repository doesn't have a license or say who made the scan.
@@ -106,10 +106,10 @@ To move to another driver version, update `installer` in `src-tauri/src/driver/m
 | `src-tauri/src/figures.rs` | Finding figure files. The frontend gets IDs, never paths |
 | `src-tauri/src/pictures.rs`, `lzma.rs` | Reading the figures' pictures from the game, and unpacking its files |
 | `src-tauri/src/models/`, `dolphin_tool.rs` | Making pictures and 3D models of whole figures from the game's models, and running `DolphinTool.exe` |
-| `src/components/figure-models.tsx`, `figure-picture.tsx` | Making the pictures in Settings, and showing them |
+| `src/components/figure-picture.tsx` | Showing the figures' pictures |
 | `src/components/portal-3d.tsx`, `src/lib/portal-scene.ts`, `src/lib/glb.ts` | The 3D portal: turning it, drawing it, and reading model files |
 | `src/components/portal-screen.tsx`, `portal-setup.tsx` | The Portal screen and the setup step |
-| `src/components/portal-games.tsx` | The list of games in Settings |
+| `src/components/settings-screen.tsx`, `settings-layout.tsx` | The Settings screen, and the sections and rows it's made of |
 
 To see the locked state on your own PC, start the driver with the security setting `D:P(A;;GA;;;SY)(A;;GA;;;BA)` on its device, `ROOT\USB\0000`, and clear the setting afterwards.
 

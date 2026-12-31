@@ -1,10 +1,9 @@
 import { useState } from "react";
 import { DolphinSetup } from "@/components/dolphin-setup";
-import { FigureModelsSettings } from "@/components/figure-models";
 import { LibraryScreen } from "@/components/library-screen";
-import { PortalGamesSettings } from "@/components/portal-games";
 import { PortalScreen } from "@/components/portal-screen";
 import { PortalSetup } from "@/components/portal-setup";
+import { SettingsScreen } from "@/components/settings-screen";
 import { Sidebar, type View } from "@/components/sidebar";
 import { useDolphin, useLastGame, useRunningDolphin } from "@/lib/dolphin";
 import { useGameCovers } from "@/lib/library";
@@ -28,7 +27,7 @@ export function App() {
     (driver.status !== null && driver.status.state !== "unsupported");
   const portalDolphin =
     portalSupported && dolphin.status?.state === "ready" ? dolphin.status.path : null;
-  const games = usePortalGames(portalDolphin);
+  const games = usePortalGames(portalDolphin, running?.game ?? null);
   const models = useFigureModels();
   const pictures = useFigurePictures(models, portalDolphin);
   const covers = useGameCovers();
@@ -41,7 +40,7 @@ export function App() {
   if (dolphin.status?.state !== "ready") {
     return (
       <main className="mx-auto grid min-h-screen max-w-160 items-center px-8 py-12">
-        <DolphinSetup dolphin={dolphin} heading="h1" />
+        <DolphinSetup dolphin={dolphin} />
       </main>
     );
   }
@@ -90,29 +89,19 @@ export function App() {
             />
           ) : (
             <div className="mx-auto max-w-5xl">
-              <PortalSetup driver={driver} heading="h1" />
+              <PortalSetup driver={driver} />
             </div>
           ))}
         {view === "settings" && (
-          <div className="mx-auto max-w-5xl">
-            <h1 className="sr-only">Settings</h1>
-            <DolphinSetup dolphin={dolphin} heading="h2" />
-            {portalSupported && showGames && (
-              <div className="mt-16 border-t pt-16">
-                <PortalGamesSettings games={games} goTo={choosingGames} />
-              </div>
-            )}
-            {portalSupported && (
-              <div className="mt-16 border-t pt-16">
-                <FigureModelsSettings models={models} />
-              </div>
-            )}
-            {portalSupported && (
-              <div className="mt-16 border-t pt-16">
-                <PortalSetup driver={driver} heading="h2" />
-              </div>
-            )}
-          </div>
+          <SettingsScreen
+            dolphin={dolphin}
+            dolphinPath={dolphin.status.path}
+            games={portalSupported && showGames ? games : null}
+            goToGames={choosingGames}
+            models={models}
+            driver={portalSupported ? driver : null}
+            onSetUpPortal={() => setView("portal")}
+          />
         )}
       </main>
     </div>
