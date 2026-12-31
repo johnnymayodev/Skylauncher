@@ -1,0 +1,215 @@
+namespace skylauncher.bases
+
+/// Moving a corner to one next to it, which removes the triangles between them.
+@derive(Copy)
+priv struct Move { cost: f64, from: u32, to: u32, age: u32 }
+
+/// What's known about each corner while they're removed.
+priv struct Simplifier {
+    mesh: Mesh
+    /// Ten numbers that tell how far a place is from all the triangles that were here.
+    shapes: Vec<[f64; 10]>
+    areas: Vec<f64>
+    /// The triangles that a corner is part of, and also some that are gone.
+    around: Vec<Vec<u32>>
+    is_gone: Vec<bool>
+    /// Counts the changes near a corner. Moves from before a change don't count anymore.
+    ages: Vec<u32>
+    moves: Moves
+}
+
+/// The moves, with the cheapest one first.
+priv struct Moves { heap: Vec<Move> = [] }
+
+priv fn Moves.put(mut moves: Moves, added: Move) {
+    let i = moves.heap.len()
+    moves.heap.push(added)
+    while i > 0 {
+        let above = (i - 1) / 2
+        if moves.heap[above].cost <= added.cost { break }
+        moves.heap[i] = moves.heap[above]
+        i = above
+    }
+    moves.heap[i] = added
+}
+
+priv fn Moves.take(mut moves: Moves) -> Option<Move> {
+    if moves.heap.is_empty() { return .None }
+    let last = moves.heap[moves.heap.len() - 1]
+    moves.heap.truncate(moves.heap.len() - 1)
+    if moves.heap.is_empty() { return .Some(last) }
+    let cheapest = moves.heap[0]
+    let i: u64 = 0
+    loop {
+        let below = i * 2 + 1
+        if below >= moves.heap.len() { break }
+        if below + 1 < moves.heap.len() && moves.heap[below + 1].cost < moves.heap[below].cost { below += 1 }
+        if moves.heap[below].cost >= last.cost { break }
+        moves.heap[i] = moves.heap[below]
+        i = below
+    }
+    moves.heap[i] = last
+    .Some(cheapest)
+}
+
+/// Removes corners until `goal` triangles are left. The others stay exactly as they were.
+pub fn Mesh.simplify(move mesh: Mesh, goal: u64) -> Mesh {
+    let it = Simplifier.of(move mesh)
+    for corner in 0..it.mesh.places.len() { it.offer(corner.to_u32()) }
+    let left = it.mesh.triangles.len()
+    while left > goal {
+        let .Some(next) = it.moves.take() else { break }
+        let from = next.from.to_u64()
+        if next.age != it.ages[from] || it.around[from].is_empty() { continue }
+        if !it.can_do(next) {
+            it.ages[from] += 1
+            continue
+        }
+        left -= it.do(next)
+        it.ages[next.to.to_u64()] += 1
+        it.offer(next.to)
+        for corner in it.next_to(next.to) {
+            it.ages[corner.to_u64()] += 1
+            it.offer(corner)
+        }
+    }
+    it.rest()
+}
+
+priv fn Simplifier.of(move mesh: Mesh) -> Simplifier {
+    let count = mesh.places.len()
+    let it = Simplifier {
+        shapes: Vec.filled(count, [0.0; 10])
+        areas: Vec.filled(count, 0.0)
+        around: [Vec.new() for _ in 0..count]
+        is_gone: Vec.filled(mesh.triangles.len(), false)
+        ages: Vec.filled(count, 0)
+        moves: Moves {}
+        mesh: move mesh
+    }
+    for number in 0..it.mesh.triangles.len() {
+        let corners = it.mesh.triangles[number]
+        for corner in corners { it.around[corner.to_u64()].push(number.to_u32()) }
+        let facing = it.facing(corners)
+        let size = length(facing)
+        if size < 1e-14 { continue }
+        let (x, y, z) = (facing[0] / size, facing[1] / size, facing[2] / size)
+        let w = -dot([x, y, z], it.mesh.places[corners[0].to_u64()])
+        let shape: [f64; 10] = [x * x, x * y, x * z, x * w, y * y, y * z, y * w, z * z, z * w, w * w]
+        for each in corners {
+            let corner = each.to_u64()
+            it.areas[corner] += size / 6.0
+            for k in 0..10 { it.shapes[corner][k] += shape[k] * size / 2.0 }
+        }
+    }
+    it
+}
+
+/// Which way a triangle faces. The length is twice its area.
+priv fn Simplifier.facing(it: Simplifier, corners: [u32; 3]) -> [f64; 3] {
+    let first = it.mesh.places[corners[0].to_u64()]
+    cross(minus(it.mesh.places[corners[1].to_u64()], first), minus(it.mesh.places[corners[2].to_u64()], first))
+}
+
+/// The triangles that a corner is still part of.
+priv fn Simplifier.triangles_of(it: Simplifier, corner: u32) -> Vec<u32> {
+    it.around[corner.to_u64()].filter({ number => !it.is_gone[number.to_u64()] })
+}
+
+/// The corners that share a triangle with this one.
+priv fn Simplifier.next_to(it: Simplifier, corner: u32) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for number in it.around[corner.to_u64()] {
+        if it.is_gone[number.to_u64()] { continue }
+        for other in it.mesh.triangles[number.to_u64()] { if other != corner && !all.contains(other) { all.push(other) } }
+    }
+    all
+}
+
+/// How much moving a corner changes the shape and the colors.
+priv fn Simplifier.cost(it: Simplifier, from: u64, to: u64) -> f64 {
+    let place = it.mesh.places[to]
+    let (x, y, z) = (place[0], place[1], place[2])
+    let q: [f64; 10] = [0.0; 10]
+    for k in 0..10 { q[k] = it.shapes[from][k] + it.shapes[to][k] }
+    let shape = q[0] * x * x + 2.0 * q[1] * x * y + 2.0 * q[2] * x * z + 2.0 * q[3] * x + q[4] * y * y + 2.0 * q[5] * y * z
+        + 2.0 * q[6] * y + q[7] * z * z + 2.0 * q[8] * z + q[9]
+    let look = 0.0
+    for k in 0..4 {
+        let change = it.mesh.colors[from][k] - it.mesh.colors[to][k]
+        look += change * change
+    }
+    let turn = minus(it.mesh.facings[from], it.mesh.facings[to])
+    let moved = minus(it.mesh.places[from], place)
+    max(shape, 0.0) + it.areas[from] * (look * 0.0006 + dot(turn, turn) * 0.00012) + 1e-7 * dot(moved, moved)
+}
+
+/// Adds the cheapest move of a corner.
+priv fn Simplifier.offer(mut it: Simplifier, from: u32) {
+    let best: Option<Move> = .None
+    for to in it.next_to(from) {
+        let cost = it.cost(from.to_u64(), to.to_u64())
+        if best is .Some(known) && cost >= known.cost { continue }
+        best = .Some(.{ cost, from, to, age: it.ages[from.to_u64()] })
+    }
+    if best is .Some(cheapest) { it.moves.put(cheapest) }
+}
+
+priv fn has(corners: [u32; 3], corner: u32) -> bool { corners[0] == corner || corners[1] == corner || corners[2] == corner }
+
+/// Not if it would tear the surface or turn a triangle too far.
+priv fn Simplifier.can_do(it: Simplifier, next: Move) -> bool {
+    let near = it.next_to(next.to)
+    if it.next_to(next.from).filter({ corner => near.contains(corner) }).len() != 2 { return false }
+    for number in it.triangles_of(next.from) {
+        let corners = it.mesh.triangles[number.to_u64()]
+        if has(corners, next.to) { continue }
+        let before = it.facing(corners)
+        for k in 0..3 { if corners[k] == next.from { corners[k] = next.to } }
+        let after = it.facing(corners)
+        if dot(before, after) < 0.3 * length(before) * length(after) { return false }
+    }
+    true
+}
+
+/// Returns how many triangles that removed.
+priv fn Simplifier.do(mut it: Simplifier, next: Move) -> u64 {
+    let (from, to) = (next.from.to_u64(), next.to.to_u64())
+    let removed: u64 = 0
+    for each in it.triangles_of(next.from) {
+        let number = each.to_u64()
+        if has(it.mesh.triangles[number], next.to) {
+            it.is_gone[number] = true
+            removed += 1
+        } else {
+            for k in 0..3 { if it.mesh.triangles[number][k] == next.from { it.mesh.triangles[number][k] = next.to } }
+            it.around[to].push(each)
+        }
+    }
+    it.around[from].clear()
+    it.areas[to] += it.areas[from]
+    for k in 0..10 { it.shapes[to][k] += it.shapes[from][k] }
+    removed
+}
+
+/// What's left, with new numbers for the corners.
+priv fn Simplifier.rest(it: Simplifier) -> Mesh {
+    let rest = Mesh {}
+    let numbers: Vec<u32> = Vec.filled(it.mesh.places.len(), NOTHING)
+    for number in 0..it.is_gone.len() {
+        if it.is_gone[number] { continue }
+        let corners = it.mesh.triangles[number]
+        for k in 0..3 {
+            let old = corners[k].to_u64()
+            if numbers[old] == NOTHING {
+                numbers[old] = rest.places.len().to_u32()
+                rest.places.push(it.mesh.places[old])
+                rest.facings.push(it.mesh.facings[old])
+                rest.colors.push(it.mesh.colors[old])
+            }
+            corners[k] = numbers[old]
+        }
+        rest.triangles.push(corners)
+    }
+    rest
+}

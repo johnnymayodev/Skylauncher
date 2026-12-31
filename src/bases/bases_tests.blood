@@ -1,0 +1,79 @@
+namespace skylauncher.bases
+
+priv fn sphere() -> Mesh {
+    let formula_middle: [f64; 3] = [0.0, 0.5, 0.0]
+    let all = mesh({ at => ball(at, formula_middle, 0.3) })
+    all.settle({ at => ball(at, formula_middle, 0.3) })
+    all.colors = Vec.filled(all.places.len(), [0.2, 0.4, 0.6, 1.0])
+    all
+}
+
+/// Whether every line between two corners has a triangle on both sides.
+priv fn is_closed(mesh: Mesh) -> bool {
+    let lines: Set<(u32, u32)> = Set.new()
+    for it in mesh.triangles { for k in 0..3 { if !lines.insert((it[k], it[(k + 1) % 3])) { return false } } }
+    for it in mesh.triangles { for k in 0..3 { if !lines.contains((it[(k + 1) % 3], it[k])) { return false } } }
+    true
+}
+
+// The triangles are clockwise from the outside, which doesn't matter to the app.
+test "a mesh is on the surface of its formula and faces out" {
+    let all = sphere()
+    assert is_closed(all)
+    for i in 0..all.places.len() {
+        let out = minus(all.places[i], [0.0, 0.5, 0.0])
+        assert abs(length(out) - 0.3) < 0.0001
+        assert dot(out, all.facings[i]) > 0.29
+    }
+    for it in all.triangles {
+        let (a, b, c) = (all.places[it[0].to_u64()], all.places[it[1].to_u64()], all.places[it[2].to_u64()])
+        assert dot(cross(minus(b, a), minus(c, a)), minus(a, [0.0, 0.5, 0.0])) < 0.0
+    }
+}
+
+test "a simpler mesh keeps the shape and some of the corners" {
+    let all = sphere()
+    let places = all.places.clone()
+    let simple = all.simplify(400)
+    assert simple.triangles.len() == 400
+    assert simple.places.len() == 202
+    assert is_closed(simple)
+    for place in simple.places { assert places.contains(place) }
+}
+
+test "the bases in the program are the ones that the formulas describe" {
+    provide { std.sys.Host } {
+        for element in skylauncher.models.ELEMENTS {
+            let shapes = skylauncher.scene.load(std.sys.Fs.read("src/assets/bases/${element.name().lower()}.glb")?)?
+            assert shapes.len() == 2
+            let sculpture = Sculpture.of(element)
+            // Leaves are thin and end suddenly, so many of their corners are next to the surface.
+            let allowed: u64 = if element == .Life { 25 } else { 2 }
+            for number in 0..2 {
+                let corners = shapes[number].corners
+                let count = corners.len() / 8
+                let off: u64 = 0
+                for i in 0..count / 20 {
+                    let first = i * 20 * 8
+                    let at: [f64; 3] = [corners[first].to_f64(), corners[first + 1].to_f64(), corners[first + 2].to_f64()]
+                    let far = if number == 0 { sculpture.mound(at).far } else { sculpture.plastic(at) }
+                    if abs(far) > 0.004 { off += 1 }
+                }
+                assert off * 100 <= count / 20 * allowed
+            }
+        }
+    }
+}
+
+test "the app can read a saved base" {
+    let mound = sphere().simplify(300)
+    let plastic = sphere().simplify(100)
+    let colors = mound.colors.len() * 4
+    let shapes = skylauncher.scene.load(save([mound, plastic]))?
+    assert shapes.len() == 2
+    assert shapes[0].triangles.len() == 900
+    assert shapes[1].triangles.len() == 300
+    assert shapes[0].colors.len() == colors
+    assert shapes[0].colors[0] == 51
+    assert shapes[1].colors.is_empty()
+}

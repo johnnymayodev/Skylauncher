@@ -1,0 +1,161 @@
+namespace skylauncher.bases
+
+// Saves a base in the binary form of glTF. How opaque a color is says how shiny it is instead.
+
+@derive(std.Json)
+priv struct GlbAsset { version: str, generator: str }
+
+@derive(std.Json)
+priv struct GlbScene { nodes: Vec<u64> }
+
+@derive(Copy, std.Json)
+priv struct GlbNode { mesh: u64 }
+
+@derive(std.Json)
+priv struct GlbMesh { primitives: Vec<GlbShape> }
+
+@derive(Copy, std.Json)
+priv struct GlbShape { attributes: GlbAttributes, indices: u64, material: u64 }
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "SCREAMING_SNAKE_CASE")
+priv struct GlbAttributes {
+    position: u64
+    normal: u64
+    @std.Json(omit_empty)
+    color_0: Option<u64>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbMaterial { name: str, pbr_metallic_roughness: GlbDefaults = GlbDefaults {} }
+
+@derive(Copy, std.Json)
+priv struct GlbDefaults {}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbView { buffer: u64, byte_offset: u64, byte_length: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbAccessor {
+    buffer_view: u64
+    component_type: u64
+    count: u64
+    type: str
+    @std.Json(omit_empty)
+    min: Option<Vec<f64>> = .None
+    @std.Json(omit_empty)
+    max: Option<Vec<f64>> = .None
+    @std.Json(omit_empty)
+    normalized: Option<bool> = .None
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbBuffer { byte_length: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GlbFile {
+    asset: GlbAsset
+    scene: u64
+    scenes: Vec<GlbScene>
+    nodes: Vec<GlbNode>
+    meshes: Vec<GlbMesh>
+    materials: Vec<GlbMaterial>
+    accessors: Vec<GlbAccessor>
+    buffer_views: Vec<GlbView>
+    buffers: Vec<GlbBuffer>
+}
+
+// What the format calls decimals, bytes and whole numbers of two bytes.
+priv const DECIMALS: u64 = 5126
+priv const BYTES: u64 = 5121
+priv const WHOLE: u64 = 5123
+
+/// The data, and the lists that say where everything in it is.
+priv struct GlbData {
+    bytes: Vec<u8> = []
+    views: Vec<GlbView> = []
+    accessors: Vec<GlbAccessor> = []
+}
+
+/// Returns the number of the accessor. Each has its own view with the same number.
+priv fn GlbData.add(mut data: GlbData, bytes: Vec<u8>, move accessor: GlbAccessor) -> u64 {
+    data.views.push(.{ buffer: 0, byte_offset: data.bytes.len(), byte_length: bytes.len() })
+    data.bytes.append_copy(bytes)
+    while data.bytes.len() % 4 != 0 { data.bytes.push(0) }
+    data.accessors.push(accessor)
+    data.accessors.len() - 1
+}
+
+priv fn GlbData.add_directions(mut data: GlbData, all: Vec<[f64; 3]>, has_sides: bool) -> u64 {
+    let bytes: Vec<u8> = Vec.with_capacity(all.len() * 12)
+    let low: [f64; 3] = [9.0, 9.0, 9.0]
+    let high: [f64; 3] = [-9.0, -9.0, -9.0]
+    for it in all {
+        for k in 0..3 {
+            let value = it[k].to_f32()
+            bytes.push_u32_le(value.to_bits())
+            low[k] = min(low[k], value.to_f64())
+            high[k] = max(high[k], value.to_f64())
+        }
+    }
+    let accessor = GlbAccessor { buffer_view: data.views.len(), component_type: DECIMALS, count: all.len(), type: "VEC3" }
+    if has_sides {
+        accessor.min = .Some([it for it in low])
+        accessor.max = .Some([it for it in high])
+    }
+    data.add(bytes, accessor)
+}
+
+/// The mound, which has colors, and then the plastic, which gets its color in the app.
+priv fn save(parts: [Mesh; 2]) -> Vec<u8> {
+    let data = GlbData {}
+    let shapes: Vec<GlbShape> = []
+    for number in 0..2 {
+        let part = parts[number]
+        assert part.places.len() <= 65535
+        let position = data.add_directions(part.places, true)
+        let normal = data.add_directions(part.facings, false)
+        let color_0: Option<u64> = .None
+        if number == 0 {
+            let bytes: Vec<u8> = []
+            for color in part.colors { for it in color { bytes.push(std.f64.round(it * 255.0).to_u8()) } }
+            let accessor = GlbAccessor { buffer_view: data.views.len(), component_type: BYTES, count: part.colors.len(), type: "VEC4", normalized: .Some(true) }
+            color_0 = .Some(data.add(bytes, accessor))
+        }
+        let bytes: Vec<u8> = []
+        for triangle in part.triangles { for corner in triangle { bytes.push_u16_le(corner.to_u16()) } }
+        let accessor = GlbAccessor { buffer_view: data.views.len(), component_type: WHOLE, count: part.triangles.len() * 3, type: "SCALAR" }
+        shapes.push(.{ attributes: .{ position, normal, color_0 }, indices: data.add(bytes, accessor), material: number })
+    }
+    let GlbData { bytes, views, accessors } = move data
+    let about = std.json.encode(GlbFile {
+        asset: .{ version: "2.0", generator: "Skylauncher" }
+        scene: 0
+        scenes: [.{ nodes: [0] }]
+        nodes: [.{ mesh: 0 }]
+        meshes: [.{ primitives: move shapes }]
+        materials: [.{ name: "Mound" }, .{ name: "Plastic" }]
+        accessors: move accessors
+        buffer_views: move views
+        buffers: [.{ byte_length: bytes.len() }]
+    })
+    while about.len() % 4 != 0 { about.push(" ") }
+
+    let whole = 12 + 8 + about.len() + 8 + bytes.len()
+    let file: Vec<u8> = Vec.with_capacity(whole)
+    file.push_bytes(std.bytes.of_str("glTF"))
+    file.push_u32_le(2)
+    file.push_u32_le(whole.to_u32())
+    file.push_u32_le(about.len().to_u32())
+    file.push_bytes(std.bytes.of_str("JSON"))
+    file.push_bytes(std.bytes.of_str(about))
+    file.push_u32_le(bytes.len().to_u32())
+    file.push_bytes(std.bytes.of_str("BIN\0"))
+    file.append_copy(bytes)
+    file
+}
