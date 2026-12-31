@@ -49,6 +49,7 @@ test "settings from before Skylauncher was rewritten are kept" {
             own_driver: .Some(134113536000000000)
         }
         settings.save("/config")?
-        assert std.sys.Fs.read_text(file)? == old
+        // The old app ignores what it doesn't know, so it can still read this.
+        assert std.sys.Fs.read_text(file)? == std.text.replace(old, "\n}", ",\n  \"lastGame\": null\n}")
     }
 }
