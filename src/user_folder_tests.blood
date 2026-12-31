@@ -1,0 +1,55 @@
+namespace skylauncher.user_folder
+
+test "finds the user folder like Dolphin does on Windows" {
+    provide { std.sys.MemFs } {
+        let program = join("/pc", "Dolphin-x64")
+        std.sys.Fs.make_dir_all(program)?
+        let exe = join(program, "Dolphin.exe")
+        let portable = UserFolder.at(join(program, "User"))
+        assert Places {}.user_folder(exe, .Windows)? == portable
+
+        let places = Places { documents: .Some("/pc/Documents"), config: .Some("AppData") }
+        assert places.user_folder(exe, .Windows)? == UserFolder.at(join("AppData", "Dolphin Emulator"))
+        let old = join("/pc/Documents", "Dolphin Emulator")
+        std.sys.Fs.make_dir_all(old)?
+        assert places.user_folder(exe, .Windows)? == UserFolder.at(old)
+        places.named = .Some("D:/")
+        assert places.user_folder(exe, .Windows)? == UserFolder.at("D:/")
+        places.beside_program = true
+        assert places.user_folder(exe, .Windows)? == portable
+        places.beside_program = false
+        std.sys.write_text(join(program, "portable.txt"), "")?
+        assert places.user_folder(exe, .Windows)? == portable
+    }
+}
+
+test "finds the user folder like Dolphin does on macOS" {
+    provide { std.sys.MemFs } {
+        let app = "/Applications/Dolphin.app"
+        let places = Places { config: .Some("Application Support") }
+        assert places.user_folder(app, .MacOs)? == UserFolder.at(join("Application Support", "Dolphin"))
+        places.named = .Some("/mine")
+        assert places.user_folder(app, .MacOs)? == UserFolder.at("/mine")
+        assert (try Places {}.user_folder(app, .MacOs)).is_err()
+    }
+}
+
+test "finds the user folder like Dolphin does on Linux" {
+    provide { std.sys.MemFs } {
+        let places = Places { home: .Some("/home"), config: .Some("config"), data: .Some("data") }
+        let program = "/usr/bin/dolphin-emu"
+        std.sys.Fs.make_dir_all("/home")?
+        assert places.user_folder(program, .Linux)? == UserFolder {
+            config: join("config", "dolphin-emu")
+            game_settings: join(join("data", "dolphin-emu"), "GameSettings")
+        }
+        let old = join("/home", ".dolphin-emu")
+        std.sys.Fs.make_dir_all(old)?
+        assert places.user_folder(program, .Linux)? == UserFolder.at(old)
+        places.named = .Some("/mine")
+        assert places.user_folder(program, .Linux)? == UserFolder.at("/mine")
+        let flatpak = join("/var/lib/flatpak/exports/bin", skylauncher.dolphin.FLATPAK_ID)
+        let app = join(join("/home", ".var/app"), skylauncher.dolphin.FLATPAK_ID)
+        assert places.user_folder(flatpak, .Linux)?.config == join(join(app, "config"), "dolphin-emu")
+    }
+}

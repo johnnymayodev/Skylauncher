@@ -1,0 +1,220 @@
+namespace skylauncher.driver
+
+priv const VERSION: str = "0.9.8.1"
+priv const RECORDED_AT: u64 = 7
+
+/// A pretend computer whose programs do what the test says.
+priv struct Pretend {
+    supported: bool = true
+    installed: bool = false
+    trouble: Option<Trouble> = .None
+    started_at: u64 = 1_000
+    is_online: bool = true
+    is_genuine: bool = true
+    /// What asking for permission comes to, if it isn't a yes.
+    refusal: Option<ElevationError> = .None
+    code: u32 = 0
+    /// Whether a program really does its job, whatever its exit code says.
+    is_effective: bool = true
+    ran: Vec<str> = []
+    has_installer: bool = false
+    steps: Vec<Step> = []
+}
+
+priv layer Computer.Pretend(move pc: Shared<Mutex<Pretend>>): Computer {
+    fn is_supported() -> bool { pc.with_mutex { mut pc => pc.supported } }
+    fn installed() -> Option<Installed> {
+        if pc.with_mutex({ mut pc => pc.installed }) {
+            .Some(Installed { version: VERSION, uninstaller: "unins000.exe", recorded_at: RECORDED_AT })
+        } else {
+            .None
+        }
+    }
+    fn trouble() -> Option<Trouble> { pc.with_mutex { mut pc => pc.trouble.clone() } }
+    fn started_at() -> u64 { pc.with_mutex { mut pc => pc.started_at } }
+    fn now() -> u64 { pc.with_mutex { mut pc => pc.started_at + 60 } }
+    fn download_installer() -> str fails { skylauncher.Problem } {
+        if !pc.with_mutex({ mut pc => pc.is_online }) { fail skylauncher.problem("offline") }
+        pc.with_mutex { mut pc => pc.has_installer = true }
+        "installer.exe"
+    }
+    fn verify_installer(_installer: str) -> HeldFile fails { skylauncher.Problem } {
+        if !pc.with_mutex({ mut pc => pc.is_genuine }) { fail skylauncher.problem("not genuine") }
+        HeldFile { handle: 1 }
+    }
+    fn let_go(_file: HeldFile) {}
+    fn remove_installer(_installer: str) { pc.with_mutex { mut pc => pc.has_installer = false } }
+    fn start_elevated(program: str, arguments: str) -> ElevatedProgram fails { ElevationError } {
+        let refusal = pc.with_mutex { mut pc =>
+            pc.ran.push("$program $arguments")
+            pc.refusal.clone()
+        }
+        if refusal is .Some(error) { fail error.clone() }
+        ElevatedProgram { handle: 1 }
+    }
+    fn finish(_program: ElevatedProgram) -> u32 fails { ElevationError } {
+        pc.with_mutex { mut pc =>
+            if pc.is_effective { pc.installed = !pc.installed }
+            pc.code
+        }
+    }
+    fn wait_until_removed() -> bool { pc.with_mutex { mut pc => !pc.installed } }
+}
+
+priv layer Progress.Pretend(move pc: Shared<Mutex<Pretend>>): Progress {
+    fn reached(step: Step) { pc.with_mutex { mut pc => pc.steps.push(step) } }
+}
+
+/// Runs setup or removal.
+priv fn change(change: Change) -> PendingRestart needs { Computer, Progress } fails { skylauncher.Problem } {
+    match change {
+        .Install => install()?
+        .Remove => remove(.Some(RECORDED_AT))?
+    }
+}
+
+priv fn change_problem(what: Change) -> str needs { Computer, Progress } {
+    try { change(what)?; "" } catch { error => error.text.clone() }
+}
+
+test "status without a change under way" {
+    let pc = Shared.new_mutex(Pretend {})
+    defer Shared.release_mutex(move pc)
+    let own = Option.Some(RECORDED_AT)
+    provide { Computer.Pretend(pc.share()) } {
+        assert status(.None, own) == DriverStatus.NotInstalled
+        pc.with_mutex { mut pc => pc.installed = true }
+        assert status(.None, own) == DriverStatus.Ready { version: VERSION, removable: true }
+        pc.with_mutex { mut pc => pc.trouble = .Some(.Failed("no answer")) }
+        assert status(.None, own) == DriverStatus.NotResponding { version: VERSION, reason: "no answer", removable: true }
+        // Told apart from a broken one.
+        pc.with_mutex { mut pc => pc.trouble = .Some(.Locked) }
+        assert status(.None, own) == DriverStatus.Locked(VERSION)
+        pc.with_mutex { mut pc => pc.supported = false }
+        assert status(.None, own) == DriverStatus.Unsupported
+    }
+}
+
+test "a driver that others may need is never removed" {
+    let pc = Shared.new_mutex(Pretend { installed: true, trouble: .Some(.Locked) })
+    defer Shared.release_mutex(move pc)
+    provide { Computer.Pretend(pc.share()), Progress.Pretend(pc.share()) } {
+        assert change_problem(.Remove).starts_with("Another program may need")
+        pc.with_mutex { mut pc => pc.trouble = .None }
+        // Never installed by Skylauncher, or replaced by another program since.
+        for own in [Option<u64>.None, Option.Some(RECORDED_AT - 1)] {
+            assert status(.None, own) == DriverStatus.Ready { version: VERSION, removable: false }
+            assert (try remove(own)).is_err()
+        }
+        assert pc.with_mutex({ mut pc => pc.ran.is_empty() && pc.installed })
+    }
+}
+
+test "setup goes from nothing to ready with one restart" {
+    let pc = Shared.new_mutex(Pretend {})
+    defer Shared.release_mutex(move pc)
+    provide { Computer.Pretend(pc.share()), Progress.Pretend(pc.share()) } {
+        let pending = change(.Install)?
+        assert pc.with_mutex({ mut pc => pc.steps.clone() }) == [Step.Downloading, Step.Checking, Step.Approval, Step.Working]
+        assert !pc.with_mutex({ mut pc => pc.has_installer })
+        assert pc.with_mutex({ mut pc => pc.ran.clone() }) == ["installer.exe $INSTALLER_ARGUMENTS"]
+        assert status(.Some(pending), .Some(RECORDED_AT)) == DriverStatus.RestartNeeded(.Install)
+        // Even a restart right after setup counts.
+        pc.with_mutex { mut pc => pc.started_at += 75 }
+        assert status(.Some(pending), .Some(RECORDED_AT)) == DriverStatus.Ready { version: VERSION, removable: true }
+    }
+}
+
+test "removal goes from ready to nothing with one restart" {
+    let pc = Shared.new_mutex(Pretend { installed: true })
+    defer Shared.release_mutex(move pc)
+    provide { Computer.Pretend(pc.share()), Progress.Pretend(pc.share()) } {
+        let pending = change(.Remove)?
+        assert pc.with_mutex({ mut pc => pc.steps.clone() }) == [Step.Approval, Step.Working]
+        assert pc.with_mutex({ mut pc => pc.ran[0].starts_with("unins000.exe /VERYSILENT") })
+        assert status(.Some(pending), .Some(RECORDED_AT)) == DriverStatus.RestartNeeded(.Remove)
+        pc.with_mutex { mut pc => pc.started_at = 5_000 }
+        assert status(.Some(pending), .Some(RECORDED_AT)) == DriverStatus.NotInstalled
+    }
+}
+
+test "saying no to the permission prompt changes nothing" {
+    let pc = Shared.new_mutex(Pretend { refusal: .Some(.Refused) })
+    defer Shared.release_mutex(move pc)
+    provide { Computer.Pretend(pc.share()), Progress.Pretend(pc.share()) } {
+        assert change_problem(.Install).starts_with("Setup was cancelled")
+        assert pc.with_mutex({ mut pc => !pc.installed && (pc.steps.pop() ?? Step.Working) == Step.Approval })
+        pc.with_mutex { mut pc => pc.installed = true }
+        assert change_problem(.Remove).starts_with("Removal was cancelled")
+        assert pc.with_mutex({ mut pc => pc.installed && (pc.steps.pop() ?? Step.Working) == Step.Approval })
+    }
+}
+
+test "an installer that fails its checks never runs" {
+    let pc = Shared.new_mutex(Pretend { is_online: false })
+    defer Shared.release_mutex(move pc)
+    provide { Computer.Pretend(pc.share()), Progress.Pretend(pc.share()) } {
+        assert change_problem(.Install) == "offline"
+        pc.with_mutex { mut pc =>
+            pc.is_online = true
+            pc.is_genuine = false
+            pc.steps.clear()
+        }
+        assert change_problem(.Install) == "not genuine"
+        assert pc.with_mutex({ mut pc => pc.steps.clone() }) == [Step.Downloading, Step.Checking]
+        assert pc.with_mutex({ mut pc => pc.ran.is_empty() })
+    }
+}
+
+test "programs that fail or do nothing are reported" {
+    let pc = Shared.new_mutex(Pretend { is_effective: false })
+    defer Shared.release_mutex(move pc)
+    provide { Computer.Pretend(pc.share()), Progress.Pretend(pc.share()) } {
+        for code in [4u32, 0] {
+            pc.with_mutex { mut pc => { pc.code = code; pc.installed = false } }
+            assert !change_problem(.Install).is_empty()
+            pc.with_mutex { mut pc => pc.installed = true }
+            assert !change_problem(.Remove).is_empty()
+        }
+        pc.with_mutex { mut pc => { pc.refusal = .Some(.Failed("blocked")); pc.installed = false } }
+        assert change_problem(.Install) == "The driver's installer couldn't run: blocked"
+        pc.with_mutex { mut pc => pc.installed = true }
+        assert change_problem(.Remove) == "The driver's uninstaller couldn't run: blocked"
+    }
+}
+
+/// Seen with the real installer: it crashed after its last step, with the driver installed.
+test "a crash after the job is done still leads to a restart" {
+    let pc = Shared.new_mutex(Pretend { code: 0xc000_0374 })
+    defer Shared.release_mutex(move pc)
+    provide { Computer.Pretend(pc.share()), Progress.Pretend(pc.share()) } {
+        for what in [Change.Install, Change.Remove] {
+            let pending = change(what)?
+            assert status(.Some(pending), .Some(RECORDED_AT)) == DriverStatus.RestartNeeded(what)
+        }
+    }
+}
+
+test "nothing runs when there is nothing to change" {
+    let pc = Shared.new_mutex(Pretend { installed: true })
+    defer Shared.release_mutex(move pc)
+    provide { Computer.Pretend(pc.share()), Progress.Pretend(pc.share()) } {
+        assert !change_problem(.Install).is_empty()
+        pc.with_mutex { mut pc => pc.installed = false }
+        assert !change_problem(.Remove).is_empty()
+        assert pc.with_mutex({ mut pc => pc.ran.is_empty() })
+    }
+}
+
+test "only one change runs at a time and its steps are visible" {
+    let changes = DriverChange.new()
+    defer DriverChange.close(move changes)
+    assert changes.status().is_none()
+    changes.begin(.Install, .Downloading)?
+    assert changes.status() == .Some(DriverStatus.Changing { change: .Install, step: .Downloading })
+    assert (try changes.begin(.Remove, .Approval)).is_err()
+    changes.reach(.Working)
+    assert changes.status() == .Some(DriverStatus.Changing { change: .Install, step: .Working })
+    changes.end()
+    assert changes.status().is_none()
+}

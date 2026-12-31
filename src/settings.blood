@@ -1,0 +1,54 @@
+/// User settings, stored as JSON in the app's config folder.
+namespace skylauncher.settings
+
+priv const FILE_NAME: str = "settings.json"
+
+@derive(Eq, Show, Default, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Settings {
+    pub dolphin_path: Option<str> = .None
+    pub figures_folder: Option<str> = .None
+    /// Whether the user has unplugged the portal. It's plugged in otherwise.
+    pub portal_unplugged: bool = false
+    pub driver_restart: Option<skylauncher.driver.PendingRestart> = .None
+    /// The driver that Skylauncher installed, as `Installed.recorded_at`. Any other copy
+    /// belongs to someone else.
+    pub own_driver: Option<u64> = .None
+}
+
+/// A missing or unreadable file means starting over with defaults, so a damaged file sends
+/// the user back through setup instead of blocking the app.
+pub fn Settings.load(config: str) -> Settings needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(skylauncher.paths.join(config, FILE_NAME)) catch { std.sys.IoError { .. } => return Settings {} }
+    std.json.decode_bytes<Settings>(bytes) catch { std.json.Bad { .. } => Settings {} }
+}
+
+/// Lets only one change be made at a time, so that none gets lost.
+pub linear struct SettingsLock {
+    priv updating: Mutex<()>
+}
+
+pub fn SettingsLock.new() -> SettingsLock { SettingsLock { updating: Mutex.new(()) } }
+
+pub fn SettingsLock.close(move lock: SettingsLock) {
+    let SettingsLock { updating } = move lock
+    Mutex.into_inner(move updating)
+}
+
+/// Changes the saved settings.
+pub fn SettingsLock.update(lock: SettingsLock, config: str, change: (mut Settings) -> ()) needs { std.sys.Fs } fails { skylauncher.Problem } {
+    lock.updating.with { mut _ =>
+        let settings = Settings.load(config)
+        change(mut settings)
+        settings.save(config) catch {
+            error => fail skylauncher.problem("Your settings couldn't be saved: ${skylauncher.reason(error)}")
+        }
+    }
+}
+
+pub fn Settings.save(settings: Settings, config: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(config)?
+    let json = std.json.format_pretty(std.json.encode(settings)) ?? "{}"
+    // Writes beside the real file and swaps it in, so a crash can't leave half a file.
+    std.sys.Fs.write_atomic(skylauncher.paths.join(config, FILE_NAME), json)?
+}

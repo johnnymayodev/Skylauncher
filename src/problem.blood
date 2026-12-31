@@ -1,0 +1,16 @@
+namespace skylauncher
+
+/// Something that went wrong, in words for the user.
+@derive(Eq, Show)
+pub struct Problem {
+    pub text: str
+}
+
+pub fn problem(move text: str) -> Problem {
+    Problem { text }
+}
+
+/// Why a file or folder couldn't be used, to go after a colon.
+pub fn reason(error: std.sys.IoError) -> str {
+    std.sys.IoKind.message(error.kind)
+}

@@ -1,0 +1,167 @@
+/// Reading and changing Dolphin's settings files.
+namespace skylauncher.ini
+
+/// A section and a key in it.
+pub struct Setting {
+    pub section: str
+    pub key: str
+}
+
+/// One of Dolphin's settings files. Everything Skylauncher doesn't change stays exactly
+/// as it was: users write these files by hand too, with comments and cheat codes.
+pub struct Ini {
+    priv original: Vec<u8>
+    /// Each with its line ending. Bytes, because old files aren't always UTF-8.
+    priv lines: Vec<Vec<u8>>
+}
+
+priv enum Line {
+    Section(str)
+    Value { key: str, value: str }
+    Other
+}
+
+/// A line with a setting, and its value there.
+priv struct Found {
+    at: u64
+    value: str
+}
+
+/// A missing file is the same as an empty one.
+pub fn Ini.load(path: str) -> Ini needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => []
+        error => fail cant_read(path, error)
+    }
+    Ini.parse(move bytes)
+}
+
+pub fn Ini.parse(move bytes: Vec<u8>) -> Ini {
+    let lines: Vec<Vec<u8>> = []
+    let start: u64 = 0
+    for at in 0..bytes.len() {
+        if bytes[at] == '\n' {
+            lines.push(bytes.slice(start, at + 1))
+            start = at + 1
+        }
+    }
+    if start < bytes.len() {
+        lines.push(bytes.slice(start, bytes.len()))
+    }
+    Ini { original: bytes, lines }
+}
+
+pub fn Ini.to_bytes(ini: Ini) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(ini.original.len())
+    for line in ini.lines {
+        bytes.append_copy(line)
+    }
+    bytes
+}
+
+pub fn Ini.save(ini: Ini, path: str) needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let bytes = ini.to_bytes()
+    if std.slice.eq(bytes, ini.original) { return }
+    try { write(path, bytes)? } catch {
+        error => fail skylauncher.problem("Dolphin's settings in $path couldn't be changed: ${skylauncher.reason(error)}")
+    }
+}
+
+priv fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if bytes.view_of().all({ byte => std.text.is_ascii_space(byte) }) {
+        return std.sys.Fs.remove(path)?
+    }
+    let folder = skylauncher.paths.parent(path)
+    if !folder.is_empty() { std.sys.Fs.make_dir_all(folder)? }
+    // Writes beside the real file and swaps it in, so a crash can't leave half a file.
+    std.sys.Fs.write_atomic(path, bytes)?
+}
+
+/// Reads a line the way Dolphin does.
+priv fn read(line: [u8]) -> Line {
+    let whole = std.text.from_utf8_lossy(line)
+    let text = std.text.trim_end(std.text.strip_prefix(whole, "\u{feff}") ?? whole)
+    if text.starts_with("[") {
+        let end = text.find("]") catch { NotFound => return .Other }
+        return .Section(text[1..end].clone())
+    }
+    // Comments, and the names and lines of patches and cheat codes.
+    for sign in ["#", "$", "+", "*"] {
+        if text.starts_with(sign) { return .Other }
+    }
+    let equals = text.find("=") catch { NotFound => return .Other }
+    let value = text[equals + 1..text.len()].trim()
+    if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
+        value = value[1..value.len() - 1].clone()
+    }
+    .Value { key: text[0..equals].trim(), value }
+}
+
+/// The lines with this setting, and its value on each. Dolphin uses the last one.
+priv fn Ini.find(ini: Ini, setting: Setting) -> Vec<Found> {
+    let inside = false
+    let found: Vec<Found> = []
+    for at in 0..ini.lines.len() {
+        match read(ini.lines[at]) {
+            .Section(name) => { inside = std.text.eq_ignore_ascii_case(name, setting.section) }
+            .Value { key, value } if inside && std.text.eq_ignore_ascii_case(key, setting.key) => {
+                found.push(Found { at, value: value.clone() })
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+pub fn Ini.get(ini: Ini, setting: Setting) -> Option<str> {
+    let found = ini.find(setting)
+    if found.is_empty() { .None } else { .Some(found[found.len() - 1].value.clone()) }
+}
+
+pub fn Ini.set(mut ini: Ini, setting: Setting, value: str) {
+    // What Dolphin itself writes on Windows, unless the file does it differently.
+    let ending = if ini.lines.len() > 0 && ends_with_plain_newline(ini.lines[0]) { "\n" } else { "\r\n" }
+    let line = std.bytes.of_str("${setting.key} = $value$ending")
+    let found = ini.find(setting)
+    if found.len() > 0 {
+        let last = found[found.len() - 1]
+        if last.value != value { ini.lines[last.at] = line }
+        return
+    }
+    let count = ini.lines.len()
+    if count > 0 && !std.text.from_utf8_lossy(ini.lines[count - 1]).ends_with("\n") {
+        ini.lines[count - 1].push_str(ending)
+    }
+    for at in 0..count {
+        if read(ini.lines[at]) is .Section(name) && std.text.eq_ignore_ascii_case(name, setting.section) {
+            ini.lines.insert(at + 1, line) ?? ()
+            return
+        }
+    }
+    ini.lines.push(std.bytes.of_str("[${setting.section}]$ending"))
+    ini.lines.push(line)
+}
+
+/// Also removes the section if nothing else is in it.
+pub fn Ini.remove(mut ini: Ini, setting: Setting) {
+    let found = ini.find(setting)
+    let left = found.len()
+    while left > 0 {
+        left -= 1
+        let at = found[left].at
+        ini.lines.remove(at) ?? []
+        let is_last = at >= ini.lines.len() || read(ini.lines[at]) is .Section(_)
+        if is_last && at > 0 && read(ini.lines[at - 1]) is .Section(_) {
+            ini.lines.remove(at - 1) ?? []
+        }
+    }
+}
+
+priv fn ends_with_plain_newline(line: [u8]) -> bool {
+    let end = line.len()
+    end > 0 && line[end - 1] == '\n' && (end < 2 || line[end - 2] != '\r')
+}
+
+pub fn cant_read(path: str, error: std.sys.IoError) -> skylauncher.Problem {
+    skylauncher.problem("Dolphin's settings in $path couldn't be read: ${skylauncher.reason(error)}")
+}

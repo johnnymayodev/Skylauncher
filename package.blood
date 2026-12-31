@@ -1,0 +1,5 @@
+Package {
+    name: "skylauncher"
+    entry: "skylauncher.main"
+    toolchain: "0.0.28"
+}

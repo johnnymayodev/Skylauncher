@@ -1,0 +1,196 @@
+/// The USB driver that lets Skylauncher plug its portal into Windows: usbip-win2.
+///
+/// The driver is optional and installed only when the user asks. This file decides what
+/// state it's in and what setup and removal involve; `Computer.Windows` does the real work.
+namespace skylauncher.driver
+
+/// The one version Skylauncher installs. The hash is the one GitHub publishes for it.
+pub const INSTALLER_NAME: str = "USBip-0.9.8.1-x64.exe"
+pub const INSTALLER_URL: str = "https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe"
+pub const INSTALLER_SHA256: str = "38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a"
+/// Only the driver and its command-line tool, without a restart nobody asked for. The log
+/// goes to the temporary files folder, as `Setup Log <date> #<number>.txt`.
+pub const INSTALLER_ARGUMENTS: str = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /COMPONENTS=\"main,client\" /TASKS=\"\" /LOG"
+
+priv const UNINSTALLER_ARGUMENTS: str = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum Change {
+    Install
+    Remove
+}
+
+/// A change that only takes full effect after a restart.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PendingRestart {
+    pub change: Change
+    /// In seconds since 1970. The computer has restarted once it started later than this.
+    pub changed_at: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Step {
+    Downloading
+    Checking
+    /// Windows is asking for administrator permission.
+    Approval
+    Working
+}
+
+@derive(Eq, Show)
+pub enum DriverStatus {
+    /// The portal only works on Windows for now.
+    Unsupported
+    NotInstalled
+    Changing { change: Change, step: Step }
+    RestartNeeded { change: Change }
+    /// `removable` is whether Skylauncher may remove it, because it's the one that installed
+    /// it.
+    Ready { version: str, removable: bool }
+    /// Another program lets only administrators use the driver, so Windows has to ask for
+    /// permission each time the portal is plugged in.
+    Locked { version: str }
+    /// Installed, but it doesn't answer. `reason` is what went wrong, written for the user.
+    NotResponding { version: str, reason: str, removable: bool }
+}
+
+@derive(Eq, Show)
+pub struct Installed {
+    pub version: str
+    pub uninstaller: str
+    /// When Windows' list of installed programs got this copy, as Windows counts time. It
+    /// tells a copy that Skylauncher installed from one that another program did.
+    pub recorded_at: u64
+}
+
+/// Why the driver can't be used.
+@derive(Eq, Show)
+pub enum Trouble {
+    /// Only administrators may use it.
+    Locked
+    /// Anything else, written for the user.
+    Failed(str)
+}
+
+/// Whether this is the copy that Skylauncher installed.
+priv fn Installed.is_own(installed: Installed, own: Option<u64>) -> bool {
+    own is .Some(at) && at == installed.recorded_at
+}
+
+/// Why a program that needs administrator permission didn't start.
+@derive(Eq, Show)
+pub enum ElevationError {
+    /// The user said no.
+    Refused
+    Failed(str)
+}
+
+/// A file that nobody can change until it's let go.
+@derive(Copy)
+pub struct HeldFile { pub handle: u64 }
+
+/// A program that's running as administrator.
+@derive(Copy)
+pub struct ElevatedProgram { pub handle: u64 }
+
+/// What setup needs from the computer. Tests use a pretend one, because the real thing
+/// changes drivers.
+pub shareable service Computer {
+    fn is_supported() -> bool;
+    /// The driver as Windows' list of installed programs has it.
+    fn installed() -> Option<Installed>;
+    /// Checks that the driver answers. `None` if it does.
+    fn trouble() -> Option<Trouble>;
+    /// When the computer last started, in seconds since 1970.
+    fn started_at() -> u64;
+    fn now() -> u64;
+    /// Gets the installer. The next step checks it, so nothing is assumed about it here.
+    fn download_installer() -> str fails { skylauncher.Problem };
+    /// Checks that a file is exactly the pinned installer and properly signed. The file
+    /// can't be changed until `let_go`.
+    fn verify_installer(installer: str) -> HeldFile fails { skylauncher.Problem };
+    fn let_go(file: HeldFile);
+    fn remove_installer(installer: str);
+    /// Asks the user for permission to run a program as administrator, and starts it.
+    fn start_elevated(program: str, arguments: str) -> ElevatedProgram fails { ElevationError };
+    /// Waits for the program and any processes it leaves behind, and returns its exit code.
+    fn finish(program: ElevatedProgram) -> u32 fails { ElevationError };
+    /// Waits until the driver is gone from the list of installed programs, and returns
+    /// whether it went.
+    fn wait_until_removed() -> bool;
+}
+
+/// Hears which step a change has reached.
+pub shareable service Progress {
+    fn reached(step: Step);
+}
+
+/// Works out the state from what the computer says. `Changing` is not among the results.
+/// `own` is when the copy that Skylauncher installed was recorded, if it installed one.
+pub fn status(pending: Option<PendingRestart>, own: Option<u64>) -> DriverStatus needs { Computer } {
+    if !Computer.is_supported() { return .Unsupported }
+    if pending is .Some(change) && Computer.started_at() <= change.changed_at {
+        return .RestartNeeded(change.change)
+    }
+    let .Some(installed) = Computer.installed() else { return .NotInstalled }
+    let removable = installed.is_own(own)
+    let version = installed.version.clone()
+    match Computer.trouble() {
+        .None => .Ready { version, removable }
+        .Some(.Locked) => .Locked(version)
+        .Some(.Failed(reason)) => .NotResponding { version, reason: reason.clone(), removable }
+    }
+}
+
+pub fn install() -> PendingRestart needs { Computer, Progress } fails { skylauncher.Problem } {
+    if Computer.installed().is_some() { fail skylauncher.problem("The driver is already installed.") }
+    Progress.reached(.Downloading)
+    let installer = Computer.download_installer()?
+    Progress.reached(.Checking)
+    // Kept until the end, so the checked file is the one that runs.
+    let checked = Computer.verify_installer(installer)?
+    Progress.reached(.Approval)
+    let result = try run(installer, INSTALLER_ARGUMENTS)
+    Computer.let_go(checked)
+    let code = match result {
+        .Ok(code) => code
+        .Err(.Refused) => fail skylauncher.problem("Setup was cancelled at the Windows permission prompt. Nothing was installed.")
+        .Err(.Failed(reason)) => fail skylauncher.problem("The driver's installer couldn't run: $reason")
+    }
+    Computer.remove_installer(installer)
+    // The code alone doesn't tell: this installer can crash after it has installed the
+    // driver, and it ends with 0 even if Windows refused the driver. The status after the
+    // restart shows whether the driver works.
+    if Computer.installed().is_none() {
+        fail skylauncher.problem("The driver couldn't be installed (code $code). Restart your PC, then try again.")
+    }
+    PendingRestart { change: .Install, changed_at: Computer.now() }
+}
+
+/// Removes the copy that Skylauncher installed. The PC has only one copy, shared by every
+/// program, so one that came from elsewhere or that another program has locked stays.
+pub fn remove(own: Option<u64>) -> PendingRestart needs { Computer, Progress } fails { skylauncher.Problem } {
+    let .Some(installed) = Computer.installed() else {
+        fail skylauncher.problem("The driver is already gone from this PC.")
+    }
+    if !installed.is_own(own) || Computer.trouble() is .Some(.Locked) {
+        fail skylauncher.problem("Another program may need this driver, so Skylauncher won't remove it. You can remove USBip in Windows Settings under Installed apps.")
+    }
+    Progress.reached(.Approval)
+    let code = try { run(installed.uninstaller, UNINSTALLER_ARGUMENTS)? } catch {
+        ElevationError.Refused => fail skylauncher.problem("Removal was cancelled at the Windows permission prompt. The driver is still installed.")
+        ElevationError.Failed(reason) => fail skylauncher.problem("The driver's uninstaller couldn't run: $reason")
+    }
+    if !Computer.wait_until_removed() {
+        fail skylauncher.problem("The driver couldn't be removed (code $code). Restart your PC, then try again, or remove USBip in Windows Settings under Installed apps.")
+    }
+    PendingRestart { change: .Remove, changed_at: Computer.now() }
+}
+
+priv fn run(program: str, arguments: str) -> u32 needs { Computer, Progress } fails { ElevationError } {
+    let started = Computer.start_elevated(program, arguments)?
+    Progress.reached(.Working)
+    Computer.finish(started)?
+}

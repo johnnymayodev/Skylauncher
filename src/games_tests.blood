@@ -1,0 +1,152 @@
+namespace skylauncher.games
+
+priv const ADDED: str = "[Dolphin.USBPassthrough]\r\nDevices = 1430:0150\r\n[Dolphin.EmulatedUSBDevices]\r\nEmulateSkylanderPortal = False\r\n"
+
+priv fn dolphin(global: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/user/Config")?
+    std.sys.Fs.make_dir_all("/user/GameSettings")?
+    std.sys.write_text(skylauncher.paths.join("/user/Config", "Dolphin.ini"), global)?
+    "/user"
+}
+
+priv fn file(name: str) -> str {
+    skylauncher.paths.join(skylauncher.paths.join("/user", "GameSettings"), name)
+}
+
+priv fn write(name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(file(name), text)?
+}
+
+priv fn read(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(file(name))?
+}
+
+priv fn open() -> GameSettings needs { std.sys.Fs } fails { skylauncher.Problem } {
+    GameSettings.open(skylauncher.user_folder.UserFolder.at("/user"))?
+}
+
+/// Whether the game then says so too.
+priv fn set(id: str, use_portal: bool) -> bool needs { std.sys.Fs } fails { skylauncher.Problem } {
+    open()?.set(id, use_portal)?
+    listed(id)? == use_portal
+}
+
+priv fn listed(id: str) -> bool needs { std.sys.Fs } fails { skylauncher.Problem } {
+    open()?.games()?.any({ game => game.id == id && game.uses_portal })
+}
+
+test "adding and removing leaves nothing behind" {
+    provide { std.sys.MemFs } {
+        dolphin("")?
+        assert set("SSP", true)?
+        assert read("SSP.ini")? == ADDED
+        assert !listed("SKY")?
+        assert set("SSP", true)?
+        assert read("SSP.ini")? == ADDED
+        assert set("SSP", false)?
+        assert std.sys.Fs.list("/user/GameSettings")?.is_empty()
+    }
+}
+
+test "works before Dolphin has been opened" {
+    provide { std.sys.MemFs } {
+        let settings = open()?
+        assert !settings.games()?.any({ game => game.uses_portal })
+        settings.set("SVX", false)?
+        settings.set("SVX", true)?
+        assert settings.uses_portal("SVX")?
+        assert (try settings.set("../SVX", true)).is_err()
+    }
+}
+
+test "everything else in the file stays" {
+    provide { std.sys.MemFs } {
+        dolphin("")?
+        let own = "\u{feff}# Mine\n[Video_Hacks]\nEFBScale = 2\n\n[Gecko]\n$$Code = 1\nDevices = no"
+        write("SSP.ini", own)?
+        assert set("SSP", true)?
+        assert read("SSP.ini")? == "$own\n${ADDED.replace("\r\n", "\n")}"
+        assert set("SSP", false)?
+        assert read("SSP.ini")? == "$own\n"
+    }
+}
+
+test "text that is not UTF-8 stays" {
+    provide { std.sys.MemFs } {
+        dolphin("")?
+        let own = std.bytes.of_str("[Core]\r\n# ")
+        own.append_copy([0x83u8, 0x58, 0x83, 0x4a])
+        own.push_str("\r\nCPUThread = True\r\n")
+        std.sys.Fs.write_atomic(file("SSP.ini"), own)?
+        assert set("SSP", true)?
+        assert set("SSP", false)?
+        assert std.sys.Fs.read(file("SSP.ini"))? == own
+    }
+}
+
+test "other USB devices still reach the game" {
+    provide { std.sys.MemFs } {
+        dolphin("[USBPassthrough]\nDevices = 057e:0308,046D:0A03\n")?
+        assert set("SSP", true)?
+        assert read("SSP.ini")?.contains("Devices = 046d:0a03,057e:0308,1430:0150")
+        assert set("SSP", false)?
+        assert !std.sys.Fs.exists(file("SSP.ini"))?
+
+        let own = "[Dolphin.USBPassthrough]\r\nDevices = 1234:5678\r\n"
+        write("SSP.ini", own)?
+        assert set("SSP", true)?
+        assert read("SSP.ini")?.contains("Devices = 1234:5678,1430:0150")
+        assert set("SSP", false)?
+        assert read("SSP.ini")? == own
+    }
+}
+
+test "an emulated portal gives way until the portal is removed" {
+    provide { std.sys.MemFs } {
+        dolphin("[EmulatedUSBDevices]\nEmulateSkylanderPortal = True\n[USBPassthrough]\nDevices = 1430:0150\n")?
+        // The game would see the emulated one, even though the other is on the list.
+        assert !listed("SSP")?
+        assert set("SSP", true)?
+        assert set("SSP", false)?
+        assert !read("SSP.ini")?.contains("EmulateSkylanderPortal")
+    }
+}
+
+test "a portal listed for every game can be removed from one" {
+    provide { std.sys.MemFs } {
+        dolphin("[USBPassthrough]\nDevices = 1430:0150,057e:0308\n")?
+        assert listed("SSP")?
+        assert set("SSP", false)?
+        assert read("SSP.ini")? == "[Dolphin.USBPassthrough]\r\nDevices = 057e:0308\r\n"
+        assert listed("SKY")?
+        assert set("SSP", true)?
+    }
+}
+
+test "files for one region or version are kept in step" {
+    provide { std.sys.MemFs } {
+        dolphin("")?
+        let unrelated = "[Core]\nCPUThread = False\n"
+        write("SSPP52.ini", unrelated)?
+        write("SSPE52.ini", "[dolphin.emulatedusbdevices]\nemulateskylanderportal = True\n")?
+        // Dolphin copies the shared settings here when the user changes the game's own.
+        write("SSPE52r1.ini", ADDED)?
+        write("SSPE52-backup.ini", ADDED)?
+        assert set("SSP", true)?
+        assert read("SSPP52.ini")? == unrelated
+        assert set("SSP", false)?
+        assert !std.sys.Fs.exists(file("SSPE52r1.ini"))?
+        assert read("SSPE52-backup.ini")? == ADDED
+    }
+}
+
+test "settings that cannot be read are not replaced" {
+    provide { std.sys.MemFs } {
+        dolphin("")?
+        std.sys.Fs.make_dir_all(file("SSP.ini"))?
+        let settings = open()?
+        assert (try settings.games()).is_err()
+        assert (try settings.set("SSP", true)).is_err()
+        assert skylauncher.paths.is_folder(file("SSP.ini"))
+    }
+}

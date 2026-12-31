@@ -1,0 +1,19 @@
+namespace skylauncher.paths
+
+test "names are taken apart" {
+    let path = join(join("figures", "more"), "Spyro.v2.sky")
+    assert file_name(path) == "Spyro.v2.sky"
+    assert file_name(parent(path)) == "more"
+    assert stem(path) == "Spyro.v2"
+    assert has_extension(path, "SKY")
+    assert parent("Spyro.sky") == ""
+    assert stem(".hidden") == ".hidden"
+    assert extension(".hidden") == ""
+}
+
+@target(os: "windows")
+test "Windows paths keep the slashes they have" {
+    assert join("C:\\a", "b") == "C:\\a\\b"
+    assert parent("C:\\a\\b.txt") == "C:\\a"
+    assert file_name("C:/a/b.txt") == "b.txt"
+}

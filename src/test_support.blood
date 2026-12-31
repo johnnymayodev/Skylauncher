@@ -1,0 +1,17 @@
+/// What several tests need.
+namespace skylauncher.test_support
+
+/// A made-up figure with every block different.
+pub fn figure(character: u16) -> Vec<u8> {
+    let data = [((at / 16 * 7 + at) % 256).to_u8() for at in 0..1024]
+    data[16] = (character % 256).to_u8()
+    data[17] = (character / 256).to_u8()
+    data
+}
+
+/// Writes a made-up figure file, and returns its path.
+pub fn write_figure(folder: str, name: str, character: u16) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = skylauncher.paths.join(folder, "$name.sky")
+    std.sys.Fs.write_atomic(path, figure(character))?
+    path
+}

@@ -1,0 +1,90 @@
+/// Where a copy of Dolphin keeps its settings.
+namespace skylauncher.user_folder
+
+/// The parts of Dolphin's user folder that Skylauncher uses. They're all in one folder,
+/// except on Linux, where Dolphin usually follows the desktop's rules.
+@derive(Eq, Show)
+pub struct UserFolder {
+    /// Has the settings for every game, in `Dolphin.ini`.
+    pub config: str
+    /// Has files with settings for one game.
+    pub game_settings: str
+}
+
+pub fn UserFolder.at(folder: str) -> UserFolder {
+    UserFolder { config: join(folder, "Config"), game_settings: join(folder, "GameSettings") }
+}
+
+pub fn UserFolder.dolphin_ini(folder: UserFolder) -> str {
+    join(folder.config, "Dolphin.ini")
+}
+
+/// What decides where Dolphin keeps its settings.
+@derive(Default)
+pub struct Places {
+    pub home: Option<str> = .None
+    pub documents: Option<str> = .None
+    /// Where programs keep their settings: the roaming folder on Windows, Application
+    /// Support on macOS, and `~/.config` on Linux.
+    pub config: Option<str> = .None
+    /// The same as `config`, except on Linux, where it's `~/.local/share`.
+    pub data: Option<str> = .None
+    /// The folder named in the registry, or on other systems in an environment variable.
+    pub named: Option<str> = .None
+    /// Whether the registry says to keep them beside `Dolphin.exe`.
+    pub beside_program: bool = false
+}
+
+/// The same rules, in the same order, as `SetUserDirectory` in Dolphin's source.
+pub fn Places.user_folder(places: Places, dolphin: str, platform: skylauncher.dolphin.Platform) -> UserFolder needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let program_folder = skylauncher.paths.parent(dolphin)
+    let portable = join(program_folder, "User")
+    let is_portable = places.beside_program || skylauncher.paths.exists(join(program_folder, "portable.txt"))
+    match platform {
+        .Windows => {
+            if is_portable { return UserFolder.at(portable) }
+            if places.named is .Some(named) { return UserFolder.at(named) }
+            if places.documents is .Some(documents) {
+                let old = join(documents, "Dolphin Emulator")
+                if skylauncher.paths.exists(old) { return UserFolder.at(old) }
+            }
+            if places.config is .Some(config) { return UserFolder.at(join(config, "Dolphin Emulator")) }
+            UserFolder.at(portable)
+        }
+        .MacOs => {
+            if places.named is .Some(named) { return UserFolder.at(named) }
+            if places.config is .Some(config) { return UserFolder.at(join(config, "Dolphin")) }
+            fail cant_find()
+        }
+        .Linux => {
+            if skylauncher.paths.file_name(dolphin) == skylauncher.dolphin.FLATPAK_ID {
+                // Flatpak gives each app its own copy of the desktop's folders.
+                let .Some(home) = places.home else { fail cant_find() }
+                let app = join(join(home, ".var/app"), skylauncher.dolphin.FLATPAK_ID)
+                return linux_folder(join(app, "config"), join(app, "data"))
+            }
+            if is_portable { return UserFolder.at(portable) }
+            if places.named is .Some(named) { return UserFolder.at(named) }
+            if places.home is .Some(home) {
+                let old = join(home, ".dolphin-emu")
+                if skylauncher.paths.exists(old) { return UserFolder.at(old) }
+            }
+            let .Some(config) = places.config else { fail cant_find() }
+            let .Some(data) = places.data else { fail cant_find() }
+            linux_folder(config, data)
+        }
+    }
+}
+
+priv fn linux_folder(config: str, data: str) -> UserFolder {
+    UserFolder {
+        config: join(config, "dolphin-emu")
+        game_settings: join(join(data, "dolphin-emu"), "GameSettings")
+    }
+}
+
+priv fn cant_find() -> skylauncher.Problem {
+    skylauncher.problem("Dolphin's settings folder couldn't be found.")
+}
+
+priv fn join(folder: str, name: str) -> str { skylauncher.paths.join(folder, name) }

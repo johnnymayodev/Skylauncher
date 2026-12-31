@@ -1,0 +1,41 @@
+/// The names of files and folders, as this computer writes them.
+namespace skylauncher.paths
+
+pub fn join(folder: str, name: str) -> str {
+    std.path.join_in(std.path.host_flavor(), folder, name)
+}
+
+/// The folder that something is in. Empty if the path doesn't say.
+pub fn parent(path: str) -> str {
+    std.path.parent_in(std.path.host_flavor(), path) ?? ""
+}
+
+pub fn file_name(path: str) -> str {
+    std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+}
+
+/// The file's name without its extension.
+pub fn stem(path: str) -> str {
+    let name = file_name(path)
+    let at = std.text.rfind(name, ".") ?? 0
+    if at == 0 { name } else { name[0..at].clone() }
+}
+
+/// Without the dot. Empty if there's none.
+pub fn extension(path: str) -> str {
+    let name = file_name(path)
+    let at = std.text.rfind(name, ".") ?? 0
+    if at == 0 { "" } else { name[at + 1..name.len()].clone() }
+}
+
+pub fn has_extension(path: str, wanted: str) -> bool {
+    std.text.eq_ignore_ascii_case(extension(path), wanted)
+}
+
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}

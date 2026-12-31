@@ -1,0 +1,10 @@
+namespace skylauncher.dolphin
+
+@derive(Copy, Eq)
+pub enum Platform {
+    Windows
+    MacOs
+    Linux
+}
+
+pub const FLATPAK_ID: str = "org.DolphinEmu.dolphin-emu"
