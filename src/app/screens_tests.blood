@@ -1,0 +1,516 @@
+// Uses the app as a person would: every test goes through what's on the screen.
+namespace skylauncher.app
+
+/// A computer where the user always chooses the same files.
+priv layer Chooses(files: Vec<str>): skylauncher.system.System {
+    fn running() -> Vec<skylauncher.system.RunningProgram> { [] }
+    fn program_path(_id: u32) -> Option<str> { .None }
+    fn windows_of(_programs: Vec<u32>) -> Vec<skylauncher.system.OpenWindow> { [] }
+    fn bring_to_front(_window: skylauncher.system.OpenWindow) -> bool { false }
+    fn free_space(_folder: str) -> Option<u64> { .None }
+    fn user_folder(_which: skylauncher.system.UserFolder) -> Option<str> { .None }
+    fn dolphin_places() -> skylauncher.system.DolphinPlaces { .{} }
+    fn choose(_question: skylauncher.system.Question) -> Vec<str> fails { skylauncher.Problem } { files.clone() }
+    fn open_page(_address: str) -> bool { true }
+    fn appearance() -> skylauncher.system.Appearance { .{ is_still: true } }
+    fn time() -> str { "12:34" }
+}
+
+/// Whether the portal's driver is on the computer.
+priv layer HasDriver(is_there: bool): skylauncher.driver.Computer {
+    fn is_supported() -> bool { true }
+    fn installed() -> Option<skylauncher.driver.Installed> {
+        if is_there { .Some(.{ version: "0.9.8.1", uninstaller: "", recorded_at: 7 }) } else { .None }
+    }
+    fn trouble() -> Option<skylauncher.driver.Trouble> { .None }
+    fn started_at() -> u64 { 1_000 }
+    fn now() -> u64 { 1_060 }
+    fn download_installer() -> str fails { skylauncher.Problem } { fail skylauncher.problem("The driver couldn't be downloaded.") }
+    fn verify_installer(_installer: str) -> skylauncher.driver.HeldFile fails { skylauncher.Problem } { fail skylauncher.problem("") }
+    fn let_go(_file: skylauncher.driver.HeldFile) {}
+    fn remove_installer(_installer: str) {}
+    fn start_elevated(_program: str, _arguments: str) -> skylauncher.driver.ElevatedProgram fails { skylauncher.driver.ElevationError } { fail .Failed("") }
+    fn finish(_program: skylauncher.driver.ElevatedProgram) -> u32 fails { skylauncher.driver.ElevationError } { fail .Failed("") }
+    fn wait_until_removed() -> bool { true }
+    fn restart() fails { skylauncher.Problem } {}
+}
+
+/// The window, without a screen to be on.
+priv struct Screen {
+    s: State
+    w: ui.Scene<Msg>
+    sh: ui.FakeShell
+}
+
+/// Puts Dolphin in this folder, with its settings beside it.
+priv fn put_dolphin(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let user = join(join(folder, "Dolphin"), "User")
+    std.sys.Fs.make_dir_all(join(user, "Config"))?
+    std.sys.Fs.make_dir_all(join(user, "GameSettings"))?
+    std.sys.Fs.make_dir_all(join(join(folder, "Dolphin"), "Sys"))?
+    std.sys.write_text(join(join(folder, "Dolphin"), "Dolphin.exe"), "")?
+    std.sys.write_text(join(join(folder, "Dolphin"), "portable.txt"), "")?
+    std.sys.write_text(join(join(user, "Config"), "Dolphin.ini"), "")?
+}
+
+/// The app on a computer where everything is in this folder.
+priv fn backend(folder: str) -> Backend {
+    let b = Backend.new(
+        Folders.within(join(folder, "config"), join(folder, "local"), join(folder, "cache")),
+        .{ files: [join(join(folder, "Dolphin"), "Dolphin.exe")] },
+        .{ home: .Some(folder.clone()), documents: .None, config: .None, data: .None, named: .None, beside_program: false },
+        2,
+    )
+    b.platform = .Windows
+    move b
+}
+
+/// Does everything that there is to do.
+priv fn Screen.settle(mut a: Screen, b: Backend) needs {
+    skylauncher.system.System, skylauncher.driver.Computer, skylauncher.portal.Socket, skylauncher.assets.Embedded,
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Threads, std.tasks.Tasks,
+} {
+    for _ in 0..5 {
+        for request in a.s.take_requests() {
+            let result = try b.run(request.job)
+            a.s.apply(.{ request: request.clone(), result: move result })
+        }
+        a.s.arrived = []
+        a.s.arrange_stage()
+        a.w.invalidate()
+        let _ = a.w.step_with(a.s, mut a.sh, ui.OutlineText {}, draw)
+        after_drawing(mut a.w, mut a.s, true)
+    }
+}
+
+priv fn open(b: Backend, width: f32, height: f32) -> Screen needs {
+    skylauncher.system.System, skylauncher.driver.Computer, skylauncher.portal.Socket, skylauncher.assets.Embedded,
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Threads, std.tasks.Tasks,
+} {
+    let a = Screen { s: State.new(.None), w: ui.Scene.open<Msg>(64, width, height), sh: ui.FakeShell {} }
+    a.s.width = width
+    a.s.height = height
+    a.s.now = 10.0
+    a.s.start()
+    a.settle(b)
+    move a
+}
+
+/// What a screen reader says about everything that's there.
+priv fn Screen.spoken(a: Screen) -> Vec<str> {
+    let all: Vec<str> = []
+    for id in a.w.slab.v.decl.id {
+        let words = a.w.a11y.speak(id)
+        if !words.is_empty() { all.push(words) }
+    }
+    all
+}
+
+priv fn Screen.says(a: Screen, words: str) -> bool { a.spoken().any({ it => std.text.contains(it, words) }) }
+
+/// The control with this name.
+priv fn Screen.control(a: Screen, name: str) -> Option<ui.Id> {
+    for id in a.w.slab.v.decl.id {
+        let words = a.w.a11y.speak(id)
+        if words.starts_with("$name, ") && !std.text.contains(words, ", text") && !std.text.contains(words, ", heading") { return .Some(id) }
+    }
+    .None
+}
+
+priv fn Screen.input(mut a: Screen, input: ui.Input) {
+    a.w.input_with(mut a.s, input, draw, { mut s, move msg, move c =>
+        update(mut s, move msg)
+        c
+    })
+}
+
+/// Clicks in the middle of a control. `false` if it isn't there.
+priv fn Screen.click(mut a: Screen, name: str) -> bool needs { std.sys.Stdio } {
+    let .Some(id) = a.control(name) else {
+        // The test fails, and then this is shown.
+        std.sys.Stdio.eprintln("There's no \"$name\" among: ${std.text.join(a.spoken(), " | ")}")
+        return false
+    }
+    let .Some(area) = a.w.rect_of(id) else { return false }
+    let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0)
+    a.input(.Move { x, y })
+    a.input(.Down { x, y })
+    a.input(.Up { x, y })
+    true
+}
+
+/// Types into the field that has keyboard focus.
+priv fn Screen.type(mut a: Screen, words: str) { a.input(.Commit { text: words.clone() }) }
+
+priv fn Screen.press(mut a: Screen, key: ui.KeyIn) { a.input(.Key { key, mods: ui.Mods {} }) }
+
+priv fn Screen.has(a: Screen, spot: Spot) -> bool { spot.ids().any({ id => a.w.rect_of(id) is .Some(_) }) }
+
+priv fn Screen.placed(a: Screen) -> Vec<str> { [figure.name.clone() for figure in a.s.portal.figures] }
+
+priv fn Screen.is_focused(a: Screen, spot: Spot) -> bool { spot.ids().any({ id => id == a.w.focused() }) }
+
+/// A new folder for a test. It's a path, because a test can't hold two things to close.
+priv fn new_folder() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let folder = std.r#test.TempDir.new()?.keep()
+    put_dolphin(folder)?
+    move folder
+}
+
+priv fn remove(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(folder) }
+
+/// Where the user's figures are if they didn't choose another folder.
+priv fn collection(folder: str) -> str { join(join(join(folder, "config"), APP_ID), "collection") }
+
+/// Starts with these figures, and with a copy of Dolphin that's chosen already.
+priv fn put_figures(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(collection(folder))?
+    let _ = skylauncher.test_support.write_figure(collection(folder), "Spyro", 16)?
+    let _ = skylauncher.test_support.write_figure(collection(folder), "Eruptor", 10)?
+    let dolphin = std.text.replace(join(join(folder, "Dolphin"), "Dolphin.exe"), "\\", "\\\\")
+    std.sys.write_text(join(join(join(folder, "config"), APP_ID), "settings.json"), "{\"dolphinPath\": \"$dolphin\"}")?
+}
+
+test "setup uses the copy of Dolphin that was found" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 720.0)
+        assert a.says("Found Dolphin, heading")
+        assert !a.says("Library")
+        assert a.click("Use this copy")
+        a.settle(b)
+        assert a.says("Library, button, selected")
+        assert a.says("Spyro's Adventure, heading")
+        // It's still chosen the next time.
+        let again = open(b, 1100.0, 720.0)
+        assert again.says("Library, button, selected")
+    }
+}
+
+test "figures are placed, swapped and removed" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        put_figures(folder)?
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 720.0)
+        assert a.click("Portal")
+        a.settle(b)
+        assert a.click("Place Spyro")
+        a.settle(b)
+        let spyro: Vec<str> = ["Spyro"]
+        assert a.placed() == spyro
+        assert a.says("Spyro: On the portal, button")
+
+        assert a.click("Spyro: On the portal")
+        a.settle(b)
+        assert a.says("Swap or remove Spyro?")
+        assert a.is_focused(.QuestionSwap)
+        assert a.click("Swap")
+        a.settle(b)
+        assert a.says("Swap Spyro for")
+        assert a.is_focused(.SearchBox)
+        assert a.click("Swap in Eruptor")
+        a.settle(b)
+        let eruptor: Vec<str> = ["Eruptor"]
+        assert a.placed() == eruptor
+        assert a.says("Your figures, heading")
+
+        assert a.click("Eruptor: On the portal")
+        a.settle(b)
+        assert a.click("Remove from the portal")
+        a.settle(b)
+        assert a.placed().is_empty()
+        assert a.says("Place Eruptor, button")
+    }
+}
+
+test "a question closes with Escape or a click elsewhere" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        put_figures(folder)?
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 720.0)
+        assert a.click("Portal")
+        a.settle(b)
+        assert a.click("Place Spyro")
+        a.settle(b)
+        assert a.click("Spyro: On the portal")
+        a.settle(b)
+        a.press(.Escape)
+        a.settle(b)
+        assert !a.says("Swap or remove Spyro?")
+        assert a.is_focused(.Card(join(collection(folder), "Spyro.sky")))
+        assert a.click("Spyro: On the portal")
+        a.settle(b)
+        assert a.s.press_around(a.w, a.s.in_front(), 1.0, 1.0)
+        a.settle(b)
+        assert !a.says("Swap or remove Spyro?")
+    }
+}
+
+test "figures are added from the list of characters" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 720.0)
+        assert a.click("Use this copy")
+        a.settle(b)
+        assert a.click("Portal")
+        a.settle(b)
+        assert a.click("Add figures")
+        a.settle(b)
+        assert a.is_focused(.CatalogSearch)
+        a.type("trigger")
+        a.settle(b)
+        assert !a.says("Spyro, ")
+        assert a.click("Add Trigger Happy")
+        a.settle(b)
+        assert a.says("Added Trigger Happy.")
+        assert skylauncher.paths.is_file(join(collection(folder), "Trigger Happy.sky"))
+        assert a.click("Done")
+        a.settle(b)
+        assert !a.says("Added Trigger Happy.")
+        assert a.says("Place Trigger Happy, button")
+    }
+}
+
+test "the search finds figures, and says if there are none" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        put_figures(folder)?
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 720.0)
+        assert a.click("Portal")
+        a.settle(b)
+        a.input(.Focus { id: Spot.ids(.SearchBox)[0] })
+        a.type("erup")
+        a.settle(b)
+        assert a.says("Place Eruptor") && !a.says("Place Spyro")
+        a.type("x")
+        a.settle(b)
+        assert a.says("No figures match \"erupx\".")
+    }
+}
+
+test "a figure is only deleted once that's confirmed" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        put_figures(folder)?
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 720.0)
+        assert a.click("Portal")
+        a.settle(b)
+        let spyro = join(collection(folder), "Spyro.sky")
+        for answer in ["Cancel", "Remove permanently"] {
+            assert a.click("More options for Spyro")
+            a.settle(b)
+            assert a.click("Remove from collection")
+            a.settle(b)
+            assert a.says("Remove Spyro?")
+            assert a.is_focused(.CancelRemoval)
+            assert skylauncher.paths.is_file(spyro)
+            assert a.click(answer)
+            a.settle(b)
+            assert !a.says("Remove Spyro?")
+        }
+        assert !skylauncher.paths.is_file(spyro)
+        assert a.says("Removed Spyro from your collection.")
+        assert !a.says("Place Spyro") && a.says("Place Eruptor")
+    }
+}
+
+test "menus work with the keyboard" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses(["not a figure.sky"]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        put_figures(folder)?
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 720.0)
+        assert a.click("Portal")
+        a.settle(b)
+        assert a.click("Collection options")
+        a.settle(b)
+        for _ in 0..2 { a.press(.Down) }
+        a.press(.Up)
+        a.settle(b)
+        a.press(.Enter)
+        a.settle(b)
+        // The files that are chosen here aren't figures.
+        assert a.says("Couldn't import")
+        assert a.s.menu is .None
+        assert a.click("Collection options")
+        a.settle(b)
+        a.press(.Escape)
+        a.settle(b)
+        assert a.s.menu is .None && a.is_focused(.CollectionMenu)
+    }
+}
+
+test "games are set to use the portal in Dolphin's own files" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        put_figures(folder)?
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 720.0)
+        let file = join(join(join(folder, "Dolphin"), "User"), "GameSettings")
+        assert a.click("Settings")
+        a.settle(b)
+        assert a.click("Giants")
+        a.settle(b)
+        assert a.s.games is .Some(games) && games.any({ it => it.id == "SKY" && it.uses_portal })
+        assert std.text.contains(std.sys.Fs.read_text(join(file, "SKY.ini"))?, "EmulateSkylanderPortal = False")
+        assert a.click("Giants")
+        a.settle(b)
+        assert a.s.games is .Some(games) && !games.any({ it => it.uses_portal })
+    }
+}
+
+test "the driver's setup says what went wrong" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(false) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        put_figures(folder)?
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 720.0)
+        assert a.click("Portal")
+        a.settle(b)
+        assert a.says("Set up the Skylauncher portal, heading")
+        assert !a.says("Your figures")
+        assert a.click("Install the driver")
+        a.settle(b)
+        assert a.says("The driver couldn't be downloaded.")
+        assert a.says("Install the driver, button")
+    }
+}
+
+test "the driver is only removed once that's confirmed" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        put_figures(folder)?
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 1400.0)
+        a.s.driver = .Some(.Ready { version: "0.9.8.1", removable: true })
+        a.s.view = .Settings
+        a.settle(b)
+        assert a.click("Remove the driver")
+        a.settle(b)
+        assert a.says("Remove the driver?")
+        assert a.is_focused(.CancelDriverRemoval)
+        assert a.click("Cancel")
+        a.settle(b)
+        assert !a.says("Remove the driver?") && a.is_focused(.RemoveDriver)
+    }
+}
+
+test "everything is where keyboard focus looks for it" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        put_figures(folder)?
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 1100.0, 720.0)
+        let spyro = join(collection(folder), "Spyro.sky")
+        assert a.click("Settings")
+        a.settle(b)
+        assert a.has(.Games)
+        a.s.driver = .Some(.Ready { version: "0.9.8.1", removable: true })
+        a.settle(b)
+        assert a.has(.RemoveDriver)
+        for reason in ["", "It isn't running."] {
+            a.s.view = .Portal
+            a.s.driver = .Some(.NotResponding { version: "0.9.8.1", reason: reason.clone(), removable: true })
+            a.settle(b)
+            assert a.has(.RemoveDriver)
+        }
+        a.s.driver = .Some(.Ready { version: "0.9.8.1", removable: true })
+        a.settle(b)
+        for spot in [Spot.SearchBox, .AddFigures, .CollectionMenu, .Card(spyro.clone()), .CardMenu(spyro), .Stage] { assert a.has(spot) }
+        assert a.w.rect_of(stage_box()) is .Some(_)
+        assert a.click("Place Spyro")
+        a.settle(b)
+        assert a.click("Spyro: On the portal")
+        a.settle(b)
+        assert a.has(.QuestionSwap) && a.w.rect_of(question_box()) is .Some(_)
+        a.press(.Escape)
+        a.s.menu = .Some(.Collection)
+        a.settle(b)
+        assert a.w.rect_of(menu_box()) is .Some(_)
+        a.s.menu = .None
+        a.s.last_game = .Some("SVX")
+        a.settle(b)
+        assert a.has(.OnBoard(0))
+        a.s.dialog = .Some(.AddFigures)
+        a.settle(b)
+        assert a.has(.CatalogSearch)
+        a.s.dialog = .Some(.RemoveDriver)
+        a.settle(b)
+        assert a.has(.CancelDriverRemoval)
+    }
+}
+
+test "everything is where keyboard focus looks for it in a narrow window" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, skylauncher.assets.Embedded, skylauncher.driver.NoSocket, Chooses([]), HasDriver(true) } {
+        let folder = new_folder()?
+        defer remove(folder)
+        put_figures(folder)?
+        let b = backend(folder)
+        defer b.close()
+        let a = open(b, 420.0, 1600.0)
+        let spyro = join(collection(folder), "Spyro.sky")
+        assert a.click("Settings")
+        a.settle(b)
+        assert a.has(.Games)
+        a.s.driver = .Some(.Ready { version: "0.9.8.1", removable: true })
+        a.settle(b)
+        assert a.has(.RemoveDriver)
+        for reason in ["", "It isn't running."] {
+            a.s.view = .Portal
+            a.s.driver = .Some(.NotResponding { version: "0.9.8.1", reason: reason.clone(), removable: true })
+            a.settle(b)
+            assert a.has(.RemoveDriver)
+        }
+        a.s.driver = .Some(.Ready { version: "0.9.8.1", removable: true })
+        a.settle(b)
+        for spot in [Spot.SearchBox, .AddFigures, .CollectionMenu, .Card(spyro.clone()), .CardMenu(spyro), .Stage] { assert a.has(spot) }
+        assert a.w.rect_of(stage_box()) is .Some(_)
+        assert a.click("Place Spyro")
+        a.settle(b)
+        assert a.click("Spyro: On the portal")
+        a.settle(b)
+        assert a.has(.QuestionSwap) && a.w.rect_of(question_box()) is .Some(_)
+        a.press(.Escape)
+        a.s.menu = .Some(.Collection)
+        a.settle(b)
+        assert a.w.rect_of(menu_box()) is .Some(_)
+        a.s.menu = .None
+        a.s.last_game = .Some("SVX")
+        a.settle(b)
+        assert a.has(.OnBoard(0))
+        a.s.dialog = .Some(.AddFigures)
+        a.settle(b)
+        assert a.has(.CatalogSearch)
+        a.s.dialog = .Some(.RemoveDriver)
+        a.settle(b)
+        assert a.has(.CancelDriverRemoval)
+    }
+}

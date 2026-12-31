@@ -163,8 +163,7 @@ priv fn run_window(
 
         let kind = w.step_host_with(s, mut sh, draw)
         if !(kind is .Idle) || sh.has_pending_submit() || w.wants_frame() { let _ = sh.present(mut w, kind, is_moving || w.wants_frame()) }
-        if s.arrange(w) { w.invalidate() }
-        give_focus(mut w, mut s, shown.by_keyboard)
+        after_drawing(mut w, mut s, shown.by_keyboard)
         shown.reveal(mut w)
 
         let wait: u64 = if is_moving || w.wants_frame() || !s.arrived.is_empty() { 0 } else if s.is_working() { 30 } else { 100 }
@@ -322,9 +321,19 @@ pub fn State.press_around(mut s: State, w: ui.Scene<Msg>, before: (Option<Asking
 
 priv fn is_in(area: ui.Rect, x: f32, y: f32) -> bool { x >= area.x && y >= area.y && x < area.x + area.w && y < area.y + area.h }
 
+/// Takes in where everything is now that it's drawn. What's beside something else is only drawn
+/// once it's known where that is, so keyboard focus waits for that.
+pub fn after_drawing(mut w: ui.Scene<Msg>, mut s: State, by_keyboard: bool) {
+    if s.arrange(w) {
+        w.invalidate()
+        return
+    }
+    give_focus(mut w, mut s, by_keyboard)
+}
+
 /// Moves keyboard focus where it belongs after something changed. Without the keyboard only
 /// the search boxes get it, because it would show around anything else.
-pub fn give_focus(mut w: ui.Scene<Msg>, mut s: State, by_keyboard: bool) {
+priv fn give_focus(mut w: ui.Scene<Msg>, mut s: State, by_keyboard: bool) {
     let .Some(spot) = s.focus_next else { return }
     let is_field = spot is .SearchBox | .CatalogSearch
     for id in spot.ids() {

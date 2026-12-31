@@ -47,6 +47,8 @@ pub enum Job {
 
     LookAtPortraits
     LookAtModels
+    /// Deletes what's left if the app was closed while it made pictures.
+    CleanUp
     MakeModels
     RemoveModels
 
@@ -125,7 +127,7 @@ pub fn Job.lane(job: Job) -> Lane {
         .ChooseDolphin | .ChooseCover(_) | .Import | .Export(_) | .ExportAll | .ChooseFolder => .Dialog
         .PlugInAtStart | .PlugIn | .Unplug => .Portal
         .LookAtDriver | .CheckDriver | .InstallDriver | .RemoveDriver | .Restart => .Driver
-        .LookAtPortraits | .MakeModels | .OpenDolphin => .Slow
+        .CleanUp | .LookAtPortraits | .MakeModels | .OpenDolphin => .Slow
         .LoadCovers | .LoadPicture(_) | .LoadPortal | .LoadModel(_) | .LoadBase(_) | .LoadFlat { .. } | .LoadPortalPicture(_) => .Pictures
         _ => .Quick
     }

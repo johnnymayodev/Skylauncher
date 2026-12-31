@@ -61,7 +61,7 @@ priv fn Look.more_button(l: Look, mut v: ui.View<Msg>, name: str, menu: Menu, wi
         bg: .Some(if menu is .Collection { ui.Color.clear() } else { l.background.with_alpha(l.covering(0.85)) })
         hover_bg: .Some(if is_off { ui.Color.clear() } else { l.muted })
         // The keyboard can only go to something that shows, even if that's hardly.
-        opacity: if !shows { 0.004 } else if is_off { l.faded(0.6) } else { 1.0 }
+        opacity: if !shows { 0.0004 } else if is_off { l.faded(0.6) } else { 1.0 }
         pressed_opacity: .Some(1.0)
     })
     v.row("more", ui.Box { style, w: .Fixed { pt: width * l.rem }, h: .Fixed { pt: height * l.rem }, align: .Center, justify: .Center }) { mut v =>

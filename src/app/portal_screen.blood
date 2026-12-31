@@ -262,6 +262,9 @@ pub fn State.on_board(s: State, look: skylauncher.assets.PortalLook) -> Vec<OnBo
     placed
 }
 
+/// How a flat portal's light comes on and goes out.
+priv const GLOW: motion.Token = motion.Token { enter: motion.Spring { duration: 0.7, bounce: 0.0 }, exit: motion.Spring { duration: 0.7, bounce: 0.0 } }
+
 /// The portal that came with a game, lit when it can be used. Its pictures are decorative: the
 /// text says the same.
 priv fn Look.board(l: Look, mut v: ui.View<Msg>, s: State, look: skylauncher.assets.PortalLook) {
@@ -274,7 +277,9 @@ priv fn Look.board(l: Look, mut v: ui.View<Msg>, s: State, look: skylauncher.ass
         }
         if s.pictures.find(light_name(look), area.w * l.scale) is .Some(picture) {
             let is_lit = s.portal.connection is .Connected
-            let style = v.style(ui.Style { opacity: if is_lit { 1.0 } else { 0.0 }, animate: true, transition: .Curve(motion.Spring { duration: 0.7, bounce: 0.0 }) })
+            // `animate` would also slide it to where it goes when the portal moves.
+            let glow = v.spring("glow", if is_lit { 1.0 } else { 0.0 }, GLOW)
+            let style = v.style(ui.Style { opacity: glow })
             place(mut v, "light", area.x - space.x, area.y - space.y) { mut v => v.image_styled("picture", size, picture.id, style) }
         }
         let is_off = s.locks_figures()

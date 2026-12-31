@@ -346,6 +346,10 @@ pub fn Backend.run(b: Backend, job: Job) -> Event needs {
             .Portraits(skylauncher.pictures.of_disc(disc, dolphin, join(b.folders.cache, "pictures")))
         }
         .LookAtModels => .Models(b.model_status())
+        .CleanUp => {
+            let _ = try std.sys.Fs.remove_tree(b.work_folder())
+            .Done
+        }
         .MakeModels => {
             let dolphin = b.usable_dolphin()?
             let discs = b.model_discs(dolphin)?
@@ -444,9 +448,6 @@ priv fn Backend.game_settings(b: Backend) -> skylauncher.games.GameSettings need
 }
 
 priv fn Backend.work_folder(b: Backend) -> str { join(b.folders.cache, "models") }
-
-/// Deletes what's left if Skylauncher was closed while it made pictures.
-pub fn Backend.clean_up(b: Backend) needs { std.sys.Fs } { std.sys.Fs.remove_tree(b.work_folder()) ?? () }
 
 priv fn built_in_cover(game: str) -> Vec<u8> needs { skylauncher.assets.Embedded } {
     let .Some(index) = skylauncher.assets.cover(game) else { return [] }

@@ -32,6 +32,7 @@ pub fn Spot.ids(spot: Spot) -> Vec<ui.Id> {
         .CancelRemoval | .CancelDriverRemoval => [in_dialog().child("buttons").child("cancel")]
         .RemoveDriver => [
             main_part().child("settings").child("driver").child("rows").child("row").index(0).child("across").child("beside").child("control").index(0).child("remove")
+            main_part().child("settings").child("driver").child("rows").child("row").index(0).child("across").child("about").child("control").index(0).child("remove")
             main_part().child("setup").child("panel").child("actions").index(0).child("remove")
             main_part().child("setup").child("panel").child("actions").index(1).child("remove")
         ]

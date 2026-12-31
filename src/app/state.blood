@@ -243,6 +243,8 @@ pub fn State.new(last_game: Option<str>) -> State {
 
 /// Finds out everything that the screens show.
 pub fn State.start(mut s: State) {
+    // It has to be done before new pictures are made, which happens in the same lane.
+    s.look(.Background, .CleanUp)
     s.look(.Background, .Watch)
     s.doing = .Some(.LookForDolphin)
     s.ask(.Dolphin, .LookForDolphin)
