@@ -116,7 +116,11 @@ export function PortalScreen({
               color={state.light}
               className="w-[min(100cqw,100cqh*var(--portal-aspect),56rem)]"
             >
-              <Standing figures={state.figures} pictures={pictures} />
+              <Standing
+                figures={state.figures}
+                pictures={pictures}
+                fromAbove={isOriginal(playing)}
+              />
             </Portal>
           )}
         </div>
@@ -228,17 +232,40 @@ const SIZES = [
   { count: Infinity, whole: "w-[13%]", round: "w-[11%]" },
 ];
 
+/**
+ * The same for a portal that's seen from above, which has room for more rows. Most pictures
+ * of whole figures have empty space at the top, so those go up a bit.
+ */
+const SIZES_FROM_ABOVE = [
+  { count: 1, whole: "-mt-[30%] w-[78%]", round: "w-[50%]" },
+  { count: 2, whole: "-mt-[6%] w-[48%]", round: "w-[44%]" },
+  { count: 4, whole: "-mt-[6%] w-[44%]", round: "w-[35%]" },
+  { count: 6, whole: "-mt-[6%] w-[32%]", round: "w-[28%]" },
+  { count: 9, whole: "-mt-[6%] w-[29%]", round: "w-[24%]" },
+  { count: Infinity, whole: "-mt-[6%] w-[22%]", round: "w-[19%]" },
+];
+
 /** The figures on the portal, in rows. They get smaller as it fills up. */
 function Standing({
   figures,
   pictures,
+  fromAbove,
 }: {
   figures: PlacedFigure[];
   pictures: FigurePictures;
+  /** Whether the portal is seen from above, so they go all over it. */
+  fromAbove: boolean;
 }) {
-  const size = SIZES.find(({ count }) => figures.length <= count);
+  const size = (fromAbove ? SIZES_FROM_ABOVE : SIZES).find(
+    ({ count }) => figures.length <= count,
+  );
   return (
-    <div className="flex size-full flex-wrap content-end items-end justify-center gap-[1.5%] *:shrink-0">
+    <div
+      className={cn(
+        "flex size-full flex-wrap items-end justify-center gap-[1.5%] *:shrink-0",
+        fromAbove ? "content-center" : "content-end",
+      )}
+    >
       {figures.map((figure) => {
         const { slot, id, name } = figure;
         const picture = pictures(figure);

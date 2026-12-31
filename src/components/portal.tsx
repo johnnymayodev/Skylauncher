@@ -1,4 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
+import original from "@/assets/portals/original.webp";
+import originalLight from "@/assets/portals/original-light.webp";
 import superchargers from "@/assets/portals/superchargers.webp";
 import superchargersLight from "@/assets/portals/superchargers-light.webp";
 import swapForce from "@/assets/portals/swap-force.webp";
@@ -20,8 +22,20 @@ type Look = {
 };
 
 /**
- * The portal that came with each game that there's a picture for, by game ID as in
- * src-tauri/src/games.rs.
+ * Made from the 3D model, for when the PC can't show that. It's seen from further up than
+ * the others, so figures are spread over the whole surface.
+ */
+const ORIGINAL: Look = {
+  picture: original,
+  light: originalLight,
+  aspect: 1000 / 937,
+  stand: "inset-x-[12%] top-[10%] bottom-[22%]",
+  litFromBelow: true,
+};
+
+/**
+ * The portal that came with each game that has a picture of its own, by game ID as in
+ * src-tauri/src/games.rs. The others show the original one.
  */
 const LOOKS: Record<string, Look | undefined> = {
   SVX: {
@@ -53,8 +67,8 @@ export function isOriginal(game: string | null) {
 }
 
 /**
- * The portal that came with a game, lit when it can be used, or a plain surface if
- * there's no picture of it. Decorative: the text says the same. `children` stand on it.
+ * The portal that came with a game, or else the original one, lit when it can be used.
+ * Decorative: the text says the same. `children` stand on top of it.
  */
 export function Portal({
   game,
@@ -67,36 +81,23 @@ export function Portal({
   lit: boolean;
   /** The light's color, if a game has set one. */
   color?: [red: number, green: number, blue: number] | null;
-  /** Can use `--portal-aspect`, the width divided by the height. */
+  /** Can use `--portal-aspect`, the picture's width divided by its height. */
   className?: string;
   children?: ReactNode;
 }) {
-  const look = LOOKS[game ?? ""];
+  const look = LOOKS[game ?? ""] ?? ORIGINAL;
+  const shape = `url("${look.light}")`;
   return (
     <div
       aria-hidden
       className={cn("relative aspect-(--portal-aspect)", className)}
       style={
         {
-          "--portal-aspect": look?.aspect ?? 2,
+          "--portal-aspect": look.aspect,
           ...(color && { "--portal-light": glow(color) }),
         } as CSSProperties
       }
     >
-      {look ? <Photo look={look} lit={lit} /> : <Plain lit={lit} />}
-      {children && (
-        <div className={cn("absolute", look?.stand ?? "inset-x-[18%] top-0 bottom-[18%]")}>
-          {children}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Photo({ look, lit }: { look: Look; lit: boolean }) {
-  const shape = `url("${look.light}")`;
-  return (
-    <>
       <img
         src={look.picture}
         alt=""
@@ -118,19 +119,7 @@ function Photo({ look, lit }: { look: Look; lit: boolean }) {
           })`,
         }}
       />
-    </>
-  );
-}
-
-function Plain({ lit }: { lit: boolean }) {
-  return (
-    <div className="absolute inset-x-0 bottom-0 h-3/5 overflow-hidden rounded-[50%] border bg-muted">
-      <div
-        className={cn(
-          "absolute inset-0 bg-(--portal-light) transition-opacity duration-700 motion-reduce:transition-none",
-          lit ? "opacity-60" : "opacity-0",
-        )}
-      />
+      {children && <div className={cn("absolute", look.stand)}>{children}</div>}
     </div>
   );
 }
