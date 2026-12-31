@@ -120,8 +120,10 @@ pub struct Stage {
     room: Room
     /// Whether nothing should move by itself.
     is_still: bool
-    /// Whether something changed since it was last drawn.
+    /// Whether something other than the light's color changed since it was last drawn.
     is_changed: bool
+    /// Whether the light's color changed since then.
+    is_recolored: bool
 }
 
 /// The portal by itself.
@@ -149,6 +151,7 @@ pub fn Stage.new(move portal: Vec<Shape>, is_still: bool) -> Stage {
         room: Room { height: 0.0, reach: 0.0 }
         is_still
         is_changed: true
+        is_recolored: false
     }
 }
 
@@ -156,11 +159,12 @@ pub fn Stage.new(move portal: Vec<Shape>, is_still: bool) -> Stage {
 pub fn Stage.set_light(mut s: Stage, is_lit: bool, color: [f32; 3]) {
     let goal = if is_lit { 1.0f32 } else { 0.0 }
     if s.lit_goal == goal && s.light_goal == color { return }
+    if s.lit_goal != goal { s.is_changed = true }
     s.lit_goal = goal
     s.light_goal = color
     // There's nothing to fade from while it's off.
     if s.lit == 0.0 { s.light = color }
-    s.is_changed = true
+    s.is_recolored = true
 }
 
 /// Changes who's on the portal. Those that stay keep their places until they've moved.
@@ -420,12 +424,15 @@ priv fn Moving.closer(mut m: Moving, now: f32, goal: f32, speed: f32, done: f32)
     goal + (now - goal) * std.f32.exp(0.0 - m.seconds * speed)
 }
 
-/// Moves everything closer to where it's going. Whether anything still moves.
+/// Moves everything closer to where it's going. Whether anything still moves, other than the
+/// light from one color to another.
 pub fn Stage.advance(mut s: Stage, seconds: f32) -> bool {
     let m = Moving { seconds, is_still: s.is_still, any: false }
     let was_changed = s.is_changed
     s.lit = m.closer(s.lit, s.lit_goal, 6.0, 0.004)
-    for i in 0..3 { s.light[i] = m.closer(s.light[i], s.light_goal[i], 9.0, 0.004) }
+    let colors = Moving { seconds, is_still: s.is_still, any: false }
+    for i in 0..3 { s.light[i] = colors.closer(s.light[i], s.light_goal[i], 9.0, 0.004) }
+    if colors.any { s.is_recolored = true }
     let (height, reach) = (0.0f32, 0.0f32)
     for i in 0..s.placed.len() {
         if !s.placed[i].is_loaded { continue }
@@ -466,6 +473,49 @@ pub fn Stage.advance(mut s: Stage, seconds: f32) -> bool {
 /// Draws it as it is now. `scale` is how many of the canvas's pixels are in one of the
 /// window's.
 pub fn Stage.draw(mut s: Stage, mut canvas: Canvas, background: [f32; 3], scale: f32) needs { std.tasks.Tasks } {
+    s.draw_in(s.light, mut canvas, background, scale)
+    s.is_changed = false
+    s.is_recolored = false
+}
+
+/// The same picture in the darkest and in the brightest light. Every other color of the light
+/// is in between, so games can change it all the time without having to draw everything again.
+pub struct Lights { dark: Vec<u8>, bright: Vec<u8> }
+
+pub fn Lights.new() -> Lights { Lights { dark: [], bright: [] } }
+
+/// Draws it as it is now, for `Stage.recolor`.
+pub fn Stage.draw_lights(mut s: Stage, mut canvas: Canvas, background: [f32; 3], scale: f32, mut lights: Lights) needs { std.tasks.Tasks } {
+    s.draw_in([0.0, 0.0, 0.0], mut canvas, background, scale)
+    canvas.write_to(mut lights.dark)
+    s.draw_in([1.0, 1.0, 1.0], mut canvas, background, scale)
+    canvas.write_to(mut lights.bright)
+    s.is_changed = false
+}
+
+/// The pixels of what `Stage.draw_lights` drew, in the light of now.
+pub fn Stage.recolor(mut s: Stage, lights: Lights, mut to: Vec<u8>) needs { std.tasks.Tasks } {
+    let size = lights.dark.len()
+    if to.len() != size { to.resize_u8(size, 0) }
+    let parts: [u32; 4] = [0, 0, 0, 0]
+    for i in 0..3 { parts[i] = (s.light[i].clamp(0.0, 1.0) * 256.0 + 0.5).to_u32() }
+    let (dark, bright): ([u8], [u8]) = (lights.dark, lights.bright)
+    std.tasks.par_for_chunks_mut(mut to, SHARE, { index, mut bytes => mix_lights(mut bytes, dark, bright, index * SHARE, parts) })
+    s.is_recolored = false
+}
+
+/// How many bytes to mix at a time.
+priv const SHARE: u64 = 65536
+
+@overflow(wrap)
+priv fn mix_lights(mut to: [u8], dark: [u8], bright: [u8], from: u64, parts: [u32; 4]) {
+    for i in 0..to.len() {
+        let part = parts[i & 3]
+        to[i] = ((dark[from + i].to_u32() * (256 - part) + bright[from + i].to_u32() * part + 128) >> 8).to_u8()
+    }
+}
+
+priv fn Stage.draw_in(s: Stage, light: [f32; 3], mut canvas: Canvas, background: [f32; 3], scale: f32) needs { std.tasks.Tasks } {
     let (camera, eye) = look(s.tilt, canvas.width.to_f32() / canvas.height.to_f32(), s.room)
     let (sin, cos) = std.f32.sin_cos(s.turn)
     let items: Vec<Item> = []
@@ -521,7 +571,7 @@ pub fn Stage.draw(mut s: Stage, mut canvas: Canvas, background: [f32; 3], scale:
         height: canvas.height
         camera
         eye
-        light: s.light
+        light
         lit: s.lit
         background
         items: move items
@@ -532,7 +582,6 @@ pub fn Stage.draw(mut s: Stage, mut canvas: Canvas, background: [f32; 3], scale:
         scale
     }
     canvas.draw(s.shapes, s.textures, setting)
-    s.is_changed = false
 }
 
 @inline

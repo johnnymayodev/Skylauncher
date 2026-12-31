@@ -282,3 +282,34 @@ test "initials are in the middle of a round picture" {
         assert letters("SF", std.bytes.of_str("not a font")) is .None
     }
 }
+
+test "a new color of the light looks the same as drawing everything again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(portal()?, true)
+        stage.add_flat("red", plain([255, 0, 0, 255]))
+        stage.set_figures([flat_figure("a", false), flat_figure("b", true)])
+        stage.set_light(true, [1.0, 0.0, 0.0])
+        let _ = stage.advance(0.016)
+        let canvas = Canvas.new(300, 240)
+        let _ = drawn(mut stage, mut canvas)
+        assert !stage.is_changed && !stage.is_recolored
+        // Only the light changes, so nothing moves.
+        stage.set_light(true, [0.2, 0.9, 0.5])
+        assert !stage.advance(0.016)
+        assert !stage.is_changed && stage.is_recolored
+        let lights = Lights.new()
+        let mixed: Vec<u8> = []
+        stage.draw_lights(mut canvas, [1.0, 1.0, 1.0], 1.0, mut lights)
+        stage.recolor(lights, mut mixed)
+        assert !stage.is_recolored
+        let whole = drawn(mut stage, mut canvas)
+        assert mixed.len() == whole.len()
+        // A few places that are almost white already can't get as bright as they should.
+        let different = 0u64
+        for i in 0..whole.len() {
+            let away = if whole[i] > mixed[i] { whole[i] - mixed[i] } else { mixed[i] - whole[i] }
+            if away > 2 { different += 1 }
+        }
+        assert different * 1000 < whole.len()
+    }
+}

@@ -105,6 +105,9 @@ priv struct Shown {
     slot: Option<ui.ExternalSlot>
     /// The last picture of the 3D portal.
     pixels: Vec<u8>
+    /// The same picture in different light, if it's still the last one.
+    lights: skylauncher.scene.Lights
+    has_lights: bool
     /// How sharp the 3D portal is while it moves.
     sharp: f32
     /// Whether the last frame was less sharp than the window can show.
@@ -130,7 +133,7 @@ priv fn run_window(
     defer sh.close()
     let _ = sh.set_min_size(360.0, 420.0)
     let w = ui.Scene.new<Msg>(1100.0, 720.0)
-    let shown = Shown { slot: ui.ExternalSlot.new(1), pixels: [], sharp: 1.0, is_rough: false, moved: 0.0, focused: ui.Id.none(), by_keyboard: false, is_light: false }
+    let shown = Shown { slot: ui.ExternalSlot.new(1), pixels: [], lights: skylauncher.scene.Lights.new(), has_lights: false, sharp: 1.0, is_rough: false, moved: 0.0, focused: ui.Id.none(), by_keyboard: false, is_light: false }
     let ev = Vec.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let start = std.perf.now_ns()
     let (last, watched) = (0.0f64, 0.0f64)
@@ -162,15 +165,15 @@ priv fn run_window(
             for i in 0..LANES.len() { if LANES[i] == lane { let _ = lanes.requests[i].try_send(request.clone()) } }
         }
         if upload(mut sh, mut s) { is_changed = true }
-        let is_moving = draw_stage(mut sh, mut s, mut shown, passed)
-        if is_changed || is_moving { w.invalidate() }
+        let (is_drawn, is_moving) = draw_stage(mut sh, mut s, mut shown, passed)
+        if is_changed || is_drawn { w.invalidate() }
 
         let kind = w.step_host_with(s, mut sh, draw)
         if !(kind is .Idle) || sh.has_pending_submit() || w.wants_frame() { let _ = sh.present(mut w, kind, is_moving || w.wants_frame()) }
         after_drawing(mut w, mut s, shown.by_keyboard)
         shown.reveal(mut w)
 
-        let wait: u64 = if is_moving || w.wants_frame() || !s.arrived.is_empty() { 0 } else if s.is_working() || shown.is_rough { 30 } else { 100 }
+        let wait: u64 = if is_moving || w.wants_frame() || !s.arrived.is_empty() { 0 } else if is_drawn { 15 } else if s.is_working() || shown.is_rough { 30 } else { 100 }
         let count = sh.poll_window(wait, mut ev.view_of_mut(), mut w, ui.OutlineText {})
         for i in 0..count {
             let event = ev[i]
@@ -245,34 +248,45 @@ priv fn upload(mut sh: ui.Window, mut s: State) -> bool needs { ui.WindowHost } 
     true
 }
 
-/// Moves and draws the 3D portal, if it's on the screen. `true` if it's still moving.
-priv fn draw_stage(mut sh: ui.Window, mut s: State, mut shown: Shown, passed: f32) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
-    let .Some(area) = s.portal_rect else { return false }
-    if !s.stage.is_open || s.flat_portal() is .Some(_) || area.w < 1.0 || area.h < 1.0 { return false }
-    let .Some(slot) = shown.slot else { return false }
+/// Moves and draws the 3D portal, if it's on the screen. Whether its picture is a new one, and
+/// whether it's still moving.
+priv fn draw_stage(mut sh: ui.Window, mut s: State, mut shown: Shown, passed: f32) -> (bool, bool) needs { ui.WindowHost, std.tasks.Tasks } {
+    let .Some(area) = s.portal_rect else { return (false, false) }
+    if !s.stage.is_open || s.flat_portal() is .Some(_) || area.w < 1.0 || area.h < 1.0 { return (false, false) }
+    let .Some(slot) = shown.slot else { return (false, false) }
     let is_light = s.appearance.is_light
     // It also moves when the user turns it.
     let is_moving = s.stage.stage.advance(passed) || s.stage.stage.is_changed
     if is_moving { shown.moved = s.now }
     // The user can turn it again right away, so it isn't sharp again right away either.
-    if !is_moving && shown.is_rough && s.now - shown.moved < REST { return false }
-    if !is_moving && !shown.is_rough && shown.is_light == is_light && s.stage.picture is .Some(_) && fits(s, area, 1.0) { return false }
-    let sharp = if is_moving { shown.sharp } else { 1.0 }
-    if !fits(s, area, sharp) {
-        let (width, height) = canvas_size(s, area, sharp)
-        s.stage.canvas = skylauncher.scene.Canvas.new(width, height)
-    }
-    let start = std.perf.now_ns()
+    if !is_moving && shown.is_rough && s.now - shown.moved < REST { return (false, false) }
+    let is_recolored = s.stage.stage.is_recolored
+    let is_same = !is_moving && !shown.is_rough && shown.is_light == is_light && s.stage.picture is .Some(_) && fits(s, area, 1.0)
+    if is_same && !is_recolored { return (false, false) }
     let background: [f32; 3] = if is_light { [1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0] }
-    s.stage.stage.draw(mut s.stage.canvas, background, s.scale * sharp)
-    s.stage.canvas.write_to(mut shown.pixels)
-    let took = (std.perf.now_ns() - start).to_f64() / 1.0e9
-    if is_moving && took > FRAME_TIME && shown.sharp > LEAST_SHARP { shown.sharp = (shown.sharp - 0.1).max(LEAST_SHARP) }
-    if !is_moving { shown.sharp = 1.0 }
-    shown.is_rough = sharp < 1.0
-    shown.is_light = is_light
+    if is_same {
+        // Games change the light all the time.
+        if !shown.has_lights { s.stage.stage.draw_lights(mut s.stage.canvas, background, s.scale, mut shown.lights) }
+        shown.has_lights = true
+        s.stage.stage.recolor(shown.lights, mut shown.pixels)
+    } else {
+        let sharp = if is_moving { shown.sharp } else { 1.0 }
+        if !fits(s, area, sharp) {
+            let (width, height) = canvas_size(s, area, sharp)
+            s.stage.canvas = skylauncher.scene.Canvas.new(width, height)
+        }
+        let start = std.perf.now_ns()
+        s.stage.stage.draw(mut s.stage.canvas, background, s.scale * sharp)
+        s.stage.canvas.write_to(mut shown.pixels)
+        let took = (std.perf.now_ns() - start).to_f64() / 1.0e9
+        if is_moving && took > FRAME_TIME && shown.sharp > LEAST_SHARP { shown.sharp = (shown.sharp - 0.1).max(LEAST_SHARP) }
+        if !is_moving { shown.sharp = 1.0 }
+        shown.has_lights = false
+        shown.is_rough = sharp < 1.0
+        shown.is_light = is_light
+    }
     if sh.upload_external(slot, shown.pixels, s.stage.canvas.width, s.stage.canvas.height, .Rgba8) { s.stage.picture = .Some(ui.ImageId.external(slot)) }
-    is_moving
+    (true, is_moving)
 }
 
 priv fn canvas_size(s: State, area: ui.Rect, sharp: f32) -> (u64, u64) {
