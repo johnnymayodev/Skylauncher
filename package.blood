@@ -2,4 +2,31 @@ Package {
     name: "skylauncher"
     entry: "skylauncher.main"
     toolchain: "0.0.28"
+    ffi: Ffi {
+        symbols: [
+            "@indirect"
+            "BCryptHash"
+            "CM_Get_Device_Interface_List*"
+            "CloseHandle"
+            "Co*"
+            "Create*"
+            "FormatMessageW"
+            "Get*"
+            "Is*"
+            "OpenProcess"
+            "Process32*"
+            "QueryFullProcessImageNameW"
+            "ReadFile"
+            "Reg*"
+            "SHGetKnownFolderPath"
+            "SetForegroundWindow"
+            "ShellExecuteExW"
+            "ShowWindow*"
+            "WaitForSingleObject"
+            "DestroyWindow"
+            "WinVerifyTrust"
+            "memmove"
+        ]
+        windows: Link { libs: ["advapi32", "bcrypt", "cfgmgr32", "ole32", "shell32", "user32", "wintrust"] }
+    }
 }

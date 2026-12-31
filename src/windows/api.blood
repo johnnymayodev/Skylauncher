@@ -1,0 +1,150 @@
+/// Windows' own functions, for what Blood's library doesn't have.
+///
+/// Handles and addresses are plain numbers here. Text is in UTF-16 and ends in a zero.
+namespace skylauncher.windows
+
+pub shareable extern service Kernel {
+    /// The address of `it`, because copying nothing returns where it would have gone.
+    fn address(@ptr it: [u8], from: u64, count: u64) -> u64 = "memmove"
+    fn read_memory(@ptr mut into: [u8], from: u64, count: u64) -> u64 = "memmove"
+    fn last_error() -> u32 = "GetLastError"
+    fn message(flags: u32, source: u64, code: u32, language: u32, @ptr mut text: [u16], size: u32, arguments: u64) -> u32 = "FormatMessageW"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn read_file(file: u64, @ptr mut into: [u8], count: u32, mut done: u32, overlapped: u64) -> i32 = "ReadFile"
+    fn free_space(@ptr folder: [u16], mut free: u64, total: u64, all_free: u64) -> i32 = "GetDiskFreeSpaceExW"
+    fn milliseconds_running() -> u64 = "GetTickCount64"
+    fn system_folder(@ptr mut path: [u16], size: u32) -> u32 = "GetSystemDirectoryW"
+    fn snapshot(flags: u32, id: u32) -> u64 = "CreateToolhelp32Snapshot"
+    fn first_process(snapshot: u64, @ptr mut entry: [u8]) -> i32 = "Process32FirstW"
+    fn next_process(snapshot: u64, @ptr mut entry: [u8]) -> i32 = "Process32NextW"
+    fn open_process(access: u32, inherit: i32, id: u32) -> u64 = "OpenProcess"
+    fn process_path(process: u64, flags: u32, @ptr mut path: [u16], mut size: u32) -> i32 = "QueryFullProcessImageNameW"
+    fn process_id(process: u64) -> u32 = "GetProcessId"
+    fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    fn wait(handle: u64, milliseconds: u32) -> u32 = "WaitForSingleObject"
+}
+
+pub shareable extern service User {
+    fn top_window(parent: u64) -> u64 = "GetTopWindow"
+    fn next_window(window: u64, which: u32) -> u64 = "GetWindow"
+    fn process_of(window: u64, mut process: u32) -> u32 = "GetWindowThreadProcessId"
+    fn is_visible(window: u64) -> i32 = "IsWindowVisible"
+    fn window_long(window: u64, which: i32) -> i32 = "GetWindowLongW"
+    fn window_text(window: u64, @ptr mut text: [u16], size: i32) -> i32 = "GetWindowTextW"
+    fn is_minimized(window: u64) -> i32 = "IsIconic"
+    fn show_soon(window: u64, how: i32) -> i32 = "ShowWindowAsync"
+    fn focus(window: u64) -> i32 = "SetForegroundWindow"
+}
+
+pub shareable extern service Shell {
+    fn execute(@ptr mut info: [u8]) -> i32 = "ShellExecuteExW"
+    fn known_folder(@ptr which: [u8], flags: u32, token: u64, mut path: u64) -> i32 = "SHGetKnownFolderPath"
+}
+
+pub shareable extern service Ole {
+    fn start(reserved: u64, mode: u32) -> i32 = "CoInitializeEx"
+    fn stop() = "CoUninitialize"
+    fn create(@ptr class: [u8], outer: u64, context: u32, @ptr interface: [u8], mut object: u64) -> i32 = "CoCreateInstance"
+    fn free(memory: u64) = "CoTaskMemFree"
+}
+
+/// The methods of COM objects. `method` is one of theirs, from `method_of`.
+pub shareable extern service Com {
+    @indirect fn call(method: u64, object: u64) -> i32
+    @indirect fn with_number(method: u64, object: u64, number: u32) -> i32
+    @indirect fn with_window(method: u64, object: u64, window: u64) -> i32
+    @indirect fn with_text(method: u64, object: u64, @ptr text: [u16]) -> i32
+    @indirect fn with_list(method: u64, object: u64, count: u32, @ptr list: [u8]) -> i32
+    @indirect fn get_number(method: u64, object: u64, mut number: u32) -> i32
+    @indirect fn get_object(method: u64, object: u64, mut found: u64) -> i32
+    @indirect fn get_object_at(method: u64, object: u64, which: u32, mut found: u64) -> i32
+}
+
+pub shareable extern service Registry {
+    fn open(root: u64, @ptr key: [u16], options: u32, access: u32, mut opened: u64) -> i32 = "RegOpenKeyExW"
+    fn close(key: u64) -> i32 = "RegCloseKey"
+    fn value(key: u64, subkey: u64, @ptr name: [u16], flags: u32, kind: u64, @ptr mut data: [u8], mut size: u32) -> i32 = "RegGetValueW"
+    fn describe(key: u64, class: u64, class_size: u64, reserved: u64, subkeys: u64, longest_subkey: u64, longest_class: u64, values: u64, longest_name: u64, longest_value: u64, security: u64, @ptr mut written_at: [u8]) -> i32 = "RegQueryInfoKeyW"
+}
+
+pub shareable extern service Devices {
+    fn list_size(mut size: u32, @ptr interface: [u8], device: u64, flags: u32) -> u32 = "CM_Get_Device_Interface_List_SizeW"
+    fn list(@ptr interface: [u8], device: u64, @ptr mut paths: [u16], size: u32, flags: u32) -> u32 = "CM_Get_Device_Interface_ListW"
+}
+
+pub shareable extern service Trust {
+    fn verify(window: u64, @ptr mut action: [u8], @ptr mut data: [u8]) -> i32 = "WinVerifyTrust"
+    fn hash(algorithm: u64, secret: u64, secret_size: u32, @ptr input: [u8], input_size: u32, @ptr mut out: [u8], out_size: u32) -> i32 = "BCryptHash"
+}
+
+pub const NO_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+pub fn wide(text: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(text) }
+
+/// Up to the first zero.
+pub fn narrow(text: Vec<u16>) -> str {
+    let end = text.find_index({ character => character == 0 }) ?? text.len()
+    std.utf16.utf16_to_utf8_lossy(text.slice(0, end))
+}
+
+pub fn address_of(it: Vec<u8>) -> u64 needs { Kernel } { Kernel.address(it.view_of(), 0, 0) }
+
+/// The address of text that ends in a zero. The bytes have to be kept while it's in use.
+pub fn wide_bytes(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for unit in wide(text) { bytes.push_u16_le(unit) }
+    bytes
+}
+
+/// Keeps what Windows has the address of until this is called.
+pub fn keep<T>(_it: T) {}
+
+/// The number at an address that Windows gave.
+pub fn number_at(address: u64) -> u64 needs { Kernel } {
+    let bytes: [u8; 8] = [0; 8]
+    Kernel.read_memory(mut bytes, address, 8)
+    std.bytes.load_u64_le(bytes, 0)
+}
+
+/// The text at an address that Windows gave.
+pub fn text_at(address: u64) -> str needs { Kernel } {
+    let text: Vec<u16> = []
+    let unit: [u8; 2] = [0; 2]
+    for at in 0..32_768 {
+        Kernel.read_memory(mut unit, address + at * 2, 2)
+        if unit[0] == 0 && unit[1] == 0 { break }
+        text.push(std.bytes.load_u16_le(unit, 0))
+    }
+    std.utf16.utf16_to_utf8_lossy(text.view_of())
+}
+
+/// What Windows calls an error, in the user's language.
+pub fn describe(code: u32) -> str needs { Kernel } {
+    let text = Vec.filled<u16>(1024, 0)
+    // From the system, without a source or anything to fill in.
+    let size = Kernel.message(0x1200, 0, code, 0, mut text.view_of_mut(), 1024, 0).to_u64()
+    let message = std.text.trim(std.utf16.utf16_to_utf8_lossy(text.slice(0, size)))
+    if message.is_empty() { "error $code" } else { "$message (error $code)" }
+}
+
+pub fn method_of(object: u64, index: u64) -> u64 needs { Kernel } {
+    number_at(number_at(object) + index * 8)
+}
+
+/// As Windows lays out a GUID in memory.
+pub fn guid(first: u32, second: u16, third: u16, rest: [u8; 8]) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.push_u32_le(first)
+    bytes.push_u16_le(second)
+    bytes.push_u16_le(third)
+    bytes.push_bytes(rest)
+    bytes
+}
+
+/// How Windows' error codes are usually written.
+pub fn hex(code: i32) -> str {
+    let bytes: Vec<u8> = []
+    bytes.push_u32_be(code.to_u32())
+    std.enc.hex_str(bytes)
+}

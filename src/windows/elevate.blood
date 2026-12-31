@@ -1,0 +1,50 @@
+namespace skylauncher.windows
+
+/// Starts a program or opens a page the way Explorer does, and returns the process if there
+/// is one. This is the only way to get the Windows permission prompt, with the verb `runas`.
+pub fn start(verb: str, file: str, arguments: str, window: u64, is_visible: bool) -> u64 needs { Kernel, Shell, Ole } fails { skylauncher.driver.ElevationError } {
+    let texts = [wide_bytes(verb), wide_bytes(file), wide_bytes(arguments)]
+    // `SHELLEXECUTEINFOW`.
+    let info: Vec<u8> = []
+    info.push_u32_le(112)
+    // Keeps the process, waits until it has started, and never shows a dialog of its own when
+    // a program is missing. The permission prompt isn't affected.
+    info.push_u32_le(0x40 | 0x100 | 0x400)
+    info.push_u64_le(window)
+    for text in texts { info.push_u64_le(address_of(text)) }
+    info.push_u64_le(0)
+    info.push_u32_le(if is_visible { 1 } else { 0 })
+    info.resize_u8(112, 0)
+    let trouble = with_com({ => if Shell.execute(mut info.view_of_mut()) != 0 { 0 } else { Kernel.last_error() } })
+    keep(texts)
+    if trouble == 1223 { fail .Refused }
+    if trouble != 0 { fail .Failed(describe(trouble)) }
+    std.bytes.load_u64_le(info, 104)
+}
+
+/// How long the processes that an installer or uninstaller leaves behind may take.
+priv const CHILDREN_TIMEOUT: u64 = 300_000
+
+/// Waits for a program and for the processes it started, and returns its exit code. The
+/// driver's uninstaller hands over to a copy of itself, which still deletes the driver after
+/// the first process has ended and the driver has gone from the list of installed programs.
+pub fn finish(program: u64) -> u32 needs { Kernel, std.sys.Clock } fails { skylauncher.driver.ElevationError } {
+    let result = try finish_open(program)
+    Kernel.close(program)
+    result?
+}
+
+priv fn finish_open(program: u64) -> u32 needs { Kernel, std.sys.Clock } fails { skylauncher.driver.ElevationError } {
+    let code: u32 = 0
+    if Kernel.wait(program, 0xFFFF_FFFF) != 0 || Kernel.exit_code(program, mut code) == 0 {
+        fail .Failed(describe(Kernel.last_error()))
+    }
+    // The process is still open, so Windows can't give its ID to another one meanwhile.
+    let id = Kernel.process_id(program)
+    let until = std.sys.Clock.now() + CHILDREN_TIMEOUT * 1_000_000
+    while running().any({ it => it.parent == id }) {
+        if std.sys.Clock.now() > until { fail .Failed("it didn't finish") }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    code
+}

@@ -1,0 +1,75 @@
+/// What Skylauncher asks of the operating system, besides files and the network.
+namespace skylauncher.system
+
+pub shareable service System {
+    fn running() -> Vec<RunningProgram>;
+    /// The file that a running program was started from.
+    fn program_path(id: u32) -> Option<str>;
+    /// The windows of these programs, from front to back.
+    fn windows_of(programs: Vec<u32>) -> Vec<OpenWindow>;
+    /// Returns whether the system allowed it. Windows does while the user is using
+    /// Skylauncher.
+    fn bring_to_front(window: OpenWindow) -> bool;
+    /// How many bytes the user can still save on the drive of a folder. `None` if that
+    /// can't be told.
+    fn free_space(folder: str) -> Option<u64>;
+    fn user_folder(which: UserFolder) -> Option<str>;
+    /// What the user or Dolphin itself has set on this computer.
+    fn dolphin_places() -> DolphinPlaces;
+    /// Asks the user for files or a folder. Empty if they close the dialog.
+    fn choose(question: Question) -> Vec<str> fails { skylauncher.Problem };
+    /// Shows a page in the user's browser. Returns whether that worked.
+    fn open_page(address: str) -> bool;
+}
+
+@derive(Eq, Show)
+pub struct RunningProgram {
+    pub id: u32
+    /// The program that started it, which may have ended since.
+    pub parent: u32
+    /// The file's name, such as `Dolphin.exe`.
+    pub name: str
+}
+
+@derive(Eq, Show)
+pub struct OpenWindow {
+    pub handle: u64
+    pub title: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum UserFolder { Documents, Downloads, Desktop }
+
+@derive(Eq, Show, Default)
+pub struct DolphinPlaces {
+    /// The folder with Dolphin's settings.
+    pub named: Option<str> = .None
+    /// Whether to keep them beside `Dolphin.exe`.
+    pub beside_program: bool = false
+}
+
+/// Skylauncher's own window, for dialogs and permission prompts to belong to.
+pub fn own_window() -> Option<u64> needs { System, std.sys.Process } {
+    let windows = System.windows_of([std.sys.Process.pid()])
+    if windows.is_empty() { .None } else { .Some(windows[0].handle) }
+}
+
+/// What to ask the user for.
+@derive(Eq, Show)
+pub struct Question {
+    pub title: str
+    pub wanted: Wanted
+    /// What the files are called, such as `Pictures`.
+    pub kind: str = ""
+    /// The extensions they can have, without the dot. Any if it's empty.
+    pub extensions: Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub enum Wanted {
+    File
+    Files
+    Folder
+    /// Where to save a new file, with a name for it.
+    NewFile(str)
+}

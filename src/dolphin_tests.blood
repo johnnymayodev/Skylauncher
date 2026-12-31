@@ -1,0 +1,244 @@
+namespace skylauncher.dolphin
+
+test "finds the game in a window title" {
+    let titles: Vec<(str, Option<str>)> = [
+        ("Dolphin 2612 | JIT64 SC | Direct3D 11 | HLE | Skylanders: Spyro's Adventure (SSPE52)", .Some("SSP"))
+        ("Dolphin 2412 | Skylanders Trap Team (SK8P52)", .Some("SK8"))
+        ("Dolphin 2612 | JIT64 SC | Direct3D 11 | HLE | Wii Sports (RSPE01)", .None)
+        // While nothing runs, and with the game's name turned off.
+        ("Dolphin 2612", .None)
+        ("Dolphin 2612 | JIT64 SC | Direct3D 11 | HLE", .None)
+        ("Skylanders (SSP)", .None)
+        ("SSPE52", .None)
+        ("(ééé)", .None)
+        ("", .None)
+    ]
+    for (title, game) in titles { assert game_in_title(title) == game }
+}
+
+priv fn extract_windows_copy(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(join(folder, "Sys"))?
+    write_file(join(folder, "Dolphin.exe"))?
+}
+
+priv fn write_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, "")?
+    path.clone()
+}
+
+test "windows accepts a complete copy" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let exe = extract_windows_copy(join(dir.path(), "Dolphin-x64"))?
+        assert problem_with(exe, .Windows).is_none()
+    }
+}
+
+test "windows rejects a copy without its sys folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let exe = write_file(join(dir.path(), "Dolphin.exe"))?
+        assert problem_with(exe, .Windows) == .Some(.MissingSysFolder)
+    }
+}
+
+test "windows rejects other programs in the dolphin folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        extract_windows_copy(dir.path())?
+        let tool = write_file(join(dir.path(), "DolphinTool.exe"))?
+        assert problem_with(tool, .Windows) == .Some(.WrongFile(.Windows))
+    }
+}
+
+test "a deleted file is reported as gone" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        assert problem_with(join(dir.path(), "Dolphin.exe"), .Windows) == .Some(.DoesNotExist)
+    }
+}
+
+test "macos accepts only the dolphin app" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let app = join(dir.path(), "Dolphin.app")
+        std.sys.Fs.make_dir_all(join(app, "Contents/MacOS"))?
+        assert problem_with(app, .MacOs).is_some()
+        write_file(join(app, "Contents/MacOS/Dolphin"))?
+        assert problem_with(app, .MacOs).is_none()
+    }
+}
+
+test "linux accepts packages, flatpaks and appimages" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        for name in ["dolphin-emu", FLATPAK_ID, "Dolphin_Emulator-x86_64.AppImage"] {
+            let program = write_file(join(dir.path(), name))?
+            if !(std.os.target() is .Windows) {
+                std.sys.Process.run_status(std.sys.argv_command(["chmod", "+x", program.clone()]))?
+            }
+            assert problem_with(program, .Linux).is_none()
+        }
+    }
+}
+
+test "linux rejects the kde file manager" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let program = write_file(join(dir.path(), "dolphin"))?
+        assert problem_with(program, .Linux) == .Some(.WrongFile(.Linux))
+    }
+}
+
+priv fn search_folder(folder: str) -> Option<str> needs { std.sys.Fs } {
+    SearchLocations { folders: [folder.clone()] }.find(.Windows)
+}
+
+test "finds nested, linked and hand-made places" {
+    provide { std.sys.Host } {
+        let nested = std.r#test.TempDir.new()?
+        defer nested.close_quiet()
+        let exe = extract_windows_copy(join(join(nested.path(), "dolphin-2512-x64"), "Dolphin-x64"))?
+        assert search_folder(nested.path()) == .Some(exe)
+
+        let scoop = std.r#test.TempDir.new()?
+        defer scoop.close_quiet()
+        exe = extract_windows_copy(join(join(scoop.path(), "dolphin"), "current"))?
+        assert search_folder(scoop.path()) == .Some(exe)
+
+        let home = std.r#test.TempDir.new()?
+        defer home.close_quiet()
+        exe = extract_windows_copy(join(join(home.path(), "Apps"), "Dolphin-x64"))?
+        let places = SearchLocations.for_platform(.Windows, .Some(home.path().clone()), [])
+        assert SearchLocations { parents: [places.parents[0].clone()] }.find(.Windows) == .Some(exe)
+    }
+}
+
+test "prefers the newer release and skips incomplete copies" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        extract_windows_copy(join(dir.path(), "dolphin-2409-x64"))?
+        let newer = extract_windows_copy(join(dir.path(), "dolphin-2512-x64"))?
+        let incomplete = join(dir.path(), "dolphin-2603-x64")
+        std.sys.Fs.make_dir_all(incomplete)?
+        write_file(join(incomplete, "Dolphin.exe"))?
+        assert search_folder(dir.path()) == .Some(newer)
+    }
+}
+
+test "prefers exact files over folders" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let on_path = extract_windows_copy(join(dir.path(), "tools"))?
+        extract_windows_copy(join(dir.path(), "Dolphin-x64"))?
+        let places = SearchLocations { files: [on_path.clone()], folders: [dir.path().clone()] }
+        assert places.find(.Windows) == .Some(on_path)
+    }
+}
+
+test "finds nothing in missing or unrelated folders" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        extract_windows_copy(join(dir.path(), "Other"))?
+        assert search_folder(dir.path()).is_none()
+        assert search_folder(join(dir.path(), "nope")).is_none()
+    }
+}
+
+test "status covers saved, moved, detected and absent copies" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let saved = extract_windows_copy(join(dir.path(), "saved"))?
+        let other = extract_windows_copy(join(dir.path(), "other"))?
+        let gone = join(join(dir.path(), "gone"), "Dolphin.exe")
+        let places = SearchLocations { files: [other.clone()] }
+        assert DolphinStatus.resolve(.Some(saved.clone()), .Windows, places) == DolphinStatus.Ready(saved)
+        assert DolphinStatus.resolve(.Some(gone.clone()), .Windows, places) == DolphinStatus.Missing { saved_path: gone, detected: .Some(other.clone()) }
+        assert DolphinStatus.resolve(.None, .Windows, places) == DolphinStatus.Detected(other)
+        assert DolphinStatus.resolve(.None, .Windows, .{}) == DolphinStatus.NotFound
+    }
+}
+
+priv fn exits_with(code: str) -> std.sys.Command {
+    std.sys.argv_command(if std.os.target() is .Windows { ["cmd.exe", "/C", "exit", code.clone()] } else { ["sh", "-c", "exit $code"] })
+}
+
+test "an immediate failure is reported" {
+    provide { std.sys.Host } {
+        assert (try start(exits_with("3"), 10_000)) is .Err(problem) && std.text.contains(problem.text, "exit code: 3")
+        start(exits_with("0"), 10_000)?
+    }
+}
+
+test "a program that cannot start is reported" {
+    provide { std.sys.Host } {
+        let result = try launch("C:\\not\\here\\Dolphin.exe", .Windows)
+        assert result is .Err(problem) && problem.text.starts_with("Dolphin couldn't be opened")
+    }
+}
+
+/// A pretend system with these programs, their files and their windows.
+priv struct Pretend {
+    programs: Vec<(skylauncher.system.RunningProgram, str)>
+    windows: Vec<(u32, skylauncher.system.OpenWindow)>
+    is_allowed: bool = true
+}
+
+priv layer PretendSystem(pretend: Pretend): skylauncher.system.System {
+    fn running() -> Vec<skylauncher.system.RunningProgram> { [it.0.clone() for it in pretend.programs] }
+    fn program_path(id: u32) -> Option<str> {
+        for (program, path) in pretend.programs {
+            if program.id == id { return .Some(path.clone()) }
+        }
+        .None
+    }
+    fn windows_of(programs: Vec<u32>) -> Vec<skylauncher.system.OpenWindow> {
+        [it.1.clone() for it in pretend.windows if programs.contains(it.0)]
+    }
+    fn bring_to_front(_window: skylauncher.system.OpenWindow) -> bool { pretend.is_allowed }
+    fn free_space(_folder: str) -> Option<u64> { .None }
+    fn user_folder(_which: skylauncher.system.UserFolder) -> Option<str> { .None }
+    fn dolphin_places() -> skylauncher.system.DolphinPlaces { .{} }
+    fn choose(_question: skylauncher.system.Question) -> Vec<str> fails { skylauncher.Problem } { [] }
+    fn open_page(_address: str) -> bool { false }
+}
+
+test "only the same copy counts as running" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let own = extract_windows_copy(join(dir.path(), "own"))?
+        let other = extract_windows_copy(join(dir.path(), "other"))?
+        let pretend = Pretend {
+            programs: [
+                (.{ id: 1, parent: 0, name: "dolphin.exe" }, own.clone())
+                (.{ id: 2, parent: 0, name: "Other.exe" }, own.clone())
+            ]
+            windows: [(1, .{ handle: 10, title: "Dolphin 2612 | Skylanders Giants (SKYE52)" })]
+        }
+        provide { PretendSystem(pretend) } {
+            assert running_copies(own) == [1]
+            assert running_copies(other).is_empty()
+            assert running() == RunningDolphin { is_open: true, game: .Some("SKY") }
+            // It's open, so this doesn't start another one.
+            open(own, .Windows)?
+        }
+        pretend.is_allowed = false
+        provide { PretendSystem(pretend) } {
+            assert (try open(own, .Windows)) is .Err(problem) && std.text.contains(problem.text, "already open")
+        }
+        pretend.programs = []
+        provide { PretendSystem(pretend) } { assert running() == RunningDolphin {} }
+    }
+}

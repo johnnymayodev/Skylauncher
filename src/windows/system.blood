@@ -1,0 +1,45 @@
+namespace skylauncher.windows
+
+pub layer WindowsSystem: skylauncher.system.System needs { Kernel, User, Shell, Ole, Com, Registry, std.sys.Process } {
+    fn running() -> Vec<skylauncher.system.RunningProgram> { running() }
+    fn program_path(id: u32) -> Option<str> { program_path(id) }
+    fn windows_of(programs: Vec<u32>) -> Vec<skylauncher.system.OpenWindow> { windows_of(programs) }
+    fn bring_to_front(window: skylauncher.system.OpenWindow) -> bool { bring_to_front(window.handle) }
+    fn free_space(folder: str) -> Option<u64> {
+        let free: u64 = 0
+        if Kernel.free_space(wide(folder).view_of(), mut free, 0, 0) == 0 { return .None }
+        .Some(free)
+    }
+    fn user_folder(which: skylauncher.system.UserFolder) -> Option<str> { user_folder(which) }
+    fn dolphin_places() -> skylauncher.system.DolphinPlaces {
+        let .Some(key) = Key.open(.CurrentUser, "Software\\Dolphin Emulator") else { return .{} }
+        let named = key.text("UserConfigPath")
+        let beside_program = (key.number("LocalUserConfig") ?? 0) != 0
+        key.close()
+        .{ named: if named == .Some("") { .None } else { named }, beside_program }
+    }
+    fn choose(question: skylauncher.system.Question) -> Vec<str> fails { skylauncher.Problem } {
+        let own = windows_of([std.sys.Process.pid()])
+        choose(question, if own.is_empty() { 0 } else { own[0].handle })?
+    }
+    fn open_page(address: str) -> bool {
+        let .Ok(program) = try start("open", address, "", 0, true) else { return false }
+        // There's none if the browser was open already.
+        if program != 0 { Kernel.close(program) }
+        true
+    }
+}
+
+priv fn user_folder(which: skylauncher.system.UserFolder) -> Option<str> needs { Kernel, Shell, Ole } {
+    let id = match which {
+        .Documents => guid(0xFDD3_9AD0, 0x238F, 0x46AF, [0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7]),
+        .Downloads => guid(0x374D_E290, 0x123F, 0x4565, [0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B]),
+        .Desktop => guid(0xB4BF_CC3A, 0xDB2C, 0x424C, [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41]),
+    }
+    let text: u64 = 0
+    let result = Shell.known_folder(id.view_of(), 0, 0, mut text)
+    let path: Option<str> = if result >= 0 && text != 0 { .Some(text_at(text)) } else { .None }
+    // This has to happen even if it failed.
+    Ole.free(text)
+    path
+}

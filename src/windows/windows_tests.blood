@@ -1,0 +1,217 @@
+namespace skylauncher.windows
+
+priv extern service TestWindows {
+    fn create(style: u32, @ptr class: [u16], @ptr title: [u16], look: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, data: u64) -> u64 = "CreateWindowExW"
+    fn show(window: u64, how: i32) -> i32 = "ShowWindow"
+    fn destroy(window: u64) -> i32 = "DestroyWindow"
+}
+
+/// Makes an empty window that never takes the focus.
+priv fn window(style: u32, is_visible: bool) -> u64 needs { TestWindows } {
+    let made = TestWindows.create(style, wide("STATIC").view_of(), wide("Skylauncher test").view_of(), 0x8000_0000, 0, 0, 0, 0, 0, 0, 0, 0)
+    if is_visible { TestWindows.show(made, 8) }
+    made
+}
+
+@target(os: "windows")
+test "this program is running" {
+    provide { std.sys.Host, Kernel } {
+        let own = std.sys.Process.self_path()?
+        let this = running().find_index { it => it.id == std.sys.Process.pid() }
+        let .Some(at) = this else { fail skylauncher.problem("not found") }
+        assert running()[at].name == skylauncher.paths.file_name(own)
+        let .Some(path) = program_path(std.sys.Process.pid()) else { fail skylauncher.problem("no path") }
+        assert std.sys.Fs.resolve(path)? == std.sys.Fs.resolve(own)?
+        assert program_path(0).is_none()
+    }
+}
+
+@target(os: "windows")
+test "finds the real windows, from front to back" {
+    provide { std.sys.Host, Kernel, User, TestWindows } {
+        let own: Vec<u32> = [std.sys.Process.pid()]
+        let back = window(0, true)
+        let front = window(0, true)
+        let hidden = window(0, false)
+        let helper = window(0x80, true)
+        let found = windows_of(own)
+        assert [it.handle for it in found] == [front, back]
+        assert found.all({ it => it.title == "Skylauncher test" })
+        assert windows_of([]).is_empty()
+        TestWindows.destroy(front)
+        assert [it.handle for it in windows_of(own)] == [back]
+        for it in [back, hidden, helper] { TestWindows.destroy(it) }
+        assert windows_of(own).is_empty()
+    }
+}
+
+@target(os: "windows")
+test "knows the user's folders and the space on their drives" {
+    provide { std.sys.Host, Kernel, User, Shell, Ole, Com, std.Unsafe, Registry } {
+        provide { WindowsSystem } {
+            for which in [skylauncher.system.UserFolder.Documents, .Downloads, .Desktop] {
+                let .Some(folder) = skylauncher.system.System.user_folder(which) else { fail skylauncher.problem("no folder") }
+                assert folder.len() > 3
+            }
+            let .Some(free) = skylauncher.system.System.free_space("C:\\") else { fail skylauncher.problem("no space") }
+            assert free > 0
+            assert skylauncher.system.System.free_space("C:\\not\\here").is_none()
+            assert !skylauncher.system.System.open_page("C:\\not\\here.exe")
+        }
+    }
+}
+
+@target(os: "windows")
+test "a changed installer is refused and deleted" {
+    provide { std.sys.Host, Kernel, User, Shell, Ole, Registry, Devices, Trust } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let installer = skylauncher.paths.join(dir.path(), skylauncher.driver.INSTALLER_NAME)
+        std.sys.write_text(installer, "not the installer")?
+        provide { WindowsComputer(dir.path().clone()) } {
+            let result = try skylauncher.driver.Computer.verify_installer(installer)
+            assert result is .Err(problem) && std.text.contains(problem.text, "isn't the one")
+        }
+        assert !skylauncher.paths.exists(installer)
+    }
+}
+
+@target(os: "windows")
+test "a checked file cannot be swapped" {
+    provide { std.sys.Host, Kernel } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = skylauncher.paths.join(dir.path(), "installer.exe")
+        std.sys.write_text(path, "checked")?
+        let .Some(file) = open_held(path) else { fail skylauncher.problem("not opened") }
+        assert (try std.sys.Fs.write(path, Vec.zeroed_u8(4))).is_err()
+        assert (try std.sys.Fs.remove(path)).is_err()
+        assert (try std.sys.Fs.rename(path, skylauncher.paths.join(dir.path(), "moved.exe"))).is_err()
+        assert std.sys.Fs.read_text(path)? == "checked"
+        Kernel.close(file)
+        std.sys.Fs.remove(path)?
+    }
+}
+
+@target(os: "windows")
+test "hashes and signatures are checked" {
+    provide { std.sys.Host, Kernel, Trust } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = skylauncher.paths.join(dir.path(), "unsigned.exe")
+        std.sys.write_text(path, "abc")?
+        let .Some(file) = open_held(path) else { fail skylauncher.problem("not opened") }
+        assert hash_of(file) == .Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        assert signature_trouble(path, file) != 0
+        Kernel.close(file)
+        // Windows signs its own installer inside the file.
+        let signed = system_program("msiexec.exe")
+        let .Some(real) = open_held(signed) else { fail skylauncher.problem("not opened") }
+        let trouble = signature_trouble(signed, real)
+        Kernel.close(real)
+        // Most of Windows' files are signed in a catalog instead, which isn't looked at.
+        assert trouble == 0 || trouble == -2146762496
+    }
+}
+
+/// Needs the real installer, which isn't part of the repo, in `SKYLAUNCHER_DRIVER_INSTALLER`.
+@target(os: "windows")
+test "the real installer passes both checks" {
+    provide { std.sys.Host, Kernel, Trust } {
+        let .Some(installer) = std.sys.Env.var("SKYLAUNCHER_DRIVER_INSTALLER") else {
+            std.r#test.skip("needs the real installer")
+            return
+        }
+        let _ = Kernel.close(verify(installer)?)
+    }
+}
+
+@target(os: "windows")
+test "a failing tool is explained" {
+    provide { std.sys.Host, Kernel } {
+        let answer_to: Vec<Vec<str>> = [
+            ["/c", "echo", "fine"]
+            ["/c", "exit", "3"]
+            ["/c", "echo", "broken", "&", "exit", "3"]
+        ]
+        let results = [try answer(skylauncher.system.run(system_program("cmd.exe"), it.clone(), 60_000)?) for it in answer_to]
+        assert results[0] is .Ok(text) && text == "fine"
+        assert results[1] is .Err(problem) && problem.text == "The portal's driver failed (exit code: 3)."
+        assert results[2] is .Err(problem) && std.text.contains(problem.text, "exit code: 3") && std.text.contains(problem.text, "broken")
+    }
+}
+
+@target(os: "windows")
+test "plugging in as administrator is explained when it fails" {
+    plugged_in_as_administrator(.Ok(0))?
+    let results: Vec<(Result<u32, skylauncher.driver.ElevationError>, str)> = [
+        (.Ok(1), "exit code: 1")
+        (.Err(.Refused), "was cancelled")
+        (.Err(.Failed("blocked")), "blocked")
+    ]
+    for (result, expected) in results {
+        assert (try plugged_in_as_administrator(result)) is .Err(problem) && std.text.contains(problem.text, expected)
+    }
+}
+
+@target(os: "windows")
+test "a registry entry keeps its time" {
+    provide { Registry } {
+        let times: Vec<u64> = []
+        for _ in 0..2 {
+            let .Some(key) = Key.open(.LocalMachine, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion") else { fail skylauncher.problem("no key") }
+            times.push(key.written_at() ?? 0)
+            let root = key.text("SystemRoot") ?? ""
+            let missing = key.text("Skylauncher").is_none() && key.number("SystemRoot").is_none()
+            key.close()
+            assert std.text.eq_ignore_ascii_case(root, "C:\\Windows") && missing
+        }
+        assert times[0] > 0 && times[0] == times[1]
+        match Key.open(.CurrentUser, "Software\\Not Skylauncher") {
+            .Some(key) => {
+                key.close()
+                fail skylauncher.problem("found a key that isn't there")
+            }
+            .None => ()
+        }
+    }
+}
+
+@target(os: "windows")
+test "programs are waited for and their exit code is returned" {
+    provide { std.sys.Host, Kernel, Shell, Ole } {
+        assert finish(start("open", system_program("cmd.exe"), "/c exit 5", 0, false)?)? == 5
+        let missing = try start("open", "C:\\not\\here.exe", "", 0, false)
+        assert missing is .Err(.Failed(_))
+    }
+}
+
+/// The driver's uninstaller works this way.
+@target(os: "windows")
+test "processes that outlive the program are waited for" {
+    provide { std.sys.Host, Kernel, Shell, Ole } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let done = skylauncher.paths.join(dir.path(), "done")
+        let arguments = "/c start \"\" /b cmd /c \"ping -n 3 127.0.0.1 >nul & echo done> \"$done\"\" & exit 5"
+        let program = start("open", system_program("cmd.exe"), arguments, 0, false)?
+        assert !skylauncher.paths.exists(done)
+        assert finish(program)? == 5
+        assert skylauncher.paths.exists(done)
+    }
+}
+
+@target(os: "windows")
+test "a program that hangs is ended" {
+    provide { std.sys.Host, Kernel } {
+        let result = try skylauncher.system.run(system_program("ping.exe"), ["-n", "30", "127.0.0.1"], 200)
+        assert result is .Err(error) && error.kind is .TimedOut
+    }
+}
+
+@target(os: "windows")
+test "finds the program in an uninstall command" {
+    for command in ["\"C:\\Program Files\\USBip\\unins000.exe\" /LOG", "C:\\Program Files\\USBip\\unins000.exe"] {
+        assert program_in(command) == "C:\\Program Files\\USBip\\unins000.exe"
+    }
+}

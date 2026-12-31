@@ -1,0 +1,87 @@
+namespace skylauncher.windows
+
+/// The size of `PROCESSENTRY32W`, and where its parts are.
+priv const ENTRY_SIZE: u64 = 568
+priv const ENTRY_ID: u64 = 8
+priv const ENTRY_PARENT: u64 = 32
+priv const ENTRY_NAME: u64 = 44
+priv const ENTRY_NAME_LENGTH: u64 = 260
+
+pub fn running() -> Vec<skylauncher.system.RunningProgram> needs { Kernel } {
+    let programs: Vec<skylauncher.system.RunningProgram> = []
+    let snapshot = Kernel.snapshot(2, 0)
+    if snapshot == NO_HANDLE { return programs }
+    let entry = Vec.zeroed_u8(ENTRY_SIZE)
+    entry.copy_from_slice(0, number(ENTRY_SIZE).view_of(), 0, 4)
+    let found = Kernel.first_process(snapshot, mut entry.view_of_mut())
+    while found != 0 {
+        let name: Vec<u16> = []
+        for at in 0..ENTRY_NAME_LENGTH { name.push(std.bytes.load_u16_le(entry, ENTRY_NAME + at * 2)) }
+        programs.push(.{
+            id: std.bytes.load_u32_le(entry, ENTRY_ID)
+            parent: std.bytes.load_u32_le(entry, ENTRY_PARENT)
+            name: narrow(name)
+        })
+        found = Kernel.next_process(snapshot, mut entry.view_of_mut())
+    }
+    Kernel.close(snapshot)
+    programs
+}
+
+priv fn number(value: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(value)
+    bytes
+}
+
+/// The file a running program was started from.
+pub fn program_path(id: u32) -> Option<str> needs { Kernel } {
+    // Only to ask simple questions about it.
+    let process = Kernel.open_process(0x1000, 0, id)
+    if process == 0 { return .None }
+    // The longest path Windows allows.
+    let path = Vec.filled<u16>(32_768, 0)
+    let size: u32 = 32_768
+    let found = Kernel.process_path(process, 0, mut path.view_of_mut(), mut size)
+    Kernel.close(process)
+    if found == 0 { return .None }
+    .Some(std.utf16.utf16_to_utf8_lossy(path.slice(0, size.to_u64())))
+}
+
+/// The visible windows of these programs, from front to back.
+pub fn windows_of(programs: Vec<u32>) -> Vec<skylauncher.system.OpenWindow> needs { User } {
+    let windows: Vec<skylauncher.system.OpenWindow> = []
+    let window = User.top_window(0)
+    // Windows can move while this looks, so it must not go on forever.
+    for _ in 0..100_000 {
+        if window == 0 { break }
+        let process: u32 = 0
+        User.process_of(window, mut process)
+        // The last one is for tooltips and similar helpers.
+        if programs.contains(process) && User.is_visible(window) != 0 && User.window_long(window, -20) & 0x80 == 0 {
+            windows.push(.{ handle: window, title: title(window) })
+        }
+        window = User.next_window(window, 2)
+    }
+    windows
+}
+
+/// A longer title is cut off, but no real one is.
+priv fn title(window: u64) -> str needs { User } {
+    let text = Vec.filled<u16>(1024, 0)
+    // Windows keeps other programs' titles itself, so one that hangs doesn't matter.
+    User.window_text(window, mut text.view_of_mut(), 1024)
+    narrow(text)
+}
+
+pub fn bring_to_front(window: u64) -> bool needs { User } {
+    if User.is_minimized(window) != 0 { User.show_soon(window, 9) }
+    User.focus(window) != 0
+}
+
+/// One of the programs that come with Windows.
+pub fn system_program(name: str) -> str needs { Kernel } {
+    let folder = Vec.filled<u16>(260, 0)
+    let size = Kernel.system_folder(mut folder.view_of_mut(), 260)
+    skylauncher.paths.join(if size > 0 && size < 260 { narrow(folder) } else { "C:\\Windows\\System32" }, name)
+}

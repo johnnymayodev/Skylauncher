@@ -1,0 +1,138 @@
+namespace skylauncher.system
+
+/// macOS and Linux, through the programs that come with them. `named` is Dolphin's own
+/// `DOLPHIN_EMU_USERPATH`.
+pub layer PlainSystem(home: str, named: Option<str>): System needs { std.sys.Process } {
+    // Only the portal needs to know what's running, and it isn't available here yet.
+    fn running() -> Vec<RunningProgram> { [] }
+    fn program_path(_id: u32) -> Option<str> { .None }
+    fn windows_of(_programs: Vec<u32>) -> Vec<OpenWindow> { [] }
+    fn bring_to_front(_window: OpenWindow) -> bool { false }
+    fn free_space(folder: str) -> Option<u64> {
+        let ran = try run("df", ["-Pk", folder.clone()], 10_000)
+        if ran is .Ok(done) && done.code == 0 { free_in(done.output) } else { .None }
+    }
+    fn user_folder(which: UserFolder) -> Option<str> {
+        let (name, key) = match which {
+            .Documents => ("Documents", "DOCUMENTS")
+            .Downloads => ("Downloads", "DOWNLOAD")
+            .Desktop => ("Desktop", "DESKTOP")
+        }
+        if std.os.target() is .Linux {
+            let ran = try run("xdg-user-dir", [key.clone()], 10_000)
+            if ran is .Ok(done) && done.code == 0 && !done.output.is_empty() { return .Some(done.output.clone()) }
+        }
+        .Some(skylauncher.paths.join(home, name))
+    }
+    fn dolphin_places() -> DolphinPlaces { .{ named: named.clone() } }
+    fn choose(question: Question) -> Vec<str> fails { skylauncher.Problem } {
+        // The dialog stays open for as long as the user wants.
+        let forever: u64 = 86_400_000
+        if std.os.target() is .MacOs {
+            let ran = try run("osascript", ["-e", mac_script(question)], forever)
+            if ran is .Ok(done) { return lines(done.output) }
+        } else {
+            let ran = try run("zenity", zenity_arguments(question), forever)
+            if ran is .Ok(done) { return lines(done.output) }
+            let other = try run("kdialog", kdialog_arguments(question, home), forever)
+            if other is .Ok(done) { return lines(done.output) }
+        }
+        fail skylauncher.problem(if std.os.target() is .MacOs {
+            "The dialog couldn't be shown."
+        } else {
+            "The dialog couldn't be shown. Install zenity or kdialog, then try again."
+        })
+    }
+    fn open_page(address: str) -> bool {
+        let ran = try run(if std.os.target() is .MacOs { "open" } else { "xdg-open" }, [address.clone()], 30_000)
+        ran is .Ok(done) && done.code == 0
+    }
+}
+
+/// The free bytes in what `df -Pk` prints: a line of headings, then one with the drive's
+/// name, size, used and free space.
+priv fn free_in(output: str) -> Option<u64> {
+    let all = lines(output)
+    if all.len() < 2 { return .None }
+    let numbers: Vec<u64> = []
+    for part in all[all.len() - 1].split(" ") {
+        // The name can have spaces and numbers too, but it comes first.
+        if part.is_empty() { continue }
+        if part.ends_with("%") { break }
+        numbers.push(std.text.parse_u64(part) ?? 0)
+    }
+    if numbers.is_empty() { return .None }
+    .Some(numbers[numbers.len() - 1] * 1024)
+}
+
+priv fn lines(output: str) -> Vec<str> {
+    [line.clone() for line in std.text.trim(output).split("\n") if !line.is_empty()]
+}
+
+/// Text as AppleScript writes it.
+priv fn quoted(text: str) -> str {
+    let escaped = std.text.replace(std.text.replace(text, "\\", "\\\\"), "\"", "\\\"")
+    "\"$escaped\""
+}
+
+priv fn mac_script(question: Question) -> str {
+    let prompt = "with prompt ${quoted(question.title)}"
+    let types = std.text.join([quoted(it) for it in question.extensions], ", ")
+    let kinds = if question.extensions.is_empty() { "" } else { " of type {$types}" }
+    match question.wanted {
+        .File => "POSIX path of (choose file $prompt$kinds)"
+        .Files => "set chosen to choose file $prompt$kinds with multiple selections allowed\nset paths to {}\nrepeat with it in chosen\nset end of paths to POSIX path of it\nend repeat\nset AppleScript's text item delimiters to linefeed\npaths as text"
+        .Folder => "POSIX path of (choose folder $prompt)"
+        .NewFile(name) => "POSIX path of (choose file name $prompt default name ${quoted(name)})"
+    }
+}
+
+priv fn zenity_arguments(question: Question) -> Vec<str> {
+    let arguments: Vec<str> = ["--file-selection", "--title", question.title.clone()]
+    match question.wanted {
+        .File => ()
+        .Files => {
+            arguments.push("--multiple")
+            arguments.push("--separator")
+            arguments.push("\n")
+        }
+        .Folder => arguments.push("--directory")
+        .NewFile(name) => {
+            arguments.push("--save")
+            arguments.push("--confirm-overwrite")
+            arguments.push("--filename")
+            arguments.push(name.clone())
+        }
+    }
+    if !question.extensions.is_empty() {
+        arguments.push("--file-filter")
+        arguments.push("${question.kind} | ${patterns(question)}")
+    }
+    arguments
+}
+
+priv fn kdialog_arguments(question: Question, home: str) -> Vec<str> {
+    let arguments: Vec<str> = ["--title", question.title.clone()]
+    match question.wanted {
+        .File | .Files => {
+            arguments.push("--getopenfilename")
+            arguments.push(home.clone())
+        }
+        .Folder => {
+            arguments.push("--getexistingdirectory")
+            arguments.push(home.clone())
+        }
+        .NewFile(name) => {
+            arguments.push("--getsavefilename")
+            arguments.push(skylauncher.paths.join(home, name))
+        }
+    }
+    if !question.extensions.is_empty() { arguments.push("${question.kind} (${patterns(question)})") }
+    if question.wanted is .Files {
+        arguments.push("--multiple")
+        arguments.push("--separate-output")
+    }
+    arguments
+}
+
+priv fn patterns(question: Question) -> str { std.text.join(["*.$it" for it in question.extensions], " ") }

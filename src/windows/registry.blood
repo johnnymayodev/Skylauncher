@@ -1,0 +1,48 @@
+namespace skylauncher.windows
+
+@derive(Copy, Eq)
+pub enum Root { CurrentUser, LocalMachine }
+
+/// A key in the registry, open for reading.
+pub linear struct Key { priv handle: u64 }
+
+pub fn Key.open(root: Root, name: str) -> Option<Key> needs { Registry } {
+    let handle: u64 = 0
+    // The constants are Windows' numbers for the roots, as it extends them to 64 bits.
+    // Always looks in the 64-bit part.
+    let result = Registry.open(match root {
+        .CurrentUser => 0xFFFF_FFFF_8000_0001,
+        .LocalMachine => 0xFFFF_FFFF_8000_0002,
+    }, wide(name).view_of(), 0, 0x2_0119, mut handle)
+    if result == 0 { .Some(Key { handle }) } else { .None }
+}
+
+pub fn Key.close(move key: Key) needs { Registry } {
+    let Key { handle } = move key
+    let _ = Registry.close(handle)
+}
+
+pub fn Key.text(key: Key, name: str) -> Option<str> needs { Registry } {
+    let data = Vec.zeroed_u8(8192)
+    let size: u32 = 8192
+    // Only text, which this always ends in a zero.
+    if Registry.value(key.handle, 0, wide(name).view_of(), 0x2, 0, mut data.view_of_mut(), mut size) != 0 { return .None }
+    let text: Vec<u16> = []
+    for at in 0..size.to_u64() / 2 { text.push(std.bytes.load_u16_le(data, at * 2)) }
+    .Some(narrow(text))
+}
+
+pub fn Key.number(key: Key, name: str) -> Option<u32> needs { Registry } {
+    let data = Vec.zeroed_u8(4)
+    let size: u32 = 4
+    if Registry.value(key.handle, 0, wide(name).view_of(), 0x10, 0, mut data.view_of_mut(), mut size) != 0 { return .None }
+    .Some(std.bytes.load_u32_le(data, 0))
+}
+
+/// When the key was last written. Windows sets it, and an installed program's entry is
+/// written once.
+pub fn Key.written_at(key: Key) -> Option<u64> needs { Registry } {
+    let time = Vec.zeroed_u8(8)
+    if Registry.describe(key.handle, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, mut time.view_of_mut()) != 0 { return .None }
+    .Some(std.bytes.load_u64_le(time, 0))
+}

@@ -1,0 +1,16 @@
+namespace skylauncher.system
+
+test "reads the free space from df" {
+    let output = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk 1 976490576 500 1000 52% /\n"
+    assert free_in(output) == .Some(1_024_000)
+    assert free_in("").is_none()
+}
+
+test "asks for files the way each system wants it" {
+    let question = Question { title: "Choose \"it\"", wanted: .File, kind: "Figure files", extensions: ["sky"] }
+    assert mac_script(question) == "POSIX path of (choose file with prompt \"Choose \\\"it\\\"\" of type {\"sky\"})"
+    assert zenity_arguments(question) == ["--file-selection", "--title", "Choose \"it\"", "--file-filter", "Figure files | *.sky"]
+    question.wanted = .NewFile("Spyro.sky")
+    assert zenity_arguments(question).contains("Spyro.sky")
+    assert kdialog_arguments(question, "/home/me").contains("Figure files (*.sky)")
+}

@@ -1,0 +1,25 @@
+/// Taking files off the user's game discs. Dolphin comes with a tool for that, which can open
+/// every kind of disc file.
+namespace skylauncher.dolphin_tool
+
+/// It's beside `dolphin`, the program. `None` for copies of Dolphin without it.
+pub fn beside(dolphin: str) -> Option<str> needs { std.sys.Fs } {
+    let tool = skylauncher.paths.join(skylauncher.paths.parent(dolphin), "DolphinTool.exe")
+    if skylauncher.paths.is_file(tool) { .Some(tool) } else { .None }
+}
+
+/// Copies a file or a folder from a disc into `temporary`, which is emptied first and
+/// afterwards. How deep it ends up in there depends on the disc.
+pub fn with_files<T>(tool: str, disc: str, file: str, temporary: str, use_files: str -> Option<T>) -> Option<T> needs { std.sys.Fs, std.sys.Process } {
+    std.sys.Fs.remove_tree(temporary) ?? ()
+    let made = try std.sys.Fs.make_dir_all(temporary)
+    if made.is_err() { return .None }
+    let result: Option<T> = .None
+    // It can take minutes from a slow drive.
+    let ran = try skylauncher.system.run(tool, [
+        "extract", "--quiet", "--gameonly", "--single", file.clone(), "--input", disc.clone(), "--output", temporary.clone(),
+    ], 3_600_000)
+    if ran.is_ok() { result = use_files(temporary) }
+    std.sys.Fs.remove_tree(temporary) ?? ()
+    result
+}
