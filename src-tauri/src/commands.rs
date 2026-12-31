@@ -25,7 +25,7 @@ use crate::{
     catalog::{self, CatalogFigure},
     covers::{self, OwnCovers},
     dolphin::{self, DolphinStatus, Platform, RunningDolphin, SearchLocations},
-    driver::{self, Change, Computer, DriverChange, DriverStatus, Step, ThisComputer},
+    driver::{self, Change, Computer, DriverChange, DriverStatus, Prompt, Step, ThisComputer},
     figures::{
         self, CreatedFigure, ExportedFigures, FigureLibrary, FiguresFolder, ImportedFigures,
         KnownFigures,
@@ -145,7 +145,6 @@ pub fn open_dolphin(app: AppHandle) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn play_game(
     app: AppHandle,
-    window: WebviewWindow,
     portal: State<PortalService>,
     id: &str,
 ) -> Result<PlayResult, String> {
@@ -166,7 +165,7 @@ pub fn play_game(
             ));
         }
         if portal_usable && !portal.is_connected() {
-            portal.connect(Some(window_handle(&window)))?;
+            portal.connect(Prompt::Allowed)?;
             set_portal_unplugged(&app, false)?;
         }
         if dolphin::focus_game(&dolphin, id)? {
@@ -185,7 +184,7 @@ pub fn play_game(
     .ok_or_else(|| format!("{name} isn't in Dolphin's game folders."))?;
 
     let portal_games = if portal_usable {
-        portal.connect(Some(window_handle(&window)))?;
+        portal.connect(Prompt::Allowed)?;
         set_portal_unplugged(&app, false)?;
         let settings = GameSettings::open(folder)?;
         settings.set(id, true)?;
@@ -238,18 +237,18 @@ pub fn start_portal(app: &AppHandle) {
     thread::spawn(move || {
         let wanted = config_dir(&app).is_ok_and(|dir| !Settings::load(&dir).portal_unplugged);
         if wanted && matches!(driver_status(app.clone()), Ok(DriverStatus::Ready { .. })) {
-            let _ = app.state::<PortalService>().connect(None);
+            let _ = app.state::<PortalService>().connect(Prompt::Never);
         }
     });
 }
 
-fn this_computer(app: &AppHandle, window: isize) -> Result<ThisComputer, String> {
+fn this_computer(app: &AppHandle) -> Result<ThisComputer, String> {
     let downloads = app
         .path()
         .app_cache_dir()
         .map_err(|error| format!("The downloads folder couldn't be found: {error}"))?
         .join("driver");
-    Ok(ThisComputer { downloads, window })
+    Ok(ThisComputer { downloads })
 }
 
 #[tauri::command(async)]
@@ -259,7 +258,7 @@ pub fn driver_status(app: AppHandle) -> Result<DriverStatus, String> {
     }
     let settings = Settings::load(&config_dir(&app)?);
     Ok(driver::status(
-        &this_computer(&app, 0)?,
+        &this_computer(&app)?,
         settings.driver_restart.as_ref(),
         settings.own_driver,
     ))
@@ -267,35 +266,24 @@ pub fn driver_status(app: AppHandle) -> Result<DriverStatus, String> {
 
 /// Downloads and installs the driver. Progress is sent as `driver-changed` events.
 #[tauri::command(async)]
-pub fn install_driver(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    change_driver(&app, &window, Change::Install)
+pub fn install_driver(app: AppHandle) -> Result<(), String> {
+    change_driver(&app, Change::Install)
 }
 
 #[tauri::command(async)]
-pub fn remove_driver(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+pub fn remove_driver(app: AppHandle) -> Result<(), String> {
     let portal = app.state::<PortalService>();
     let was_connected = portal.is_connected();
     portal.disconnect();
-    let result = change_driver(&app, &window, Change::Remove);
+    let result = change_driver(&app, Change::Remove);
     if result.is_err() && was_connected {
-        let _ = portal.connect(None);
+        let _ = portal.connect(Prompt::Never);
     }
     result
 }
 
-/// The window, as Windows' permission prompt needs it.
-fn window_handle(window: &WebviewWindow) -> isize {
-    #[cfg(windows)]
-    return window.hwnd().map_or(0, |window| window.0 as isize);
-    #[cfg(not(windows))]
-    {
-        let _ = window;
-        0
-    }
-}
-
-fn change_driver(app: &AppHandle, window: &WebviewWindow, change: Change) -> Result<(), String> {
-    let computer = this_computer(app, window_handle(window))?;
+fn change_driver(app: &AppHandle, change: Change) -> Result<(), String> {
+    let computer = this_computer(app)?;
     let notify = || {
         if let Ok(status) = driver_status(app.clone()) {
             let _ = app.emit("driver-changed", status);
@@ -340,13 +328,9 @@ pub fn portal_state(portal: State<PortalService>) -> PortalState {
 }
 
 #[tauri::command(async)]
-pub fn plug_in_portal(
-    app: AppHandle,
-    window: WebviewWindow,
-    portal: State<PortalService>,
-) -> Result<(), String> {
+pub fn plug_in_portal(app: AppHandle, portal: State<PortalService>) -> Result<(), String> {
     set_portal_unplugged(&app, false)?;
-    let _ = portal.connect(Some(window_handle(&window)));
+    let _ = portal.connect(Prompt::Allowed);
     Ok(())
 }
 
