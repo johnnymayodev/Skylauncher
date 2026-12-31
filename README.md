@@ -17,6 +17,7 @@ bun install
 | `bun run dev` | Run the app with hot reload |
 | `bun run build` | Build the release app and installers for the current OS |
 | `bun run build --no-bundle` | Build only the release executable |
+| `bun run build:quick` | Build an executable for testing in `src-tauri/target/quick`, much faster after the first time |
 | `bun run typecheck` | Type-check the frontend |
 
 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` from `src-tauri/` to check the Rust code.
