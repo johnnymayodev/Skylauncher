@@ -5,7 +5,8 @@ use windows_sys::{
         Foundation::{HWND, LPARAM},
         UI::WindowsAndMessaging::{
             EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
-            IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+            HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, SW_RESTORE, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
             WNDENUMPROC, WS_EX_TOOLWINDOW,
         },
     },
@@ -16,6 +17,38 @@ use windows_sys::{
 pub struct Window(HWND);
 
 impl Window {
+    pub fn from_handle(handle: isize) -> Self {
+        Self(handle as HWND)
+    }
+
+    /// Puts the window back in front after a program that ran as administrator. Windows may
+    /// not allow giving it the focus then, but it can still go above the other windows.
+    pub fn return_to_front(&self) {
+        if !self.bring_to_front() {
+            self.raise();
+        }
+    }
+
+    /// Puts the window above the others without giving it the focus.
+    fn raise(&self) {
+        // Windows ignores a plain request for the top from a program in the background, but
+        // not this. The second call keeps the window from staying on top for good.
+        for position in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            // SAFETY: this takes no pointers, and a window that has closed is only an error.
+            unsafe {
+                SetWindowPos(
+                    self.0,
+                    position,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            };
+        }
+    }
+
     /// Returns whether Windows allowed it. It does while the user is using Skylauncher.
     pub fn bring_to_front(&self) -> bool {
         // SAFETY: these take no pointers, and a window that has closed is only an error.
@@ -107,7 +140,7 @@ mod tests {
 
     use windows_sys::{
         Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, SW_SHOWNA, ShowWindow, WS_POPUP,
+            CreateWindowExW, DestroyWindow, SW_SHOWNA, ShowWindow, WS_EX_TOPMOST, WS_POPUP,
         },
         w,
     };
@@ -162,6 +195,13 @@ mod tests {
         assert_eq!(titles, ["Skylauncher test"; 2]);
         assert_eq!(find_title(&own, |_| None::<()>), None);
         assert_eq!(frontmost(&[]), None);
+
+        Window(back).raise();
+        assert_eq!(frontmost(&own), Some(Window(back)));
+        // SAFETY: this thread made the window.
+        let style = unsafe { GetWindowLongW(back, GWL_EXSTYLE) } as u32;
+        assert_eq!(style & WS_EX_TOPMOST, 0, "it stays on top for good");
+
         // SAFETY: this thread made the windows.
         unsafe { DestroyWindow(front) };
         assert_eq!(frontmost(&own), Some(Window(back)));

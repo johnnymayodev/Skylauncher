@@ -57,7 +57,7 @@ use winreg::{
 };
 
 use super::{Computer, ElevationError, Installed, Trouble, installer};
-use crate::processes;
+use crate::{processes, windows::Window};
 
 /// Where Windows lists usbip-win2 among the installed programs.
 const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1";
@@ -111,6 +111,9 @@ pub fn attach(port: u16, bus_id: &str, window: Option<isize>) -> Result<Attachme
             SW_HIDE,
             &|| {},
         );
+        // The hidden tool gets the focus after the prompt. When it ends, Windows gives the
+        // focus to some other program and leaves Skylauncher behind.
+        Window::from_handle(window).return_to_front();
         return attached_as_administrator(result).map(|()| Attachment(None));
     }
 
