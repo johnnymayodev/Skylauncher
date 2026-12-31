@@ -1,0 +1,45 @@
+namespace skylauncher.scene
+
+/// Half of the angle that the view takes in, from top to bottom, as a slope.
+pub const VIEW: f32 = 0.23086819
+
+pub const PORTAL_RADIUS: f32 = 0.075
+pub const PORTAL_BOTTOM: f32 = -0.046
+
+/// How high and how far out the figures are, which the view leaves room for.
+@derive(Copy)
+pub struct Room { height: f32, reach: f32 }
+
+/// The closest view that has the whole portal in it, and the room for the figures.
+pub fn look(tilt: f32, aspect: f32, room: Room) -> ([f32; 16], [f32; 3]) {
+    let (sin, cos) = std.f32.sin_cos(tilt)
+    // How far away it must be for the top, the bottom and the sides to fit.
+    let (top, bottom, sides) = (std.f32.NEG_INFINITY, std.f32.NEG_INFINITY, std.f32.NEG_INFINITY)
+    let rings: [(f32, f32); 4] = [
+        (PORTAL_RADIUS, PORTAL_BOTTOM),
+        (PORTAL_RADIUS, 0.008),
+        (SURFACE_RADIUS * 0.6, room.height),
+        (room.reach, room.height / 2.0),
+    ]
+    for (radius, y) in rings {
+        for step in 0..32 {
+            let (across, along) = std.f32.sin_cos(step.to_f32() * std.f32.PI / 16.0)
+            let (x, z) = (across * radius, along * radius)
+            let (up, near) = (y * cos - z * sin, y * sin + z * cos)
+            top = top.max(near + up / VIEW)
+            bottom = bottom.max(near - up / VIEW)
+            sides = sides.max(near + x.abs() / (VIEW * aspect))
+        }
+    }
+    let middle = (top - bottom) * VIEW / 2.0
+    let away = ((top + bottom) / 2.0).max(sides) * 1.03
+    let (flat, tall) = (1.0 / (VIEW * aspect), 1.0 / VIEW)
+    // The tilt, then the distance, then the perspective.
+    let camera: [f32; 16] = [
+        flat, 0.0, 0.0, 0.0,
+        0.0, cos * tall, sin, 0.0 - sin,
+        0.0, 0.0 - sin * tall, cos, 0.0 - cos,
+        0.0, 0.0 - middle * tall, 0.0 - away, away,
+    ]
+    (camera, [0.0, middle * cos + away * sin, away * cos - middle * sin])
+}
