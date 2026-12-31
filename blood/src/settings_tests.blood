@@ -1,0 +1,69 @@
+namespace skylauncher.settings
+
+test "saved settings load again" {
+    provide { std.sys.MemFs } {
+        for path in ["first", "second"] {
+            let settings = Settings { dolphin_path: .Some(path.clone()) }
+            settings.save("/config/not-created-yet")?
+            assert Settings.load("/config/not-created-yet") == settings
+        }
+    }
+}
+
+test "an update keeps the other settings" {
+    provide { std.sys.MemFs } {
+        let lock = SettingsLock.new()
+        defer SettingsLock.close(move lock)
+        // Written by a version that only knew about Dolphin.
+        std.sys.Fs.make_dir_all("/config")?
+        std.sys.write_text(skylauncher.paths.join("/config", FILE_NAME), "{ \"dolphinPath\": \"here\" }")?
+        lock.update("/config") { mut settings => settings.figures_folder = .Some("figures") }?
+        lock.update("/config") { mut settings => settings.portal_unplugged = true }?
+        assert Settings.load("/config") == Settings {
+            dolphin_path: .Some("here")
+            figures_folder: .Some("figures")
+            portal_unplugged: true
+        }
+    }
+}
+
+test "missing or damaged settings fall back to defaults" {
+    provide { std.sys.MemFs } {
+        assert Settings.load("/config") == Settings {}
+        std.sys.Fs.make_dir_all("/config")?
+        std.sys.write_text(skylauncher.paths.join("/config", FILE_NAME), "{ not json")?
+        assert Settings.load("/config") == Settings {}
+    }
+}
+
+test "settings from before Skylauncher was rewritten are kept" {
+    provide { std.sys.MemFs } {
+        let old = "{\n  \"dolphinPath\": \"C:\\\\Dolphin-x64\\\\Dolphin.exe\",\n  \"figuresFolder\": null,\n  \"portalUnplugged\": false,\n  \"driverRestart\": {\n    \"change\": \"install\",\n    \"changedAt\": 1767000000\n  },\n  \"ownDriver\": 134113536000000000\n}"
+        std.sys.Fs.make_dir_all("/config")?
+        let file = skylauncher.paths.join("/config", FILE_NAME)
+        std.sys.write_text(file, old)?
+        let settings = Settings.load("/config")
+        assert settings == Settings {
+            dolphin_path: .Some("C:\\Dolphin-x64\\Dolphin.exe")
+            driver_restart: .Some(.{ change: .Install, changed_at: 1767000000 })
+            own_driver: .Some(134113536000000000)
+        }
+        settings.save("/config")?
+        // The old app ignores what it doesn't know, so it can still read this.
+        assert std.sys.Fs.read_text(file)? == std.text.replace(old, "\n}", ",\n  \"lastGame\": null\n}")
+    }
+}
+
+test "settings from a newer Tauri version are kept" {
+    provide { std.sys.MemFs } {
+        let lock = SettingsLock.new()
+        defer SettingsLock.close(move lock)
+        std.sys.Fs.make_dir_all("/config")?
+        let file = skylauncher.paths.join("/config", FILE_NAME)
+        std.sys.write_text(file, "{\"theme\": {\"name\": \"a, \\\"b\\\"}\", \"sizes\": [1, 2]}, \"dolphinPath\": \"here\", \"volume\": 0.5, \"none\": null}")?
+        lock.update("/config") { mut settings => settings.portal_unplugged = true }?
+        lock.update("/config") { mut settings => settings.dolphin_path = .Some("there") }?
+        assert Settings.load("/config") == Settings { dolphin_path: .Some("there"), portal_unplugged: true }
+        assert std.sys.Fs.read_text(file)? == "{\n  \"dolphinPath\": \"there\",\n  \"figuresFolder\": null,\n  \"portalUnplugged\": true,\n  \"driverRestart\": null,\n  \"ownDriver\": null,\n  \"lastGame\": null,\n  \"theme\": {\n    \"name\": \"a, \\\"b\\\"}\",\n    \"sizes\": [\n      1,\n      2\n    ]\n  },\n  \"volume\": 0.5,\n  \"none\": null\n}"
+    }
+}

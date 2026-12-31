@@ -1,0 +1,24 @@
+/// Looking for files in the user's folders.
+namespace skylauncher.files
+
+/// Adds the files in `folder` with one of these extensions, and those up to `depth`
+/// folders further down.
+pub fn find(folder: str, depth: u64, extensions: [str], mut found: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(folder)? {
+        let path = skylauncher.paths.join(folder, entry.name)
+        // Links to folders are not followed, so a loop can't trap the search.
+        if entry.kind is .Dir {
+            if depth > 0 {
+                // One unreadable folder shouldn't hide the files in the others.
+                find(path, depth - 1, extensions, mut found) ?? ()
+            }
+        } else if extensions.any({ wanted => skylauncher.paths.has_extension(path, wanted) }) {
+            found.push(path)
+        }
+    }
+}
+
+/// How many bytes a file has.
+pub fn size(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.len
+}

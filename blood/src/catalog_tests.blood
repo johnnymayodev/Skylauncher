@@ -1,0 +1,62 @@
+namespace skylauncher.catalog
+
+test "the catalog has every figure once, with the element of its base" {
+    let entries = spyros_adventure()
+    assert entries.len() == 37
+    let ids: Set<u16> = Set.new()
+    let names: Set<str> = Set.new()
+    let models: Set<str> = Set.new()
+    for entry in entries {
+        ids.insert(entry.character)
+        names.insert(entry.name.clone())
+        models.insert(entry.model().name())
+        let base = skylauncher.models.Base.of_figure(entry.character, 0)
+        assert base is .Some(base) && base.element == entry.element
+    }
+    assert ids.len() == 37
+    assert names.len() == 37
+    assert models.len() == 37
+}
+
+test "the catalog is in the order of the names" {
+    let entries = all()
+    assert entries[0].name == "Bash"
+    assert entries[36].name == "Zook"
+    assert find(28) is .Some(entry) && entry.name == "Dark Spyro"
+    assert find(9999) == .None
+}
+
+test "a generated figure has a valid header checksum and sector keys" {
+    let data = build_figure(19, [0xD0, 0x57, 0xBF, 0x15])
+
+    // UID, BCC, SAK, ATQA.
+    let header: Vec<u8> = [0xD0, 0x57, 0xBF, 0x15, 0x2D, 0x81, 0x01, 0x0F, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert data.slice(0, 16) == header
+    // Trigger Happy (0x0013), version 0, CRC-16 = 0xCAE2.
+    let character: Vec<u8> = [0x13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xE2, 0xCA]
+    assert data.slice(16, 32) == character
+    // The trailers of sectors 0, 1 and 15.
+    let first: Vec<u8> = [0x4B, 0x0B, 0x20, 0x10, 0x7C, 0xCB, 0x0F, 0x0F, 0x0F, 0x69, 0, 0, 0, 0, 0, 0]
+    assert data.slice(3 * 16, 4 * 16) == first
+    let second: Vec<u8> = [0x4D, 0x4A, 0x16, 0xB6, 0x6C, 0x45, 0x7F, 0x0F, 0x08, 0x69, 0, 0, 0, 0, 0, 0]
+    assert data.slice(7 * 16, 8 * 16) == second
+    let last: Vec<u8> = [0x46, 0xC8, 0xAD, 0x50, 0xDA, 0xAB, 0x7F, 0x0F, 0x08, 0x69, 0, 0, 0, 0, 0, 0]
+    assert data.slice(63 * 16, 64 * 16) == last
+    // Everything else is empty.
+    for number in 2..64 {
+        if number % 4 != 3 { assert data.slice(number * 16, number * 16 + 16) == Vec.zeroed_u8(16) }
+    }
+}
+
+test "random UIDs are valid and distinct" {
+    provide { std.sys.Host } {
+        let uids: Set<u32> = Set.new()
+        for _ in 0..32 {
+            let uid = random_uid()?
+            assert uid[0] != 0x88
+            uids.insert(std.bytes.load_u32_be(uid, 0))
+        }
+        assert uids.len() == 32
+        assert !uids.contains(0)
+    }
+}

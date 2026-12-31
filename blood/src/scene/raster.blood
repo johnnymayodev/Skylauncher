@@ -1,0 +1,924 @@
+/// Draws triangles on the processor, on all of its cores. Any PC can show the portal this
+/// way, and it takes no time at all while nothing moves.
+///
+/// It first finds out which triangle is the closest at four places in each pixel, and only
+/// then works out colors, so what's hidden costs next to nothing.
+namespace skylauncher.scene
+
+/// What something is made of.
+@derive(Copy, Eq)
+pub enum Kind { Portal, Surface, Figure, Mound, Plastic }
+
+/// A shape that's somewhere in the scene.
+@derive(Copy)
+pub struct Item {
+    /// Its place in the list of shapes.
+    shape: u64
+    kind: Kind
+    /// Turned around the middle, made bigger and moved.
+    sin: f32
+    cos: f32
+    size: f32
+    at: [f32; 3]
+    color: [f32; 3]
+    /// Which figure it's a part of, from 1, or 0.
+    number: u32
+    /// Whether only its outline shows.
+    is_preview: bool
+}
+
+/// A soft round shadow that lies flat.
+@derive(Copy)
+pub struct Shadow { x: f32, y: f32, z: f32, radius: f32, strength: f32 }
+
+/// A flat picture that stands upright and always faces the view.
+@derive(Copy)
+pub struct Card {
+    /// Its place in the list of pictures.
+    texture: u64
+    /// Which figure it is, from 1.
+    number: u32
+    /// The middle of its bottom, and how wide and how tall it is.
+    at: [f32; 3]
+    width: f32
+    height: f32
+    /// Whether only its outline shows.
+    is_preview: bool
+}
+
+/// Everything about a picture of the scene except the shapes.
+pub struct Setting {
+    width: u64
+    height: u64
+    /// Four rows of numbers for each of x, y, z and one.
+    camera: [f32; 16]
+    eye: [f32; 3]
+    light: [f32; 3]
+    lit: f32
+    background: [f32; 3]
+    items: Vec<Item>
+    /// Under the portal, and it's in the way of nothing.
+    floor: Shadow
+    /// On the portal, all at the same height.
+    shadows: Vec<Shadow>
+    /// The ones at the back come first.
+    cards: Vec<Card>
+    /// The numbers of the figures that have an outline.
+    outlined: Vec<u32>
+    /// How many pixels of the picture are in one of the window's.
+    scale: f32
+}
+
+/// How many places are looked at in each pixel, in a slanted square.
+priv const SAMPLES: u64 = 4
+priv const SPOTS_X: [f32; 4] = [0.375, 0.875, 0.125, 0.625]
+priv const SPOTS_Y: [f32; 4] = [0.125, 0.375, 0.625, 0.875]
+/// How many rows of pixels each core takes at a time.
+priv const ROWS: u64 = 24
+priv const NOTHING: u32 = 0xffff_ffff
+/// How many bits the number of a triangle has.
+priv const TRIANGLE: u32 = 21
+/// How many numbers `Shape.corners` has for each corner.
+priv const PARTS: u64 = 8
+
+/// A shape's corners as they're seen: across, down, and one divided by the distance.
+priv struct Seen {
+    corners: Vec<f32>
+    /// The triangles in each strip.
+    strips: Vec<Vec<u32>>
+    /// The columns that it's in.
+    left: u64
+    right: u64
+}
+
+/// Some rows of the picture, which one core draws by itself.
+pub struct Strip {
+    index: u64
+    /// The columns that aren't empty.
+    left: u64
+    right: u64
+    depth: Vec<f32>
+    /// The closest triangle, after the number of its item, or `NOTHING`.
+    owner: Vec<u32>
+    pixels: Vec<u32>
+    /// The number of the figure in each pixel, or 0.
+    numbers: Vec<u8>
+    /// How much of each pixel is in a figure that has an outline.
+    mask: Vec<u8>
+}
+
+pub struct Canvas {
+    width: u64
+    height: u64
+    strips: Vec<Strip>
+    /// All of the masks of the strips, for drawing across their edges.
+    mask: Vec<u8>
+    /// Which squares of `TILE` pixels have some of the mask in them.
+    tiles: Vec<bool>
+}
+
+pub fn Canvas.new(width: u64, height: u64) -> Canvas {
+    let strips: Vec<Strip> = []
+    let count = (height + ROWS - 1) / ROWS
+    for index in 0..count {
+        let pixels = width * std.num.min(ROWS, height - index * ROWS)
+        strips.push(Strip {
+            index
+            left: 0
+            right: 0
+            depth: Vec.filled(pixels * SAMPLES, 0.0f32)
+            owner: Vec.filled(pixels * SAMPLES, NOTHING)
+            pixels: Vec.filled(pixels, 0u32)
+            numbers: Vec.filled(pixels, 0u8)
+            mask: Vec.filled(pixels, 0u8)
+        })
+    }
+    Canvas {
+        width
+        height
+        strips: move strips
+        mask: Vec.filled(width * height, 0u8)
+        tiles: Vec.filled(tiles_in(width) * tiles_in(height), false)
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn rows_in(strip: u64, height: u64) -> u64 { std.num.min(ROWS, height - strip * ROWS) }
+
+/// Draws everything into the canvas, which has to be as big as the setting says.
+pub fn Canvas.draw(mut c: Canvas, shapes: [Shape], pictures: [Texture], s: Setting) needs { std.tasks.Tasks } {
+    let seen = std.tasks.par_map_dynamic(s.items.view_of(), 1, { item => see(item, shapes[item.shape], s) })
+    let spots = [place_of(card, s) for card in s.cards]
+    let outlined = s.outlined.len() > 0
+    std.tasks.par_for_chunks_mut(mut c.strips, 1, { _, mut strips =>
+        fill(mut strips[0], shapes, seen, s, false)
+    })
+    std.tasks.par_for_chunks_mut(mut c.strips, 1, { _, mut strips =>
+        color(mut strips[0], shapes, seen, s)
+        for i in 0..spots.len() {
+            let card = s.cards[i]
+            if !card.is_preview { draw_card(mut strips[0], pictures[card.texture], card.number, spots[i], s.width) }
+        }
+        if outlined {
+            // The colors are done, so those that aren't really there can go in front now.
+            fill(mut strips[0], shapes, seen, s, true)
+            cover(mut strips[0], pictures, spots, s)
+        }
+    })
+    if outlined { c.outline(s) }
+}
+
+@overflow(wrap)
+priv fn see(item: Item, shape: Shape, s: Setting) -> Seen {
+    let count = shape.corners.len() / PARTS
+    let corners = Vec.with_capacity<f32>(count * 3)
+    let (half_width, half_height) = (s.width.to_f32() / 2.0, s.height.to_f32() / 2.0)
+    let from: [f32] = shape.corners
+    let m = s.camera
+    let (least, most) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+    for i in 0..count {
+        let (px, py, pz) = (from[i * PARTS] * item.size, from[i * PARTS + 1] * item.size, from[i * PARTS + 2] * item.size)
+        let x = px * item.cos + pz * item.sin + item.at[0]
+        let y = py + item.at[1]
+        let z = pz * item.cos - px * item.sin + item.at[2]
+        let near = 1.0 / (m[3] * x + m[7] * y + m[11] * z + m[15])
+        let across = ((m[0] * x + m[4] * y + m[8] * z + m[12]) * near + 1.0) * half_width
+        least = least.min(across)
+        most = most.max(across)
+        corners.push(across)
+        corners.push((1.0 - (m[1] * x + m[5] * y + m[9] * z + m[13]) * near) * half_height)
+        corners.push(near)
+    }
+    let strip_count = (s.height + ROWS - 1) / ROWS
+    let strips: Vec<Vec<u32>> = []
+    for _ in 0..strip_count { strips.push([]) }
+    let (width, height) = (s.width.to_f32(), s.height.to_f32())
+    let all: [u32] = shape.triangles
+    let points: [f32] = corners
+    for i in 0..all.len() / 3 {
+        let (a, b, c) = (all[i * 3].to_u64() * 3, all[i * 3 + 1].to_u64() * 3, all[i * 3 + 2].to_u64() * 3)
+        // Behind the view.
+        if points[a + 2] <= 0.0 || points[b + 2] <= 0.0 || points[c + 2] <= 0.0 { continue }
+        let (ax, bx, cx) = (points[a], points[b], points[c])
+        let (left, right) = (ax.min(bx).min(cx), ax.max(bx).max(cx))
+        if right <= 0.0 || left >= width { continue }
+        let (ay, by, cy) = (points[a + 1], points[b + 1], points[c + 1])
+        let (top, bottom) = (ay.min(by).min(cy), ay.max(by).max(cy))
+        if bottom <= 0.0 || top >= height { continue }
+        // Between two rows of samples, which are a quarter of a pixel apart.
+        if ((top * 4.0) + 0.5).floor() == ((bottom * 4.0) + 0.5).floor() { continue }
+        let first = top.max(0.0).to_u64() / ROWS
+        let last = bottom.min(height - 1.0).to_u64() / ROWS
+        for strip in first..last + 1 { strips[strip].push(i.to_u32()) }
+    }
+    Seen { corners: move corners, strips: move strips, left: least.max(0.0).to_u64(), right: std.num.min(most.max(0.0).to_u64() + 1, s.width) }
+}
+
+/// Finds the closest triangle at each sample: of what's there, or of the previews in front of
+/// that.
+@overflow(wrap)
+priv fn fill(mut strip: Strip, shapes: [Shape], seen: [Seen], s: Setting, previews: bool) {
+    let first_row = strip.index * ROWS
+    let rows = rows_in(strip.index, s.height)
+    if !previews {
+        // Most of the picture is empty.
+        strip.left = s.width
+        strip.right = 0
+        for one in seen {
+            if one.strips[strip.index].len() == 0 { continue }
+            strip.left = std.num.min(strip.left, one.left)
+            strip.right = std.num.max(strip.right, one.right)
+        }
+        std.slice.fill(mut strip.depth.view_of_mut(), 0.0f32)
+        std.slice.fill(mut strip.owner.view_of_mut(), NOTHING)
+    }
+    let spots_x = std.simd.f32x4.from_array(SPOTS_X)
+    let spots_y = std.simd.f32x4.from_array(SPOTS_Y)
+    let zero = std.simd.f32x4.splat(0.0)
+    let depth = strip.depth.view_of_mut()
+    let owner = strip.owner.view_of_mut()
+    for number in 0..s.items.len() {
+        let item = s.items[number]
+        if item.is_preview != previews { continue }
+        let points: [f32] = seen[number].corners
+        let shape = shapes[item.shape]
+        let all: [u32] = shape.triangles
+        let has_holes = shape.cutoff > 0.0 && shape.texture is .Some(_)
+        for which in seen[number].strips[strip.index] {
+            let i = which.to_u64() * 3
+            let (a, b, c) = (all[i].to_u64() * 3, all[i + 1].to_u64() * 3, all[i + 2].to_u64() * 3)
+            let (ax, ay, az) = (points[a], points[a + 1], points[a + 2])
+            let (bx, by, cx, cy) = (points[b] - ax, points[b + 1] - ay, points[c] - ax, points[c + 1] - ay)
+            let area = bx * cy - by * cx
+            if area == 0.0 { continue }
+            let whole = 1.0 / area
+            // How much more of b and c there is with each pixel to the right and down.
+            let (b_right, b_down) = (cy * whole, 0.0 - cx * whole)
+            let (c_right, c_down) = (0.0 - by * whole, bx * whole)
+            let (bz, cz) = (points[b + 2] - az, points[c + 2] - az)
+            let (z_right, z_down) = (bz * b_right + cz * c_right, bz * b_down + cz * c_down)
+            let left = (ax + bx.min(cx).min(0.0)).max(0.0).to_u64()
+            let right = std.num.min((ax + bx.max(cx).max(0.0)).max(0.0).to_u64() + 1, s.width)
+            let top = std.num.max((ay + by.min(cy).min(0.0)).max(0.0).to_u64(), first_row)
+            let bottom = std.num.min((ay + by.max(cy).max(0.0)).max(0.0).to_u64() + 1, first_row + rows)
+            let b_spots = spots_x * std.simd.f32x4.splat(b_right) + spots_y * std.simd.f32x4.splat(b_down)
+            let c_spots = spots_x * std.simd.f32x4.splat(c_right) + spots_y * std.simd.f32x4.splat(c_down)
+            let z_spots = spots_x * std.simd.f32x4.splat(z_right) + spots_y * std.simd.f32x4.splat(z_down)
+            let one = std.simd.f32x4.splat(1.0)
+            let id = (number.to_u32() << TRIANGLE) | which
+            let this = std.simd.u32x4.splat(id)
+            let ready: Option<Ready> = .None
+            for y in top..bottom {
+                let dy = y.to_f32() - ay
+                let row = (y - first_row) * s.width
+                for x in left..right {
+                    let dx = x.to_f32() - ax
+                    let to_b = std.simd.f32x4.splat(dx * b_right + dy * b_down) + b_spots
+                    let to_c = std.simd.f32x4.splat(dx * c_right + dy * c_down) + c_spots
+                    let least = to_b.min(to_c).min(one - to_b - to_c)
+                    let inside = least >= zero
+                    if inside.bitmask() == 0 { continue }
+                    let z = std.simd.f32x4.splat(az + dx * z_right + dy * z_down) + z_spots
+                    let at = (row + x) * SAMPLES
+                    let before = std.simd.f32x4.load_slice(depth, at)
+                    let wins = inside & (z >= before)
+                    if wins.bitmask() == 0 { continue }
+                    if has_holes {
+                        let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+                        if ready is .None { ready = .Some(prepare(id, shape, points, px, py)) }
+                        if ready is .Some(r) && is_hole(r, shape, px, py) { continue }
+                    }
+                    std.simd.f32x4.select(wins, z, before).store_slice(mut depth, at)
+                    std.simd.u32x4.select(wins, this, std.simd.u32x4.load_slice(owner, at)).store_slice(mut owner, at)
+                }
+            }
+        }
+    }
+}
+
+/// The surface that figures stand on ends this far from the middle.
+pub const SURFACE_RADIUS: f32 = 0.0579
+/// Where the light comes from, with a length of one.
+priv const SUN: [f32; 3] = [-0.415029, 0.737830, 0.599487]
+priv const SIDE_LIGHT: [f32; 3] = [0.737865, 0.527046, 0.421637]
+
+@inline
+priv fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+
+@inline
+priv fn normal(a: [f32; 3]) -> [f32; 3] {
+    let length = dot(a, a).sqrt()
+    if length > 0.0 { [a[0] / length, a[1] / length, a[2] / length] } else { a }
+}
+
+/// Whether there's a hole in the texture at a place in the picture.
+priv fn is_hole(r: Ready, shape: Shape, x: f32, y: f32) -> bool {
+    let .Some(texture) = shape.texture else { return false }
+    let (to_b, to_c) = shares(r, x, y)
+    let u = r.first.lane(6) + r.to_second.lane(6) * to_b + r.to_third.lane(6) * to_c
+    let v = r.first.lane(7) + r.to_second.lane(7) * to_b + r.to_third.lane(7) * to_c
+    (sample(texture, r.texture, u, v) >> 24).to_f32() / 255.0 < shape.cutoff
+}
+
+/// How dark a shadow is at a distance from its middle.
+@inline
+priv fn darkness(one: Shadow, x: f32, z: f32) -> f32 {
+    let (across, along) = (x - one.x, z - one.z)
+    let square = across * across + along * along
+    if square >= one.radius * one.radius { return 0.0 }
+    let edge = 1.0 - square.sqrt() / one.radius
+    one.strength * edge * edge * (3.0 - 2.0 * edge)
+}
+
+/// The background, with the shadow of the portal on it.
+@derive(Copy)
+priv struct Floor {
+    cos: f32
+    sin: f32
+    wide: f32
+    /// The columns and rows that it can be in.
+    left: f32
+    right: f32
+    top: f32
+    bottom: f32
+}
+
+priv fn floor_of(s: Setting) -> Floor {
+    let m = s.camera
+    let (left, right, top, bottom) = (std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.INFINITY, std.f32.NEG_INFINITY)
+    for (x, z) in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (-1.0f32, 1.0f32), (1.0f32, 1.0f32)] {
+        let (across, down) = on_screen([s.floor.x + x * s.floor.radius, s.floor.y, s.floor.z + z * s.floor.radius], m, s.width.to_f32(), s.height.to_f32())
+        left = left.min(across)
+        right = right.max(across)
+        top = top.min(down)
+        bottom = bottom.max(down)
+    }
+    Floor { cos: 0.0 - m[11], sin: 0.0 - m[7], wide: 1.0 / m[0], left, right, top, bottom }
+}
+
+/// Where a place is in the picture, in pixels from the left and from the top.
+pub fn on_screen(at: [f32; 3], m: [f32; 16], width: f32, height: f32) -> (f32, f32) {
+    let near = 1.0 / (m[3] * at[0] + m[7] * at[1] + m[11] * at[2] + m[15])
+    let across = (m[0] * at[0] + m[4] * at[1] + m[8] * at[2] + m[12]) * near
+    let up = (m[1] * at[0] + m[5] * at[1] + m[9] * at[2] + m[13]) * near
+    ((across + 1.0) * width / 2.0, (1.0 - up) * height / 2.0)
+}
+
+/// How much of the background's light is left at a place in the picture.
+priv fn light_on_floor(f: Floor, s: Setting, x: f32, y: f32) -> f32 {
+    if x < f.left || x > f.right || y < f.top || y > f.bottom { return 1.0 }
+    let up = (1.0 - 2.0 * y / s.height.to_f32()) * VIEW
+    let away = (s.floor.y - s.eye[1]) / (up * f.cos - f.sin)
+    let at_x = (2.0 * x / s.width.to_f32() - 1.0) * f.wide * away
+    1.0 - darkness(s.floor, at_x, s.eye[2] - away * (up * f.sin + f.cos))
+}
+
+/// Raised to a power, for numbers from 0 to 1.
+@inline
+priv fn power(x: f32, by: f32) -> f32 { if x <= 0.0 { 0.0 } else { std.f32.exp2(std.f32.log2(x) * by) } }
+
+/// How much a shiny surface reflects something bright in that direction.
+@inline
+priv fn shine(n: [f32; 3], to_eye: [f32; 3], to_light: [f32; 3], sharp: f32) -> f32 {
+    let half = normal([to_light[0] + to_eye[0], to_light[1] + to_eye[1], to_light[2] + to_eye[2]])
+    let x = dot(n, half)
+    if x < 0.6 { 0.0 } else { power(x, sharp) }
+}
+
+/// Two pixels mixed, from all of `a` at 0 to all of `b` at 256.
+@inline @overflow(wrap)
+priv fn mix(a: u32, b: u32, part: u32) -> u32 {
+    let rest = 256 - part
+    let even = ((a & 0xff00ff) * rest + (b & 0xff00ff) * part + 0x800080) >> 8
+    let odd = ((a >> 8) & 0xff00ff) * rest + ((b >> 8) & 0xff00ff) * part + 0x800080
+    (even & 0xff00ff) | (odd & 0xff00ff00)
+}
+
+/// One place on a texture that repeats, mixed from the four pixels around it.
+@inline @overflow(wrap)
+priv fn look_up(level: Level, u: f32, v: f32) -> u32 {
+    let (width, height) = (level.width, level.height)
+    // In 256ths of a pixel, and moved so that it can't be less than zero.
+    let x = ((u - u.floor()) * (width * 256).to_f32()).to_u64() + width * 256 - 128
+    let y = ((v - v.floor()) * (height * 256).to_f32()).to_u64() + height * 256 - 128
+    let (left, top) = ((x >> 8) % width, (y >> 8) % height)
+    let right = if left + 1 == width { 0 } else { left + 1 }
+    let bottom = if top + 1 == height { 0 } else { top + 1 }
+    let pixels: [u32] = level.pixels
+    let across = (x & 255).to_u32()
+    let upper = mix(pixels[top * width + left], pixels[top * width + right], across)
+    let lower = mix(pixels[bottom * width + left], pixels[bottom * width + right], across)
+    mix(upper, lower, (y & 255).to_u32())
+}
+
+/// How to look something up on a texture where it's seen from some distance and side.
+@derive(Copy)
+priv struct Detail {
+    /// The version of the texture, and how much of the next one, from 0 to 256.
+    level: u64
+    part: u32
+    /// How many places to look at, and from the first to the last of them.
+    count: u64
+    across: f32
+    down: f32
+}
+
+/// `right` and `below` are how far the place on the texture moves with the next pixels.
+priv fn detail(t: Texture, right: [f32; 2], below: [f32; 2]) -> Detail {
+    let (w, h) = (t.levels[0].width.to_f32(), t.levels[0].height.to_f32())
+    let (rx, ry, dx, dy) = (right[0] * w, right[1] * h, below[0] * w, below[1] * h)
+    let (across, along) = ((rx * rx + ry * ry).sqrt(), (dx * dx + dy * dy).sqrt())
+    let (long, short) = (across.max(along), across.min(along))
+    let direction = if across > along { right } else { below }
+    let count = if long <= 1.5 { 1 } else { (long / short.max(1.0) + 0.5).min(8.0).to_u64() }
+    let steps = count.to_f32()
+    let exact = if long <= steps { 0.0 } else { std.f32.log2(long / steps) }
+    let level = std.num.min(exact.to_u64(), t.levels.len() - 1)
+    let part = if level + 1 < t.levels.len() { ((exact - level.to_f32()) * 256.0).to_u32() } else { 0 }
+    Detail { level, part, count, across: direction[0], down: direction[1] }
+}
+
+/// A smooth part of a texture.
+@inline
+priv fn sample(t: Texture, d: Detail, u: f32, v: f32) -> u32 {
+    if d.count == 1 { return look_deep(t, d.level, d.part, u, v) }
+    let (red, green, blue, opacity) = (0u32, 0u32, 0u32, 0u32)
+    for i in 0..d.count {
+        let away = (i.to_f32() + 0.5) / d.count.to_f32() - 0.5
+        let p = look_deep(t, d.level, d.part, u + d.across * away, v + d.down * away)
+        red += p & 255
+        green += (p >> 8) & 255
+        blue += (p >> 16) & 255
+        opacity += p >> 24
+    }
+    let n = d.count.to_u32()
+    (red / n) | ((green / n) << 8) | ((blue / n) << 16) | ((opacity / n) << 24)
+}
+
+@inline
+priv fn look_deep(t: Texture, first: u64, part: u32, u: f32, v: f32) -> u32 {
+    let near = look_up(t.levels[first], u, v)
+    if part < 8 { near } else { mix(near, look_up(t.levels[first + 1], u, v), part) }
+}
+
+/// A triangle that's about to be colored. Most have several pixels next to each other.
+priv struct Ready {
+    id: u32
+    /// The first corner, and what's different at the others: as in `Shape.corners`.
+    first: simd<f32, 8>
+    to_second: simd<f32, 8>
+    to_third: simd<f32, 8>
+    /// The same for their own colors.
+    dye: simd<f32, 4>
+    dye_second: simd<f32, 4>
+    dye_third: simd<f32, 4>
+    x: f32
+    y: f32
+    /// How much closer it is to the second and third corners with each pixel.
+    second_right: f32
+    second_down: f32
+    third_right: f32
+    third_down: f32
+    near: [f32; 3]
+    texture: Detail
+    glow: Detail
+    glows: bool
+}
+
+@inline
+@overflow(wrap)
+priv fn dye_of(dyes: [u8], corner: u64) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([dyes[corner * 4].to_f32(), dyes[corner * 4 + 1].to_f32(), dyes[corner * 4 + 2].to_f32(), dyes[corner * 4 + 3].to_f32()]) * std.simd.f32x4.splat(1.0 / 255.0)
+}
+
+/// How much of the second and third corners there is at a place in the picture.
+@inline
+priv fn shares(r: Ready, x: f32, y: f32) -> (f32, f32) {
+    let (dx, dy) = (x - r.x, y - r.y)
+    let (second, third) = (dx * r.second_right + dy * r.second_down, dx * r.third_right + dy * r.third_down)
+    let (b, c) = (second * r.near[1], third * r.near[2])
+    // Things that are further away take up less of the picture.
+    let all = 1.0 / ((1.0 - second - third) * r.near[0] + b + c)
+    (b * all, c * all)
+}
+
+@overflow(wrap)
+priv fn prepare(id: u32, shape: Shape, points: [f32], x: f32, y: f32) -> Ready {
+    let i = (id & ((1 << TRIANGLE) - 1)).to_u64() * 3
+    let (a, b, c) = (shape.triangles[i].to_u64(), shape.triangles[i + 1].to_u64(), shape.triangles[i + 2].to_u64())
+    let (ax, ay) = (points[a * 3], points[a * 3 + 1])
+    let (bx, by, cx, cy) = (points[b * 3] - ax, points[b * 3 + 1] - ay, points[c * 3] - ax, points[c * 3 + 1] - ay)
+    let whole = 1.0 / (bx * cy - by * cx)
+    let corners: [f32] = shape.corners
+    let first = std.simd.f32x8.load_slice(corners, a * PARTS)
+    let none = std.simd.f32x4.splat(0.0)
+    let plain = Detail { level: 0, part: 0, count: 1, across: 0.0, down: 0.0 }
+    let r = Ready {
+        id
+        first
+        to_second: std.simd.f32x8.load_slice(corners, b * PARTS) - first
+        to_third: std.simd.f32x8.load_slice(corners, c * PARTS) - first
+        dye: none
+        dye_second: none
+        dye_third: none
+        x: ax
+        y: ay
+        second_right: cy * whole
+        second_down: 0.0 - cx * whole
+        third_right: 0.0 - by * whole
+        third_down: bx * whole
+        near: [points[a * 3 + 2], points[b * 3 + 2], points[c * 3 + 2]]
+        texture: plain
+        glow: plain
+        glows: shape.shining.len() > 0 && shape.shining[i / 3]
+    }
+    if shape.colors.len() > 0 {
+        r.dye = dye_of(shape.colors, a)
+        r.dye_second = dye_of(shape.colors, b) - r.dye
+        r.dye_third = dye_of(shape.colors, c) - r.dye
+    }
+    if shape.texture is .Some(texture) {
+        let (here_b, here_c) = shares(r, x, y)
+        let (right_b, right_c) = shares(r, x + 1.0, y)
+        let (down_b, down_c) = shares(r, x, y + 1.0)
+        let (ub, vb, uc, vc) = (r.to_second.lane(6), r.to_second.lane(7), r.to_third.lane(6), r.to_third.lane(7))
+        let (rb, rc, db, dc) = (right_b - here_b, right_c - here_c, down_b - here_b, down_c - here_c)
+        let right = [ub * rb + uc * rc, vb * rb + vc * rc]
+        let below = [ub * db + uc * dc, vb * db + vc * dc]
+        r.texture = detail(texture, right, below)
+        if r.glows && shape.glow is .Some(glow) { r.glow = detail(glow, right, below) }
+    }
+    r
+}
+
+/// The color of a triangle at a place in the picture, from 0 to 1.
+@inline @overflow(wrap)
+priv fn shade(r: Ready, item: Item, shape: Shape, x: f32, y: f32, s: Setting) -> [f32; 3] {
+    let (to_b, to_c) = shares(r, x, y)
+    let here = (r.first + r.to_second * std.simd.f32x8.splat(to_b) + r.to_third * std.simd.f32x8.splat(to_c)).to_array()
+    let (px, up, pz) = (here[0] * item.size, here[1], here[2] * item.size)
+    let at = [px * item.cos + pz * item.sin + item.at[0], up * item.size + item.at[1], pz * item.cos - px * item.sin + item.at[2]]
+    let n = normal([here[3] * item.cos + here[5] * item.sin, here[4], here[5] * item.cos - here[3] * item.sin])
+    let to_eye = normal([s.eye[0] - at[0], s.eye[1] - at[1], s.eye[2] - at[2]])
+    let toward = dot(n, to_eye)
+    let light = s.light
+    let lit = s.lit
+    let shown: [f32; 3] = [0.0, 0.0, 0.0]
+    if item.kind is .Plastic {
+        // You can see through it: it's bright at the bottom, where the light comes out, and
+        // darker under the mound. It's cut in facets.
+        let day = dot(n, SUN).max(0.0)
+        let edge = 1.0 - toward.max(0.0)
+        let rim = edge * edge * edge
+        let high = std.f32.smoothstep(0.25, 0.95, up / 0.15)
+        let facet = 0.5 + 0.5 * std.f32.sin(std.f32.atan2(n[0], n[2]) * 9.0 + at[0] * 260.0)
+        let dark = high * (0.45 + 0.55 * facet)
+        let bright = (1.12 + (0.42 - 1.12) * dark) * (0.75 + 0.35 * day) + rim * 0.25
+        let glint = shine(n, to_eye, SUN, 40.0) * 0.35
+        let below = lit * 0.55 * (1.0 - (up / 0.15).clamp(0.0, 1.0))
+        for k in 0..3 { shown[k] = item.color[k] * (bright + light[k] * below) + glint }
+        return shown
+    }
+    if item.kind is .Mound {
+        let day = dot(n, SUN).max(0.0)
+        let edge = 1.0 - toward.max(0.0)
+        let rim = edge * edge * edge
+        let dye = (r.dye + r.dye_second * std.simd.f32x4.splat(to_b) + r.dye_third * std.simd.f32x4.splat(to_c)).to_array()
+        let bright = 0.5 + 0.68 * day + 0.3 * rim
+        let glint = 0.0f32
+        if dye[3] > 0.004 {
+            glint = (shine(n, to_eye, SUN, 10.0 + 60.0 * dye[3]) * 0.55 + shine(n, to_eye, SIDE_LIGHT, 50.0) * 0.18) * dye[3]
+        }
+        let below = if lit > 0.0 { lit * 0.5 * std.f32.exp((at[1] - 0.003).max(0.0) * -160.0) } else { 0.0 }
+        for k in 0..3 { shown[k] = dye[k] * (bright + light[k] * below) + glint }
+        return shown
+    }
+    let base = item.color
+    if shape.texture is .Some(texture) {
+        let p = sample(texture, r.texture, here[6], here[7])
+        base[0] *= (p & 255).to_f32() / 255.0
+        base[1] *= ((p >> 8) & 255).to_f32() / 255.0
+        base[2] *= ((p >> 16) & 255).to_f32() / 255.0
+    }
+    // The same light as in the pictures of figures.
+    let front = if toward < 0.0 { [0.0 - n[0], 0.0 - n[1], 0.0 - n[2]] } else { n }
+    let middle = (at[0] * at[0] + at[2] * at[2]).sqrt() / SURFACE_RADIUS
+    match item.kind {
+        .Surface => {
+            let white = 0.62 * std.f32.exp(-2.6 * middle * middle)
+            // The rim is in the way of some of the light.
+            let shaded = 1.0 - 0.45 * std.f32.smoothstep(0.88, 1.0, middle)
+            for k in 0..3 {
+                let bright = light[k] + (1.0 - light[k]) * white
+                let dark = base[k] * (0.86 - 0.12 * middle)
+                shown[k] = (dark + (bright - dark) * lit * 0.94) * shaded
+            }
+        }
+        .Portal => {
+            let day = 0.6 + 0.6 * dot(front, SUN).max(0.0)
+            // It shines on the inside of the rim too.
+            let near = if lit > 0.0 && at[1] >= -0.004 && middle < 1.4 { std.f32.exp((middle - 1.0).max(0.0) * -14.0) * lit * 0.8 } else { 0.0 }
+            let mask = if lit > 0.0 && r.glows && shape.glow is .Some(glow) { (sample(glow, r.glow, here[6], here[7]) & 255).to_f32() / 255.0 * lit } else { 0.0 }
+            for k in 0..3 {
+                let dark = base[k] * (day * 0.95 + light[k] * near)
+                let bright = (light[k] + (1.0 - light[k]) * 0.12) * (0.55 + 0.6 * base[1])
+                shown[k] = dark + (bright - dark) * mask
+            }
+        }
+        _ => {
+            let edge = 1.0 - dot(front, to_eye).max(0.0)
+            let bright = (0.6 + 0.6 * dot(front, SUN).max(0.0) + 0.25 * edge * edge * edge) * 1.1
+            let below = 0.5 - 0.5 * front[1]
+            let glow = if lit > 0.0 { lit * below * below * std.f32.exp(at[1] * -38.0) } else { 0.0 }
+            for k in 0..3 { shown[k] = base[k] * bright + (base[k] * 0.75 + 0.08) * light[k] * glow }
+            return shown
+        }
+    }
+    // The shadows are just above it, so they're in front of only what's below them.
+    if s.shadows.len() > 0 && at[1] < s.shadows[0].y {
+        let part = (s.shadows[0].y - s.eye[1]) / (at[1] - s.eye[1])
+        let (across, away) = (at[0] * part, s.eye[2] + (at[2] - s.eye[2]) * part)
+        let left = 1.0f32
+        for shadow in s.shadows { left *= 1.0 - darkness(shadow, across, away) }
+        for k in 0..3 { shown[k] = shown[k].min(1.0) * left }
+    }
+    shown
+}
+
+@overflow(wrap)
+priv fn color(mut strip: Strip, shapes: [Shape], seen: [Seen], s: Setting) {
+    let owners = strip.owner.view_of()
+    let depths = strip.depth.view_of()
+    let pixels = strip.pixels.view_of_mut()
+    let first_row = strip.index * ROWS
+    let numbers = strip.numbers.view_of_mut()
+    std.slice.fill(mut pixels, pack(s.background))
+    std.slice.fill(mut numbers, 0u8)
+    let floor = floor_of(s)
+    for row in 0..rows_in(strip.index, s.height) {
+        let ready: Option<Ready> = .None
+        let y = (row + first_row).to_f32()
+        let (from, to) = (strip.left, strip.right)
+        if y >= floor.top && y < floor.bottom {
+            from = std.num.min(from, floor.left.max(0.0).to_u64())
+            to = std.num.max(to, std.num.min(floor.right.max(0.0).to_u64() + 1, s.width))
+        }
+        for column in from..to {
+            let at = row * s.width + column
+            let from = at * SAMPLES
+            let four: [u32] = owners[from..from + 4]
+            let x = column.to_f32()
+            if four[0] & four[1] & four[2] & four[3] == NOTHING {
+                let part = light_on_floor(floor, s, x + 0.5, y + 0.5)
+                if part < 1.0 { pixels[at] = pack([s.background[0] * part, s.background[1] * part, s.background[2] * part]) }
+                continue
+            }
+            let sum: [f32; 3] = [0.0, 0.0, 0.0]
+            let left = 15u32
+            for k in 0..SAMPLES {
+                if (left >> k.to_u32()) & 1 == 0 { continue }
+                let (owner, depth) = (four[k], depths[from + k])
+                let (count, sx, sy) = (0.0f32, 0.0f32, 0.0f32)
+                for j in k..SAMPLES {
+                    // Other triangles of the same thing look the same, unless one is behind it.
+                    let same = four[j] == owner
+                        || (four[j] >> TRIANGLE == owner >> TRIANGLE && (depths[from + j] - depth).abs() < depth * depth * 0.001)
+                    if same {
+                        left = left & ~(1u32 << j.to_u32())
+                        count += 1.0
+                        sx += SPOTS_X[j]
+                        sy += SPOTS_Y[j]
+                    }
+                }
+                let shown = s.background
+                if owner == NOTHING {
+                    let part = light_on_floor(floor, s, x + 0.5, y + 0.5)
+                    for i in 0..3 { shown[i] *= part }
+                } else {
+                    let number = (owner >> TRIANGLE).to_u64()
+                    let item = s.items[number]
+                    if item.number > 0 { numbers[at] = item.number.to_u8() }
+                    let (px, py) = (x + sx / count, y + sy / count)
+                    let fits = match ready { .Some(r) => r.id == owner, .None => false }
+                    if !fits { ready = .Some(prepare(owner, shapes[item.shape], seen[number].corners, px, py)) }
+                    if ready is .Some(r) { shown = shade(r, item, shapes[item.shape], px, py, s) }
+                }
+                for part in 0..3 { sum[part] += shown[part].min(1.0) * count * 0.25 }
+            }
+            pixels[at] = pack(sum)
+        }
+    }
+}
+
+@inline
+priv fn pack(color: [f32; 3]) -> u32 {
+    to_byte(color[0]) | (to_byte(color[1]) << 8) | (to_byte(color[2]) << 16) | 0xff00_0000
+}
+
+@inline
+priv fn to_byte(x: f32) -> u32 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u32() }
+
+/// Where a card is in the picture. It faces the view, so it's a rectangle.
+@derive(Copy)
+priv struct Frame { left: f32, right: f32, top: f32, bottom: f32, near: f32 }
+
+priv fn place_of(card: Card, s: Setting) -> Frame {
+    let m = s.camera
+    // Up in the view is this way in the scene.
+    let (cos, sin) = (0.0 - m[11], 0.0 - m[7])
+    let (wide, tall) = (s.width.to_f32(), s.height.to_f32())
+    let top = [card.at[0], card.at[1] + cos * card.height, card.at[2] - sin * card.height]
+    let (left, bottom) = on_screen([card.at[0] - card.width / 2.0, card.at[1], card.at[2]], m, wide, tall)
+    let (right, _) = on_screen([card.at[0] + card.width / 2.0, card.at[1], card.at[2]], m, wide, tall)
+    let (_, highest) = on_screen(top, m, wide, tall)
+    Frame { left, right, top: highest, bottom, near: 1.0 / (m[7] * card.at[1] + m[11] * card.at[2] + m[15]) }
+}
+
+/// The pixel of a card's picture at a place in the view, with how opaque it is there.
+@inline
+priv fn on_card(t: Texture, spot: Frame, level: u64, x: f32, y: f32) -> u32 {
+    let from = t.levels[level]
+    let across = ((x - spot.left) / (spot.right - spot.left)).clamp(0.0, 1.0) * from.width.to_f32() - 0.5
+    let down = ((y - spot.top) / (spot.bottom - spot.top)).clamp(0.0, 1.0) * from.height.to_f32() - 0.5
+    let (left, top) = (across.max(0.0).to_u64(), down.max(0.0).to_u64())
+    let (right, bottom) = (std.num.min(left + 1, from.width - 1), std.num.min(top + 1, from.height - 1))
+    let (part_x, part_y) = (((across - left.to_f32()).clamp(0.0, 1.0) * 256.0).to_u32(), ((down - top.to_f32()).clamp(0.0, 1.0) * 256.0).to_u32())
+    let pixels: [u32] = from.pixels
+    let upper = mix(pixels[top * from.width + left], pixels[top * from.width + right], part_x)
+    let lower = mix(pixels[bottom * from.width + left], pixels[bottom * from.width + right], part_x)
+    mix(upper, lower, part_y)
+}
+
+/// Every pixel of a card that's in a strip and that nothing else is in front of. `each` gets
+/// its place in the strip, its color and how much of it to show, from 0 to 1.
+@overflow(wrap)
+priv fn each_of_card(mut strip: Strip, t: Texture, spot: Frame, width: u64, each: |mut Strip, u64, u32, f32| -> ()) {
+    let first_row = strip.index * ROWS
+    let rows = strip.pixels.len() / width
+    if spot.bottom <= first_row.to_f32() || spot.right <= 0.0 { return }
+    let top = std.num.max(spot.top.max(0.0).to_u64(), first_row)
+    let bottom = std.num.min(spot.bottom.to_u64() + 1, first_row + rows)
+    let (left, right) = (spot.left.max(0.0).to_u64(), std.num.min(spot.right.to_u64() + 1, width))
+    // The smaller version that's the closest to the size in the view.
+    let times = (t.levels[0].width.to_f32() / (spot.right - spot.left).max(1.0)).max(1.0)
+    let level = std.num.min((std.f32.log2(times) + 0.3).to_u64(), t.levels.len() - 1)
+    for y in top..bottom {
+        let tall = (y.to_f32() + 1.0).min(spot.bottom) - y.to_f32().max(spot.top)
+        for x in left..right {
+            let at = (y - first_row) * width + x
+            let color = on_card(t, spot, level, x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let opacity = (color >> 24).to_f32() / 255.0
+            if opacity < 0.02 { continue }
+            let count = 0.0f32
+            for k in at * SAMPLES..at * SAMPLES + SAMPLES {
+                if spot.near >= strip.depth[k] {
+                    count += 0.25
+                    strip.depth[k] = spot.near
+                }
+            }
+            if count == 0.0 { continue }
+            let wide = (x.to_f32() + 1.0).min(spot.right) - x.to_f32().max(spot.left)
+            each(mut strip, at, color, opacity * count * (wide * tall).max(0.0))
+        }
+    }
+}
+
+priv fn draw_card(mut strip: Strip, t: Texture, number: u32, spot: Frame, width: u64) {
+    each_of_card(mut strip, t, spot, width, { mut strip, at, color, part =>
+        strip.pixels[at] = mix(strip.pixels[at], color | 0xff00_0000, (part * 256.0 + 0.5).to_u32())
+        strip.numbers[at] = number.to_u8()
+    })
+}
+
+/// Finds out how much of each pixel is in a figure that has an outline. What's in front of
+/// those figures hides that part.
+@overflow(wrap)
+priv fn cover(mut strip: Strip, pictures: [Texture], spots: [Frame], s: Setting) {
+    let owners = strip.owner.view_of()
+    let mask = strip.mask.view_of_mut()
+    let chosen = [s.outlined.contains(item.number) for item in s.items]
+    for at in 0..mask.len() {
+        let count = 0u32
+        for k in at * SAMPLES..at * SAMPLES + SAMPLES {
+            let owner = owners[k]
+            if owner != NOTHING && chosen[(owner >> TRIANGLE).to_u64()] { count += 1 }
+        }
+        mask[at] = std.num.min(count * 64, 255).to_u8()
+    }
+    for i in 0..spots.len() {
+        let card = s.cards[i]
+        let value = if s.outlined.contains(card.number) { 255u8 } else { 0u8 }
+        each_of_card(mut strip, pictures[card.texture], spots[i], s.width, { mut strip, at, _, _ => strip.mask[at] = value })
+    }
+}
+
+/// Pixels on each side of the squares that are skipped if there's no outline near them.
+priv const TILE: u64 = 16
+
+@inline
+priv fn tiles_in(size: u64) -> u64 { (size + TILE - 1) / TILE }
+
+/// The mask at a place in the picture, from 0 to 1.
+@inline @overflow(wrap)
+priv fn mask_at(mask: [u8], width: u64, height: u64, x: f32, y: f32) -> f32 {
+    let (across, down) = ((x - 0.5).clamp(0.0, (width - 1).to_f32()), (y - 0.5).clamp(0.0, (height - 1).to_f32()))
+    let (left, top) = (across.to_u64(), down.to_u64())
+    let (right, bottom) = (std.num.min(left + 1, width - 1), std.num.min(top + 1, height - 1))
+    let (part_x, part_y) = (across - left.to_f32(), down - top.to_f32())
+    let (a, b) = (mask[top * width + left].to_f32(), mask[top * width + right].to_f32())
+    let (c, d) = (mask[bottom * width + left].to_f32(), mask[bottom * width + right].to_f32())
+    ((a + (b - a) * part_x) * (1.0 - part_y) + (c + (d - c) * part_x) * part_y) / 255.0
+}
+
+/// Whether a square or one next to it has some of the mask in it. The line around that is
+/// never further away.
+priv fn is_near(tiles: [bool], across: u64, down: u64, x: u64, y: u64) -> bool {
+    for row in (if y == 0 { 0 } else { y - 1 })..std.num.min(y + 2, down) {
+        for column in (if x == 0 { 0 } else { x - 1 })..std.num.min(x + 2, across) {
+            if tiles[row * across + column] { return true }
+        }
+    }
+    false
+}
+
+/// A place in the picture, for looking at the mask around it.
+@derive(Copy)
+priv struct Around { mask: [u8], width: u64, height: u64, x: f32, y: f32, scale: f32 }
+
+/// The most of the mask that there is at a distance, in any direction.
+@inline
+priv fn Around.most(a: Around, directions: [(f32, f32)], pixels: f32) -> f32 {
+    let found = 0.0f32
+    for (sin, cos) in directions {
+        found = found.max(mask_at(a.mask, a.width, a.height, a.x + cos * pixels * a.scale, a.y + sin * pixels * a.scale))
+        if found == 1.0 { break }
+    }
+    found
+}
+
+/// Draws a white line around what's in the mask, with a dark one inside it, so that it can be
+/// seen against any light and any figure.
+priv fn Canvas.outline(mut c: Canvas, s: Setting) needs { std.tasks.Tasks } {
+    let (width, height) = (c.width, c.height)
+    let strips: [Strip] = c.strips
+    std.tasks.par_for_chunks_mut(mut c.mask, width * ROWS, { index, mut rows =>
+        let _ = std.slice.copy_bytes(mut rows, strips[index].mask)
+    })
+    let mask: [u8] = c.mask
+    let (across, down) = (tiles_in(width), tiles_in(height))
+    std.tasks.par_for_chunks_mut(mut c.tiles, across, { row, mut tiles =>
+        std.slice.fill(mut tiles, false)
+        for y in row * TILE..std.num.min(row * TILE + TILE, height) {
+            for x in 0..width {
+                if mask[y * width + x] != 0 { tiles[x / TILE] = true }
+            }
+        }
+    })
+    let tiles: [bool] = c.tiles
+    let directions = [std.f32.sin_cos(step.to_f32() * 0.39269908) for step in 0..16]
+    let close = [is_near(tiles, across, down, at % across, at / across) for at in 0..across * down]
+    std.tasks.par_for_chunks_mut(mut c.strips, 1, { index, mut strips =>
+        for row in 0..rows_in(index, height) {
+            let y = index * ROWS + row
+            for x in 0..width {
+                if !close[y / TILE * across + x / TILE] { continue }
+                let inside = mask[y * width + x].to_f32() / 255.0
+                if inside == 1.0 { continue }
+                let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+                let around = Around { mask, width, height, x: px, y: py, scale: s.scale }
+                let dark = around.most(directions, 0.75)
+                if dark < 1.0 { dark = dark.max(around.most(directions, 1.5)) }
+                let all = dark
+                if all < 1.0 { all = all.max(around.most(directions, 2.75)) }
+                if all < 1.0 { all = all.max(around.most(directions, 4.0)) }
+                if all == 0.0 { continue }
+                let light = 1.0 - dark
+                let at = row * width + x
+                strips[0].pixels[at] = mix(strips[0].pixels[at], pack([light, light, light]), (all * (1.0 - inside) * 256.0 + 0.5).to_u32())
+            }
+        }
+    })
+}
+
+/// The number of the figure at a place in the picture, or 0.
+pub fn Canvas.number_at(c: Canvas, x: u64, y: u64) -> u64 {
+    if x >= c.width || y >= c.height { return 0 }
+    c.strips[y / ROWS].numbers[y % ROWS * c.width + x].to_u64()
+}
+
+/// All of the pixels, row by row: red, green, blue and opacity.
+pub fn Canvas.write_to(c: Canvas, mut to: Vec<u8>) needs { std.tasks.Tasks } {
+    let size = c.width * c.height * 4
+    if to.len() != size { to.resize_u8(size, 0) }
+    std.tasks.par_for_chunks_mut(mut to, c.width * ROWS * 4, { index, mut bytes =>
+        let pixels: [u32] = c.strips[index].pixels
+        for i in 0..pixels.len() {
+            let p = pixels[i]
+            bytes[i * 4] = (p & 255).to_u8()
+            bytes[i * 4 + 1] = ((p >> 8) & 255).to_u8()
+            bytes[i * 4 + 2] = ((p >> 16) & 255).to_u8()
+            bytes[i * 4 + 3] = 255
+        }
+    })
+}

@@ -1,0 +1,81 @@
+namespace skylauncher.models
+
+
+// Something in space or a direction is `[f32; 3]`.
+
+/// Where something is and how it's turned, compared to what it's attached to.
+@derive(Copy, Eq, Show)
+pub struct Place {
+    pub position: [f32; 3]
+    /// As a quaternion, with the real part last.
+    pub turn: [f32; 4]
+    pub size: [f32; 3]
+}
+
+/// Three directions, and then the position.
+@derive(Copy, Eq, Show)
+pub struct Transform { pub rows: [[f32; 3]; 4] }
+
+/// Turned around the first, then the second and then the third axis, and then moved.
+pub fn Transform.turned(by: [f32; 3], position: [f32; 3]) -> Transform {
+    let all = around(0, by[0]).then(around(1, by[1])).then(around(2, by[2]))
+    Transform { rows: [all.rows[0], all.rows[1], all.rows[2], position] }
+}
+
+priv fn around(axis: u64, angle: f32) -> Transform {
+    let (sin, cos) = std.f32.sin_cos(angle / 2.0)
+    let turn: [f32; 4] = [0.0, 0.0, 0.0, cos]
+    turn[axis] = sin
+    Transform.of(.{ position: [0.0, 0.0, 0.0], turn, size: [1.0, 1.0, 1.0] })
+}
+
+/// Does this first and then `next`.
+pub fn Transform.then(first: Transform, next: Transform) -> Transform {
+    Transform { rows: [next.turn(first.rows[0]), next.turn(first.rows[1]), next.turn(first.rows[2]), next.apply(first.rows[3])] }
+}
+
+pub fn Transform.turn(by: Transform, point: [f32; 3]) -> [f32; 3] {
+    let (x, y, z) = (point[0], point[1], point[2])
+    let (a, b, c) = (by.rows[0], by.rows[1], by.rows[2])
+    [
+        x * a[0] + y * b[0] + z * c[0]
+        x * a[1] + y * b[1] + z * c[1]
+        x * a[2] + y * b[2] + z * c[2]
+    ]
+}
+
+pub fn Transform.apply(by: Transform, point: [f32; 3]) -> [f32; 3] { add(by.turn(point), by.rows[3]) }
+
+pub fn Transform.of(place: Place) -> Transform {
+    let (x, y, z, w) = (place.turn[0], place.turn[1], place.turn[2], place.turn[3])
+    let length = std.f32.sqrt(x * x + y * y + z * z + w * w)
+    if length > 0.0 {
+        x = x / length
+        y = y / length
+        z = z / length
+        w = w / length
+    } else {
+        x = 0.0
+        y = 0.0
+        z = 0.0
+        w = 1.0
+    }
+    Transform { rows: [
+        scale([1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)], place.size[0])
+        scale([2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)], place.size[1])
+        scale([2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)], place.size[2])
+        place.position
+    ] }
+}
+
+pub fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+
+pub fn scale(point: [f32; 3], by: f32) -> [f32; 3] { [point[0] * by, point[1] * by, point[2] * by] }
+
+pub fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+
+/// With a length of one, or as it was if it has none.
+pub fn normal(point: [f32; 3]) -> [f32; 3] {
+    let length = std.f32.sqrt(dot(point, point))
+    if length > 0.0 { scale(point, 1.0 / length) } else { point }
+}

@@ -1,0 +1,118 @@
+/// The flat pictures of figures that have no 3D model.
+namespace skylauncher.scene
+
+/// Pixels on each side of the flat pictures.
+priv const SIDE: u64 = 512
+
+/// A picture of a whole figure, standing at the bottom of a square.
+pub fn whole_picture(pixels: [u8], width: u64, height: u64) -> Texture {
+    let side = std.num.max(width, height)
+    let left = (side - width) / 2
+    let top = side - height
+    let square = Vec.zeroed_u8(side * side * 4)
+    for y in 0..height {
+        let to = ((top + y) * side + left) * 4
+        let _ = std.slice.copy_bytes(mut square.slice_mut(to, to + width * 4), pixels[y * width * 4..(y + 1) * width * 4])
+    }
+    texture(square, side, side)
+}
+
+/// What's in the middle of a round picture.
+pub enum Inside {
+    Nothing
+    /// Square, with this many pixels on each side.
+    Portrait { pixels: Vec<u8>, side: u64 }
+    /// How opaque each pixel is, as big as the whole picture. See `letters`.
+    Letters(Vec<u8>)
+}
+
+/// A round picture with a white ring around it.
+pub fn round_picture(inside: Inside) -> Texture {
+    let pixels = Vec.with_capacity<u8>(SIDE * SIDE * 4)
+    let middle = SIDE.to_f32() / 2.0
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let (across, down) = (x.to_f32() + 0.5 - middle, y.to_f32() + 0.5 - middle)
+            let from_middle = away(across, down)
+            let shape = (middle - 2.0 - from_middle + 0.5).clamp(0.0, 1.0)
+            let dark = (middle - 22.0 - from_middle + 0.5).clamp(0.0, 1.0)
+            let color = [38.0f32, 38.0, 38.0]
+            match inside {
+                .Nothing => {}
+                .Portrait { pixels: portrait, side } => {
+                    let scale = side.to_f32() / (SIDE - 40).to_f32()
+                    let found = smooth(portrait, side, (x.to_f32() + 0.5 - 20.0) * scale, (y.to_f32() + 0.5 - 20.0) * scale)
+                    for i in 0..3 { color[i] += (found[i] - color[i]) * found[3] / 255.0 }
+                }
+                .Letters(opacity) => {
+                    let part = opacity[y * SIDE + x].to_f32() / 255.0
+                    for i in 0..3 { color[i] += (255.0 - color[i]) * part }
+                }
+            }
+            for part in color { pixels.push((255.0 + (part - 255.0) * dark + 0.5).to_u8()) }
+            pixels.push((shape * 255.0 + 0.5).to_u8())
+        }
+    }
+    texture(pixels, SIDE, SIDE)
+}
+
+/// A place in a picture, mixed from the four pixels around it.
+priv fn smooth(pixels: [u8], side: u64, x: f32, y: f32) -> [f32; 4] {
+    let last = (side - 1).to_f32()
+    let (across, down) = ((x - 0.5).clamp(0.0, last), (y - 0.5).clamp(0.0, last))
+    let (left, top) = (across.to_u64(), down.to_u64())
+    let (right, bottom) = (std.num.min(left + 1, side - 1), std.num.min(top + 1, side - 1))
+    let (part_x, part_y) = (across - left.to_f32(), down - top.to_f32())
+    let mixed: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..4 {
+        let (a, b) = (pixels[(top * side + left) * 4 + i].to_f32(), pixels[(top * side + right) * 4 + i].to_f32())
+        let (c, d) = (pixels[(bottom * side + left) * 4 + i].to_f32(), pixels[(bottom * side + right) * 4 + i].to_f32())
+        mixed[i] = (a + (b - a) * part_x) * (1.0 - part_y) + (c + (d - c) * part_x) * part_y
+    }
+    mixed
+}
+
+/// Letters as an SVG path.
+priv struct Path { text: str, x: f32, scale: f32, low: f32, high: f32 }
+
+priv fn Path.add(mut p: Path, letter: str, x: f32, y: f32) {
+    p.low = p.low.min(y)
+    p.high = p.high.max(y)
+    p.text.push(letter)
+    p.text.push(" ${(p.x + x) * p.scale} ${0.0 - y * p.scale} ")
+}
+
+impl text.font.OutlineSink for Path {
+    fn move_to(mut p: Path, x: f32, y: f32) { p.add("M", x, y) }
+    fn line_to(mut p: Path, x: f32, y: f32) { p.add("L", x, y) }
+    fn quad_to(mut p: Path, cx: f32, cy: f32, x: f32, y: f32) {
+        p.add("Q", cx, cy)
+        p.add("", x, y)
+    }
+    fn cubic_to(mut p: Path, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        p.add("C", c1x, c1y)
+        p.add("", c2x, c2y)
+        p.add("", x, y)
+    }
+    fn close(mut p: Path) { p.text.push("Z") }
+}
+
+/// How opaque each pixel is of a few big letters in the middle of a round picture. `font` is
+/// a whole font file. `.None` if the font can't draw them.
+pub fn letters(initials: str, font: [u8]) -> Option<Vec<u8>> {
+    let .Ok(face) = try text.font.Face.from_bytes(font) else { return .None }
+    let scratch = text.font.Scratch.new()
+    let path = Path { text: "", x: 0.0, scale: SIDE.to_f32() * 0.34 / face.metrics().units_per_em.to_f32(), low: 0.0, high: 0.0 }
+    for (at, _) in std.text.char_indices(initials) {
+        let glyph = face.glyph_id(std.text.scalar_at(initials, at))?
+        let drawn = try face.outline_into(glyph, mut scratch, mut path)
+        if drawn.is_err() { return .None }
+        path.x += face.advance_width(glyph).to_f32()
+    }
+    let middle = SIDE.to_f32() / 2.0
+    let across = middle - path.x * path.scale / 2.0
+    let down = middle + (path.high + path.low) * path.scale / 2.0
+    let picture = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$SIDE\" height=\"$SIDE\"><path fill=\"#fff\" transform=\"translate($across $down)\" d=\"${path.text}\"/></svg>"
+    let .Ok(drawn) = try svg.render(std.bytes.of_str(picture), SIDE, SIDE) else { return .None }
+    .Some([drawn.pixels[i * 4 + 3] for i in 0..SIDE * SIDE])
+}

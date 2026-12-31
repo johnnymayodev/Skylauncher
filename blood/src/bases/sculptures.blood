@@ -1,0 +1,600 @@
+namespace skylauncher.bases
+
+// What each element's base looks like.
+
+/// How high the plastic is.
+priv const SLAB: f64 = 0.15
+priv const TURN: f64 = 2.0 * std.f64.PI
+
+/// Where the closest surface is, and which part of the sculpture that is. The parts only
+/// mean something to the sculpture itself.
+@derive(Copy, Show)
+pub struct Surface { far: f64, part: u64 = 0 }
+
+/// What `Sculpture.paint` knows about a place on the surface.
+@derive(Copy, Show)
+pub struct Spot {
+    at: [f64; 3]
+    part: u64
+    /// From zero in the deepest gaps to one where nothing is close.
+    open: f64
+    /// How sharp the edge is that this is on, from zero to one.
+    edge: f64
+}
+
+/// The lists are what the formulas repeat. They're worked out once, in `Sculpture.of`.
+pub enum Sculpture {
+    Air(Vec<Ball>)
+    Earth(Vec<Crystal>)
+    Fire(Vec<Flame>)
+    Life(Vec<Leaf>)
+    Magic(Stone)
+    Tech(Vec<Gear>)
+    Undead(Vec<Ball>)
+    Water(Vec<Splash>)
+}
+
+pub fn Sculpture.of(element: skylauncher.models.Element) -> Sculpture {
+    match element {
+        .Air => .Air(clouds())
+        .Earth => .Earth(crystals())
+        .Fire => .Fire(flames())
+        .Life => .Life(leaves())
+        .Magic => .Magic(stone())
+        .Tech => .Tech(gears())
+        .Undead => .Undead(rocks())
+        .Water => .Water(splashes())
+    }
+}
+
+/// The part above the plastic.
+pub fn Sculpture.mound(sculpture: Sculpture, at: [f64; 3]) -> Surface {
+    let surface = match sculpture {
+        .Air(balls) => air(balls, at)
+        .Earth(crystals) => earth(crystals, at)
+        .Fire(flames) => fire(flames, at)
+        .Life(leaves) => life(leaves, at)
+        .Magic(stone) => magic(stone, at)
+        .Tech(gears) => tech(gears, at)
+        .Undead(balls) => undead(balls, at)
+        .Water(splashes) => water(splashes, at)
+    }
+    Surface { far: max(surface.far, SLAB - at[1]), part: surface.part }
+}
+
+/// The plastic under it, which has the same outline.
+pub fn Sculpture.plastic(sculpture: Sculpture, at: [f64; 3]) -> f64 {
+    let (x, z) = (at[0], at[2])
+    let outline = match sculpture {
+        .Air(balls) => {
+            let d = 9.0
+            for i in 1..10 { d = join(d, std.f64.hypot(x - balls[i].middle[0], z - balls[i].middle[2]) - balls[i].radius, 0.05) }
+            min(d, std.f64.hypot(x, z) - 0.8) + 0.01
+        }
+        .Earth(_) => (std.f64.hypot(x, z) - cliff(std.f64.atan2(x, z), 0.17)) * 0.8 + 0.006
+        .Fire(_) => {
+            let a = std.f64.atan2(x, z)
+            std.f64.hypot(x, z) - 0.95 - 0.02 * cos(a * 12.0 + 1.0) - 0.012 * cos(a * 19.0)
+        }
+        .Life(_) => std.f64.hypot(x, z) - 0.965 - 0.015 * cos(std.f64.atan2(x, z) * 9.0)
+        .Magic(_) => {
+            let d = -1.0
+            for i in 0..12 {
+                let a = i.to_f64() * TURN / 12.0
+                d = max(d, x * sin(a) + z * cos(a) - 0.965)
+            }
+            d
+        }
+        .Tech(gears) => {
+            let d = std.f64.hypot(x, z) - 0.7
+            for i in 0..7 { d = min(d, Gear { low: -9.0, high: 9.0, tilt: 0.0, ..gears[i] }.far([x, 0.0, z]) / 0.72) }
+            d + 0.01
+        }
+        .Undead(_) => std.f64.hypot(x, z) - 0.935 - 0.014 * sin(std.f64.atan2(x, z) * 11.0)
+        .Water(splashes) => {
+            let d = std.f64.hypot(x, z) - 0.84
+            for i in 0..11 { d = join(d, std.f64.hypot(x - splashes[i].middle[0], z - splashes[i].middle[2]) - splashes[i].wide, 0.12) }
+            d + 0.03
+        }
+    }
+    max(max(outline, at[1] - SLAB), -at[1])
+}
+
+/// Red, green and blue, and then how shiny it is.
+pub fn Sculpture.paint(sculpture: Sculpture, spot: Spot) -> [f64; 4] {
+    let Spot { at, part, open, edge } = spot
+    match sculpture {
+        .Air(_) => [mix(0.6, 0.93, open), mix(0.7, 0.95, open), mix(0.76, 0.96, open), 0.75]
+        .Earth(_) => {
+            if part == 1 {
+                let k = 0.75 + 0.25 * open
+                return [0.62 * k, 0.8 * k, 0.88 * k, 1.0]
+            }
+            let k = (0.35 + 0.65 * open) * (0.9 + 0.35 * rough(at[0] * 9.0, at[1] * 4.0, at[2] * 9.0)) + edge * 0.35
+            [0.3 * k, 0.19 * k, 0.13 * k, 0.15]
+        }
+        .Fire(_) => {
+            let n = rough(at[0] * 3.0, at[1] * 1.6, at[2] * 3.0)
+            let t = clamp((at[1] - 0.2) / 0.5 + 0.6 * n, 0.0, 1.0)
+            let k = 0.6 + 0.4 * open
+            [mix(1.0, 0.93, t) * mix(k, 1.0, 0.6), mix(0.74, 0.25, t) * k, mix(0.16, 0.03, t) * k, 1.0]
+        }
+        .Life(leaves) => {
+            let leaf = leaf_at(leaves, at)
+            let k = (0.25 + 0.75 * open) * (0.75 + 0.5 * random(leaf.number, leaf.ring, 2.0)) + edge * 0.45
+            [mix(0.06, 0.04, leaf.vein) * k, mix(0.36, 0.2, leaf.vein) * k, mix(0.2, 0.12, leaf.vein) * k, 0.5]
+        }
+        .Magic(_) => {
+            if part == 1 {
+                let k = 0.75 + 0.25 * open
+                return [0.66 * k, 0.54 * k, 0.34 * k, 0.55]
+            }
+            let k = (0.8 + 0.5 * rough(at[0] * 14.0, at[1] * 14.0, at[2] * 14.0)) * (0.5 + 0.5 * open)
+            [0.2 * k, 0.165 * k, 0.125 * k, 0.35]
+        }
+        .Tech(gears) => {
+            let gear = gears[part]
+            let (x, z) = (at[0] - gear.x, at[2] - gear.z)
+            let q = std.f64.hypot(x, z) / gear.radius
+            let face = step(0.035, 0.012, abs(at[1] + (x * sin(gear.angle) + z * cos(gear.angle)) * gear.tilt - gear.high))
+            // The gears on top have a worn rim.
+            let rim = if part >= 13 { 0.62 * face * step(0.5, 0.56, q) } else { 0.12 * face }
+            let steel = clamp(rim + edge * 0.7, 0.0, 1.0) * (0.7 + 0.3 * noise(at[0] * 9.0, at[1] * 9.0, at[2] * 9.0))
+            let k = 0.4 + 0.6 * open
+            [mix(0.06, 0.56, steel) * k, mix(0.065, 0.56, steel) * k, mix(0.08, 0.58, steel) * k, 0.9]
+        }
+        .Undead(_) => {
+            if part == 0 {
+                let k = 0.35 + 0.65 * open + edge * 0.5
+                return [0.15 * k, 0.18 * k, 0.2 * k, 0.3]
+            }
+            let x = abs(at[0])
+            let socket = -egg([x, at[1] - x * 0.25, at[2]], [0.27, 0.38, 0.92], [0.185, 0.135, 0.31])
+            let nose = -egg([x, at[1], at[2]], [0.04, 0.27, 0.98], [0.06, 0.085, 0.17])
+            let dark = step(-0.004, 0.007, max(socket, nose))
+            let k = mix(0.5, 1.0, open)
+            [mix(0.9, 0.12, dark) * k, mix(0.88, 0.13, dark) * k, mix(0.68, 0.1, dark) * k * (0.8 + 0.2 * open), 0.3]
+        }
+        .Water(_) => {
+            let t = clamp((at[1] - 0.15) / 0.32, 0.0, 1.0) * (0.25 + 0.75 * open)
+            [mix(0.02, 0.32, t), mix(0.4, 0.8, t), mix(0.5, 0.83, t), 1.0]
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Ball { middle: [f64; 3], radius: f64 }
+
+// Air: clouds, some with a curl on them.
+
+priv fn clouds() -> Vec<Ball> {
+    let all: Vec<Ball> = [.{ middle: [0.0, 0.27, 0.0], radius: 0.4 }]
+    for number in 0..9 {
+        let i = number.to_f64()
+        let a = i * TURN / 9.0 + 0.2
+        let radius = 0.27 + 0.05 * random(i, 1.0, 2.0)
+        all.push(.{ middle: [sin(a) * (0.985 - radius), 0.2 + 0.1 * random(i, 3.0, 1.0), cos(a) * (0.985 - radius)], radius })
+    }
+    for number in 0..6 {
+        let i = number.to_f64()
+        let a = i * TURN / 6.0 + 0.55
+        let radius = 0.29 + 0.04 * random(i, 5.0, 2.0)
+        all.push(.{ middle: [sin(a) * 0.4, 0.66 - radius - 0.03 * random(i, 2.0, 2.0), cos(a) * 0.4], radius })
+    }
+    all
+}
+
+priv fn air(balls: Vec<Ball>, at: [f64; 3]) -> Surface {
+    let far = 9.0
+    for it in balls { far = join(far, ball(at, it.middle, it.radius), 0.035) }
+    far = both(far, at[1] - 0.655, 0.12)
+    let curled: [u64; 4] = [1, 4, 6, 8]
+    for number in curled {
+        let middle = balls[number].middle
+        let l = std.f64.hypot(middle[0], middle[2])
+        let q = minus(at, middle)
+        if dot(q, [middle[0] / l * 0.8, 0.6, middle[2] / l * 0.8]) < 0.0 { continue }
+        let u = (q[0] * middle[2] - q[2] * middle[0]) / l
+        let v = q[1] * 0.8 - 0.6 * (q[0] * middle[0] + q[2] * middle[2]) / l
+        let r = std.f64.hypot(u, v)
+        if r > 0.17 { continue }
+        let gap = spiral(u, v, r, 0.055)
+        far += 0.016 * bump(gap / 0.011) * step(0.16, 0.13, r)
+    }
+    Surface { far }
+}
+
+/// How far a place is from a spiral that goes around three times.
+priv fn spiral(u: f64, v: f64, r: f64, apart: f64) -> f64 {
+    let t = std.f64.atan2(v, u) / TURN + 0.5
+    let gap = 1.0
+    for i in 0..3 { gap = min(gap, abs(r - (t + i.to_f64()) * apart)) }
+    gap
+}
+
+// Water: waves with splashes around them.
+
+@derive(Copy)
+priv struct Splash { middle: [f64; 3], wide: f64, high: f64 }
+
+priv fn splashes() -> Vec<Splash> {
+    let all: Vec<Splash> = []
+    for number in 0..11 {
+        let i = number.to_f64()
+        let a = (i + 0.5 * random(i, 7.0, 7.0)) * TURN / 11.0
+        let r = 0.15 + 0.13 * random(i, 1.0, 7.0)
+        all.push(.{ middle: [sin(a) * (1.03 - r), 0.22 + 0.13 * random(i, 9.0, 1.0), cos(a) * (1.03 - r)], wide: r * 1.12, high: r * 0.85 })
+    }
+    for number in 0..13 {
+        let i = number.to_f64()
+        let a = i * TURN / 13.0 + 0.5 * random(i, 3.0, 3.0)
+        let r = 0.08 + 0.09 * random(i, 4.0, 7.0)
+        let out = 0.66 + 0.16 * random(i, 5.0, 5.0)
+        all.push(.{ middle: [sin(a) * out, 0.4 + 0.05 * random(i, 2.0, 1.0), cos(a) * out], wide: r * 1.3, high: r * 0.8 })
+    }
+    all
+}
+
+priv fn water(splashes: Vec<Splash>, at: [f64; 3]) -> Surface {
+    let x = at[0] + 0.03 * noise(at[0] * 6.0, at[1] * 6.0, at[2] * 6.0)
+    let y = at[1] + 0.025 * noise(at[0] * 5.0 + 9.0, at[1] * 5.0, at[2] * 5.0)
+    let z = at[2] + 0.03 * noise(at[0] * 6.0, at[1] * 6.0 + 5.0, at[2] * 6.0)
+    let r = std.f64.hypot(x, z)
+    let a = std.f64.atan2(x, z)
+    let waves = 0.014 * sin(r * 24.0 + a * 2.0 + 1.2 * sin(a * 3.0)) * step(0.95, 0.5, r) * step(0.02, 0.15, r)
+    let far = max(egg([x, y, z], [0.0, 0.1, 0.0], [0.93, 0.36, 0.93]), -1.0) - waves
+    for it in splashes { far = join(far, egg([x, y, z], it.middle, [it.wide, it.high, it.wide]), 0.075) }
+    Surface { far: far * 0.85 }
+}
+
+// Fire: a ring of flames, higher at the back.
+
+@derive(Copy)
+priv struct Flame { angle: f64, high: f64, wide: f64, out: f64, lean: f64 }
+
+priv fn flames() -> Vec<Flame> {
+    let all: Vec<Flame> = []
+    for number in 0..26 {
+        let i = number.to_f64()
+        let angle = (i + 0.7 * random(i, 1.0, 2.0)) * TURN / 26.0
+        let back = 0.5 - 0.5 * cos(angle)
+        let is_low = number % 2 == 1
+        all.push(.{
+            angle
+            high: (if is_low { 0.24 } else { 0.4 }) + 0.17 * random(i, 3.0, 5.0) + (if is_low { 0.05 } else { 0.2 }) * back
+            wide: 0.17 + 0.07 * random(i, 8.0, 5.0)
+            out: if is_low { 0.97 } else { 0.9 }
+            lean: (random(i, 6.0, 6.0) - 0.4) * 0.2
+        })
+    }
+    all
+}
+
+priv fn fire(flames: Vec<Flame>, at: [f64; 3]) -> Surface {
+    let (x, y, z) = (at[0], at[1], at[2])
+    let r = std.f64.hypot(x, z)
+    let a = std.f64.atan2(x, z)
+    let side = (r - mix(0.88, 0.64, clamp((y - 0.15) / 0.4, 0.0, 1.0))) * 0.85
+    let top = y - 0.47 - 0.02 * noise(x * 5.0, y * 5.0, z * 5.0) - 0.02 * sin(a * 4.0 + r * 8.0)
+    let far = both(side, top, 0.1)
+    if r > 0.4 && y > 0.0 {
+        for it in flames {
+            let u = clamp((y - 0.08) / it.high, 0.0, 1.3)
+            let middle = it.angle + it.lean * u * u * 1.6 - 0.06 * sin(u * 5.0 + it.angle * 3.0)
+            let half = if u < 1.0 { it.wide * (std.f64.pow(1.0 - u * u, 0.8) * (0.8 + 0.7 * u)) } else { 0.0 }
+            let turned = a - middle
+            let v = abs((turned - TURN * std.f64.round(turned / TURN)) * r)
+            if v > it.wide + 0.2 { continue }
+            let out = it.out - 0.16 * u + 0.07 * u * u
+            let thick = 0.075 * (1.0 - 0.75 * min(u, 1.0))
+            let flame = std.f64.hypot(max(v - half + thick * 0.6, 0.0), r - out + thick) - thick
+            far = join(far, max(flame, (y - 0.08 - it.high) * 0.6), 0.05)
+        }
+    }
+    Surface { far: far * 0.62 }
+}
+
+// Tech: a pile of gears.
+
+@derive(Copy)
+priv struct Gear { x: f64, z: f64, radius: f64, low: f64, high: f64, teeth: f64, tilt: f64, angle: f64, turned: f64 }
+
+priv fn gears() -> Vec<Gear> {
+    let all: Vec<Gear> = []
+    for number in 0..7 {
+        let i = number.to_f64()
+        all.push(gear(0.6, i * TURN / 7.0 + 0.45, 0.37 + 0.03 * random(i, 1.0, 1.0), 0.1, 0.27 + 0.05 * random(i, 2.0, 1.0), 13.0, 0.0))
+    }
+    for number in 0..6 {
+        let i = number.to_f64()
+        all.push(gear(0.52, i * TURN / 6.0 + 0.7, 0.3 + 0.04 * random(i, 6.0, 1.0), 0.1, 0.42 + 0.04 * random(i, 4.0, 1.0), 11.0, 0.3))
+    }
+    all.push(gear(0.12, 2.9, 0.52, 0.1, 0.48, 17.0, 0.0))
+    all.push(gear(0.47, 0.12, 0.4, 0.1, 0.5, 14.0, 0.62))
+    all.push(gear(0.42, 2.0, 0.3, 0.2, 0.55, 11.0, 0.25))
+    all.push(gear(0.44, 4.5, 0.32, 0.2, 0.54, 11.0, 0.35))
+    all.push(gear(0.3, 3.3, 0.24, 0.2, 0.58, 9.0, 0.0))
+    all
+}
+
+/// `out` is how far it is from the middle of the base.
+priv fn gear(out: f64, angle: f64, radius: f64, low: f64, high: f64, teeth: f64, tilt: f64) -> Gear {
+    Gear { x: sin(angle) * out, z: cos(angle) * out, radius, low, high, teeth, tilt, angle, turned: random(out, angle, radius) * 6.0 }
+}
+
+priv fn Gear.far(gear: Gear, at: [f64; 3]) -> f64 {
+    let (x, z) = (at[0] - gear.x, at[2] - gear.z)
+    let y = at[1] + (x * sin(gear.angle) + z * cos(gear.angle)) * gear.tilt
+    let r = std.f64.hypot(x, z)
+    let tooth = step(-0.3, 0.3, cos((std.f64.atan2(x, z) + gear.turned) * gear.teeth))
+    let radius = gear.radius
+    let top = gear.high
+    top -= 0.11 * step(radius * 0.56, radius * 0.52, r) * step(radius * 0.2, radius * 0.24, r)
+    top -= 0.05 * step(radius * 0.09, radius * 0.06, r)
+    both(max(r - (radius - 0.075 * (1.0 - tooth)), gear.low - y), y - top, 0.014) * 0.72
+}
+
+/// The part is the number of the gear.
+priv fn tech(gears: Vec<Gear>, at: [f64; 3]) -> Surface {
+    let closest = Surface { far: max(std.f64.hypot(at[0], at[2]) - 0.7, at[1] - 0.24) }
+    for i in 0..gears.len() {
+        let far = gears[i].far(at)
+        if far < closest.far { closest = .{ far, part: i } }
+    }
+    closest
+}
+
+// Earth: a cliff with crystals, which are part 1.
+
+@derive(Copy)
+priv struct Crystal { foot: [f64; 3], up: [f64; 3], radius: f64, high: f64 }
+
+priv fn crystals() -> Vec<Crystal> {
+    // Where each is, how thick it is, and how much it leans to the side.
+    let list: [[f64; 4]; 7] = [
+        [0.16, 0.86, 0.15, 0.35], [-0.08, 0.9, 0.085, -0.5], [-0.72, 0.48, 0.11, -0.4], [0.6, 0.6, 0.085, 0.9]
+        [-0.7, -0.45, 0.12, 0.0], [0.15, -0.84, 0.11, 0.0], [0.75, -0.35, 0.08, 0.0]
+    ]
+    let all: Vec<Crystal> = []
+    for it in list {
+        let l = std.f64.hypot(it[0], it[1])
+        let up: [f64; 3] = [it[0] / l * 0.42 + 0.12 * it[3], 0.9, it[1] / l * 0.42]
+        let size = length(up)
+        up = [up[0] / size, up[1] / size, up[2] / size]
+        all.push(.{ foot: [it[0] * 0.94, 0.3, it[1] * 0.94], up, radius: it[2], high: 0.16 + it[2] * 0.9 })
+    }
+    all
+}
+
+/// Has six sides and a point.
+priv fn Crystal.far(crystal: Crystal, at: [f64; 3]) -> f64 {
+    let Crystal { foot, up, radius, high } = crystal
+    let q = minus(at, foot)
+    let h = dot(q, up)
+    let l = std.f64.hypot(up[1], up[0])
+    let right: [f64; 3] = [up[1] / l, -up[0] / l, 0.0]
+    let u = dot(q, right)
+    let v = dot(q, cross(up, right))
+    let far = -9.0
+    for i in 0..6 {
+        let a = i.to_f64() * std.f64.PI / 3.0
+        let side = u * cos(a) + v * sin(a)
+        far = max(far, max(side - radius * 0.85, (side + (h - high + radius * 0.35) * 0.75) * 0.8 - radius * 0.55))
+    }
+    max(far, -h - 0.25)
+}
+
+/// How far the cliff is from the middle.
+priv fn cliff(a: f64, y: f64) -> f64 {
+    let (x, z) = (sin(a), cos(a))
+    0.93 + 0.05 * noise(x * 2.4, 3.0, z * 2.4) + 0.075 * (abs(noise(x * 9.0, 1.0 + y * 0.8, z * 9.0)) - 0.25)
+        + 0.03 * noise(x * 22.0, y * 2.0, z * 22.0) - (y - 0.15) * 0.36
+}
+
+priv fn earth(crystals: Vec<Crystal>, at: [f64; 3]) -> Surface {
+    let (x, y, z) = (at[0], at[1], at[2])
+    let r = std.f64.hypot(x, z)
+    let top = (y - 0.52 - 0.035 * rough(x * 4.0, 1.0, z * 4.0) + 0.05 * step(0.5, 0.95, r)) * 0.8
+    let closest = Surface { far: both((r - cliff(std.f64.atan2(x, z), y)) * 0.62, top, 0.07) }
+    for it in crystals {
+        let far = it.far(at)
+        if far < closest.far { closest = .{ far, part: 1 } }
+    }
+    closest
+}
+
+// Life: four rings of leaves.
+
+@derive(Copy)
+priv struct Leaf { angle: f64, tip: f64, long: f64, wide: f64, turned: f64, ring: f64, number: f64 }
+
+priv fn leaves() -> Vec<Leaf> {
+    // How far the tips are from the middle, how many there are, and how long and wide.
+    let rings: [[f64; 4]; 4] = [[1.13, 13.0, 0.52, 0.17], [0.92, 12.0, 0.5, 0.165], [0.68, 10.0, 0.46, 0.16], [0.42, 7.0, 0.44, 0.15]]
+    let all: Vec<Leaf> = []
+    for at in 0..rings.len() {
+        let ring = at.to_f64()
+        let count = rings[at][1]
+        for number in 0..count.to_u64() {
+            let i = number.to_f64()
+            all.push(.{
+                angle: (i + ring * 0.5 + 0.4 * random(i, ring, 3.0)) * TURN / count
+                tip: rings[at][0] - 0.07 * random(i, ring, 5.0)
+                long: rings[at][2]
+                wide: rings[at][3] * (0.85 + 0.35 * random(i, ring, 6.0))
+                turned: (random(i, ring, 9.0) - 0.5) * 1.3
+                ring
+                number: i
+            })
+        }
+    }
+    all
+}
+
+/// The leaf that's on top at a place, and how much of a vein is there.
+@derive(Copy)
+priv struct LeafSpot { high: f64 = 0.0, vein: f64 = 0.0, ring: f64 = 0.0, number: f64 = 0.0 }
+
+priv fn leaf_at(leaves: Vec<Leaf>, at: [f64; 3]) -> LeafSpot {
+    // As if the leaves lie flat.
+    let r = max(std.f64.hypot(at[0], at[2]), 0.0001)
+    let q = 1.15 * (1.0 - std.f64.atan2(max(at[1] - 0.13, 0.0) / 0.45, r) / (std.f64.PI / 2.0))
+    let (x, z) = (at[0] / r * q, at[2] / r * q)
+    let top = LeafSpot {}
+    for leaf in leaves {
+        let (sin_out, cos_out) = (sin(leaf.angle), cos(leaf.angle))
+        let (dx, dz) = (x - sin_out * leaf.tip, z - cos_out * leaf.tip)
+        let (c, s) = (cos(leaf.turned), sin(leaf.turned))
+        let (along_x, along_z) = (sin_out * c + cos_out * s, cos_out * c - sin_out * s)
+        let u = -(dx * along_x + dz * along_z) / leaf.long
+        if u < 0.0 || u > 1.0 { continue }
+        let v = abs(dx * along_z - dz * along_x)
+        if v > leaf.wide * min(1.0, std.f64.pow(u * 1.9, 0.8)) * min(1.0, std.f64.pow((1.0 - u) * 3.0, 0.6)) { continue }
+        let vein = max(bump(v / 0.011), 0.7 * bump(from_middle(u * 6.0 - v * 14.0) / 0.12))
+        let high = 0.02 + leaf.ring * 0.01 + (1.0 - u) * 0.05 * (1.0 - 0.5 * (v / leaf.wide)) + 0.006 * random(leaf.number, leaf.ring, 1.0)
+            - 0.012 * vein
+        if high > top.high { top = .{ high, vein, ring: leaf.ring, number: leaf.number } }
+    }
+    top
+}
+
+priv fn life(leaves: Vec<Leaf>, at: [f64; 3]) -> Surface {
+    let far = egg([at[0], max(at[1], 0.13), at[2]], [0.0, 0.13, 0.0], [0.95, 0.43, 0.95])
+    if abs(far) < 0.15 { far -= leaf_at(leaves, at).high }
+    Surface { far: far * 0.6 }
+}
+
+// Undead: a skull, which is part 1, in front of rocks.
+
+priv fn rocks() -> Vec<Ball> {
+    let all: Vec<Ball> = []
+    for number in 0..26 {
+        let i = number.to_f64()
+        let a = 0.95 + i / 25.0 * (TURN - 1.9)
+        let (out, y) = if number % 2 == 1 { (0.56f64, 0.36f64) } else { (0.76f64, 0.22f64) }
+        all.push(.{ middle: [sin(a) * out, y, cos(a) * out], radius: 0.2 + 0.07 * random(i, 1.0, 4.0) })
+    }
+    all.push(.{ middle: [0.0, 0.2, -0.2], radius: 0.4 })
+    all
+}
+
+priv fn undead(balls: Vec<Ball>, at: [f64; 3]) -> Surface {
+    let (x, y, z) = (at[0], at[1], at[2])
+    let rock = 9.0
+    for it in balls { rock = min(rock, ball(at, it.middle, it.radius)) }
+    let bumps = if abs(rock) < 0.25 {
+        0.05 * (abs(noise(x * 8.0, y * 5.0, z * 8.0)) * 2.0 - 0.6) + 0.02 * noise(x * 19.0, y * 19.0, z * 19.0)
+    } else {
+        0.0
+    }
+    rock = max(rock * 0.85 - bumps, y - 0.6)
+    // Both sides are the same.
+    let side = abs(x)
+    let skull = egg(at, [0.0, 0.38, 0.2], [0.68, 0.36, 0.7])
+    skull = join(skull, egg(at, [0.0, 0.18, 0.52], [0.5, 0.26, 0.45]), 0.08)
+    skull = join(skull, egg([side, y, z], [0.46, 0.3, 0.55], [0.15, 0.1, 0.22]), 0.08)
+    skull = join(skull, egg([side, y - side * 0.12, z], [0.24, 0.57, 0.72], [0.24, 0.05, 0.12]), 0.07)
+    // The eyes, the nose and the teeth.
+    skull = both(skull, -egg([side, y - side * 0.25, z], [0.27, 0.38, 0.92], [0.175, 0.125, 0.3]), 0.03)
+    skull = both(skull, -egg([side, y, z], [0.04, 0.27, 0.98], [0.05, 0.075, 0.16]), 0.02)
+    if y < 0.24 && z > 0.5 && side < 0.36 { skull += 0.02 * bump(from_middle(x / 0.1) / 0.1) * step(0.24, 0.2, y) }
+    skull = both(skull, y - 0.7, 0.06)
+    if skull < rock { Surface { far: skull, part: 1 } } else { Surface { far: rock } }
+}
+
+// Magic: a cut stone, with a frame and signs on it that are part 1.
+
+priv struct Stone { planes: Vec<Plane>, edges: Vec<([f64; 3], [f64; 3])>, signs: Vec<Sign> }
+
+@derive(Copy)
+priv struct Plane { facing: [f64; 3], far: f64 }
+
+@derive(Copy)
+priv struct Sign { middle: [f64; 3], facing: [f64; 3], right: [f64; 3], up: [f64; 3], kind: u64 }
+
+priv fn ring(count: u64, radius: f64, y: f64, turned: f64) -> Vec<[f64; 3]> {
+    let all: Vec<[f64; 3]> = []
+    for i in 0..count {
+        let a = (i.to_f64() + turned) * 2.0 * std.f64.PI / count.to_f64()
+        all.push([sin(a) * radius, y, cos(a) * radius])
+    }
+    all
+}
+
+priv fn stone() -> Stone {
+    let low = ring(12, 0.985, SLAB, 0.5)
+    let middle = ring(12, 0.84, 0.4, 0.0)
+    let high = ring(6, 0.5, 0.575, 0.0)
+    let top: [f64; 3] = [0.0, 0.62, 0.0]
+    let triangles: Vec<[[f64; 3]; 3]> = []
+    for i in 0..12 {
+        triangles.push([low[(i + 11) % 12], low[i], middle[i]])
+        triangles.push([low[i], middle[(i + 1) % 12], middle[i]])
+    }
+    for i in 0..6 {
+        let (a, b) = (high[i], high[(i + 1) % 6])
+        let (c, d, e) = (middle[i * 2], middle[i * 2 + 1], middle[(i * 2 + 2) % 12])
+        triangles.push([c, d, a])
+        triangles.push([a, d, b])
+        triangles.push([d, e, b])
+        triangles.push([a, b, top])
+    }
+    let planes: Vec<Plane> = []
+    let edges: Vec<([f64; 3], [f64; 3])> = []
+    for it in triangles {
+        let facing = cross(minus(it[1], it[0]), minus(it[2], it[0]))
+        let is_inward = facing[1] + facing[0] * it[0][0] + facing[2] * it[0][2] < 0.0
+        let size = length(facing) * (if is_inward { -1.0 } else { 1.0 })
+        facing = [facing[0] / size, facing[1] / size, facing[2] / size]
+        planes.push(.{ facing, far: dot(facing, it[0]) })
+        for i in 0..3 {
+            let (a, b) = (it[i], it[(i + 1) % 3])
+            if !edges.any({ edge => edge.0 == a && edge.1 == b || edge.0 == b && edge.1 == a }) { edges.push((a, b)) }
+        }
+    }
+    // One on every second triangle of the lowest ring.
+    let signs: Vec<Sign> = []
+    for i in 0..12 {
+        let it = triangles[i * 2]
+        let facing = planes[i * 2].facing
+        let l = std.f64.hypot(facing[2], facing[0])
+        let right: [f64; 3] = [facing[2] / l, 0.0, -facing[0] / l]
+        signs.push(.{
+            middle: [(it[0][0] + it[1][0] + it[2][0]) / 3.0, (it[0][1] + it[1][1] + it[2][1]) / 3.0, (it[0][2] + it[1][2] + it[2][2]) / 3.0]
+            facing
+            right
+            up: cross(facing, right)
+            kind: i % 4
+        })
+    }
+    Stone { planes, edges, signs }
+}
+
+/// A ring, a star, a spiral or a moon.
+priv fn Sign.far(sign: Sign, u: f64, v: f64) -> f64 {
+    let r = std.f64.hypot(u, v)
+    match sign.kind {
+        0 => abs(r - 0.042) - 0.011
+        1 => max(std.f64.sqrt(abs(u)) + std.f64.sqrt(abs(v)) - 0.27, -1.0) * 0.12
+        2 => max(spiral(u, v, r, 0.024) - 0.0085, r - 0.06)
+        _ => max(r - 0.052, -(std.f64.hypot(u - 0.026, v - 0.008) - 0.043))
+    }
+}
+
+priv fn magic(stone: Stone, at: [f64; 3]) -> Surface {
+    let far = -9.0
+    for it in stone.planes { far = max(far, dot(it.facing, at) - it.far) }
+    let closest = Surface { far: far + 0.006 }
+    if abs(closest.far) >= 0.12 { return closest }
+    for it in stone.edges {
+        let edge = rod(at, it.0, it.1, 0.017)
+        if edge < closest.far { closest = .{ far: edge, part: 1 } }
+    }
+    for it in stone.signs {
+        let q = minus(at, it.middle)
+        if length(q) > 0.11 { continue }
+        let sign = max(it.far(dot(q, it.right), dot(q, it.up)), abs(dot(q, it.facing)) - 0.009)
+        if sign < closest.far { closest = .{ far: sign, part: 1 } }
+    }
+    closest
+}

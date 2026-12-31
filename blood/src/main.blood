@@ -1,0 +1,33 @@
+/// Starts the app: everything that it needs from the computer is chosen here.
+namespace skylauncher
+
+pub fn main() {
+    if std.os.target() is .Windows {
+        provide {
+            std.sys.Host, std.tasks.PoolTasks, std.sys.Threads.Live, std.os.Libc, std.Unsafe, ui.WindowHost,
+            skylauncher.assets.Embedded, skylauncher.windows.Kernel, skylauncher.windows.User, skylauncher.windows.Shell,
+            skylauncher.windows.Ole, skylauncher.windows.Com, skylauncher.windows.Registry, skylauncher.windows.Devices,
+            skylauncher.windows.Trust,
+        } {
+            provide { skylauncher.windows.WindowsSystem, skylauncher.windows.WindowsSocket } {
+                let backend = skylauncher.app.Backend.of_computer(std.os.cpu_count())
+                let downloads = skylauncher.paths.join(backend.folders.cache, "driver")
+                provide { skylauncher.windows.WindowsComputer(downloads) } { skylauncher.app.show(backend) }
+                skylauncher.app.Backend.close(move backend)
+            }
+        }
+        return
+    }
+    // Without the portal, which needs a driver that only Windows has.
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.sys.Threads.Live, std.os.Libc, ui.WindowHost, skylauncher.assets.Embedded,
+    } {
+        let home = std.sys.home_dir() ?? "."
+        let named = std.sys.Env.var("DOLPHIN_EMU_USERPATH")
+        provide { skylauncher.system.PlainSystem(home, named), skylauncher.driver.NoComputer, skylauncher.driver.NoSocket } {
+            let backend = skylauncher.app.Backend.of_computer(std.os.cpu_count())
+            skylauncher.app.show(backend)
+            skylauncher.app.Backend.close(move backend)
+        }
+    }
+}

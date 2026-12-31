@@ -1,0 +1,127 @@
+namespace skylauncher.windows
+
+/// Which method is which in `IFileDialog` and the objects it gives.
+priv const RELEASE: u64 = 2
+priv const SHOW: u64 = 3
+priv const SET_FILE_TYPES: u64 = 4
+priv const SET_OPTIONS: u64 = 9
+priv const GET_OPTIONS: u64 = 10
+priv const SET_FILE_NAME: u64 = 15
+priv const SET_TITLE: u64 = 17
+priv const GET_RESULT: u64 = 20
+priv const SET_DEFAULT_EXTENSION: u64 = 22
+priv const GET_RESULTS: u64 = 27
+priv const ITEM_PATH: u64 = 5
+priv const LIST_COUNT: u64 = 7
+priv const LIST_ITEM: u64 = 8
+
+/// Only real files, and one or several of them, or a folder.
+priv const REAL_FILES: u32 = 0x40
+priv const SEVERAL: u32 = 0x200
+priv const FOLDERS: u32 = 0x20
+priv const FILE_SYSTEM_PATH: u32 = 0x8005_8000
+/// What `SHOW` returns when the user closes the dialog.
+priv const CANCELLED: i32 = -2147023673
+
+/// COM, on this thread, for as long as the closure runs.
+pub fn with_com<R>(act: || -> R) -> R needs { Ole } {
+    let result = Ole.start(0, 0x6)
+    let answer = act()
+    // It isn't ours to stop if something else had started it differently.
+    if result >= 0 { Ole.stop() }
+    answer
+}
+
+/// Asks the user for files or a folder. Empty if they close the dialog.
+pub fn choose(question: skylauncher.system.Question, window: u64) -> Vec<str> needs { Kernel, Ole, Com } fails { skylauncher.Problem } {
+    let answer = with_com({ => ask(question, window) })
+    match answer {
+        .Ok(paths) => paths.clone()
+        .Err(code) => fail skylauncher.problem("Windows couldn't show the dialog: ${describe(code.to_u32())}")
+    }
+}
+
+priv fn ask(question: skylauncher.system.Question, window: u64) -> Result<Vec<str>, i32> needs { Kernel, Ole, Com } {
+    let dialog: u64 = 0
+    let is_new = question.wanted is .NewFile(_)
+    let result = if is_new {
+        Ole.create(
+            guid(0xC0B4_E2F3, 0xBA21, 0x4773, [0x8D, 0xBA, 0x33, 0x5E, 0xC9, 0x46, 0xEB, 0x8B]).view_of(), 0, 1,
+            guid(0x84BC_CD23, 0x5FDE, 0x4CDB, [0xAE, 0xA4, 0xAF, 0x64, 0xB8, 0x3D, 0x78, 0xAB]).view_of(), mut dialog,
+        )
+    } else {
+        Ole.create(
+            guid(0xDC1C_5A9C, 0xE88A, 0x4DDE, [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7]).view_of(), 0, 1,
+            guid(0xD57C_7288, 0xD4AD, 0x4768, [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60]).view_of(), mut dialog,
+        )
+    }
+    if result < 0 { return .Err(result) }
+    let answer = ask_with(dialog, question, window)
+    Com.call(method_of(dialog, RELEASE), dialog)
+    answer
+}
+
+priv fn ask_with(dialog: u64, question: skylauncher.system.Question, window: u64) -> Result<Vec<str>, i32> needs { Kernel, Ole, Com } {
+    Com.with_text(method_of(dialog, SET_TITLE), dialog, wide(question.title).view_of())
+    let options: u32 = 0
+    Com.get_number(method_of(dialog, GET_OPTIONS), dialog, mut options)
+    options |= REAL_FILES
+    match question.wanted {
+        .File => ()
+        .Files => options |= SEVERAL
+        .Folder => options |= FOLDERS
+        .NewFile(name) => {
+            Com.with_text(method_of(dialog, SET_FILE_NAME), dialog, wide(name).view_of())
+        }
+    }
+    Com.with_number(method_of(dialog, SET_OPTIONS), dialog, options)
+    if !question.extensions.is_empty() {
+        let kind = wide_bytes(question.kind)
+        let patterns = wide_bytes(std.text.join(["*.$it" for it in question.extensions], ";"))
+        let list: Vec<u8> = []
+        list.push_u64_le(address_of(kind))
+        list.push_u64_le(address_of(patterns))
+        Com.with_list(method_of(dialog, SET_FILE_TYPES), dialog, 1, list.view_of())
+        keep(kind)
+        keep(patterns)
+        // Added to a name that the user types without one.
+        if question.wanted is .NewFile(_) {
+            Com.with_text(method_of(dialog, SET_DEFAULT_EXTENSION), dialog, wide(question.extensions[0]).view_of())
+        }
+    }
+
+    let shown = Com.with_window(method_of(dialog, SHOW), dialog, window)
+    if shown == CANCELLED { return .Ok([]) }
+    if shown < 0 { return .Err(shown) }
+    let paths: Vec<str> = []
+    let found: u64 = 0
+    if question.wanted is .Files {
+        let result = Com.get_object(method_of(dialog, GET_RESULTS), dialog, mut found)
+        if result < 0 { return .Err(result) }
+        let count: u32 = 0
+        Com.get_number(method_of(found, LIST_COUNT), found, mut count)
+        for at in 0..count.to_u64() {
+            let item: u64 = 0
+            if Com.get_object_at(method_of(found, LIST_ITEM), found, at.to_u32(), mut item) >= 0 {
+                if path_of(item) is .Some(path) { paths.push(path.clone()) }
+            }
+        }
+        Com.call(method_of(found, RELEASE), found)
+    } else {
+        let result = Com.get_object(method_of(dialog, GET_RESULT), dialog, mut found)
+        if result < 0 { return .Err(result) }
+        if path_of(found) is .Some(path) { paths.push(path.clone()) }
+    }
+    .Ok(move paths)
+}
+
+/// The path of a file or folder that was chosen, and lets go of it.
+priv fn path_of(item: u64) -> Option<str> needs { Kernel, Ole, Com } {
+    let text: u64 = 0
+    let result = Com.get_object_at(method_of(item, ITEM_PATH), item, FILE_SYSTEM_PATH, mut text)
+    Com.call(method_of(item, RELEASE), item)
+    if result < 0 || text == 0 { return .None }
+    let path = text_at(text)
+    Ole.free(text)
+    .Some(path)
+}

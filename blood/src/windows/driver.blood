@@ -1,0 +1,288 @@
+namespace skylauncher.windows
+
+/// Where Windows lists usbip-win2 among the installed programs.
+priv const UNINSTALL_KEY: str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{199505b0-b93d-4521-a8c7-897818e0205a}_is1"
+/// The portal's USB IDs, as the driver's tool prints them.
+priv const USB_IDS: str = "1430:0150"
+
+/// The driver's tool normally answers in well under a second.
+priv const TOOL_TIMEOUT: u64 = 20_000
+priv const DOWNLOAD_TIMEOUT: u64 = 900_000
+priv const REMOVAL_TIMEOUT: u64 = 10_000
+/// How long the portal of a Skylauncher that just closed may take to disappear.
+priv const UNPLUG_TIMEOUT: u64 = 3_000
+
+/// Setting up the driver on this computer. `downloads` is where to keep the installer while
+/// it's needed.
+pub layer WindowsComputer(downloads: str): skylauncher.driver.Computer needs { Kernel, User, Shell, Ole, Registry, Devices, Trust, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    // There is a driver for ARM too, but it's another installer and it's untested.
+    fn is_supported() -> bool { std.os.host_cpu() is .X86_64 }
+    fn installed() -> Option<skylauncher.driver.Installed> {
+        if install_folder().is_none() { return .None }
+        let .Some(entry) = Key.open(.LocalMachine, UNINSTALL_KEY) else { return .None }
+        let version = entry.text("DisplayVersion") ?? ""
+        let uninstaller = entry.text("UninstallString")
+        let written_at = entry.written_at()
+        entry.close()
+        let .Some(command) = uninstaller else { return .None }
+        let .Some(recorded_at) = written_at else { return .None }
+        .Some(.{ version, uninstaller: program_in(command), recorded_at })
+    }
+    fn trouble() -> Option<skylauncher.driver.Trouble> {
+        match try tool(["port"]) {
+            .Ok(_) => .None
+            .Err(problem) => .Some(if is_locked() { .Locked } else { .Failed(problem.text) })
+        }
+    }
+    fn started_at() -> u64 { unix_time() - Kernel.milliseconds_running() / 1000 }
+    fn now() -> u64 { unix_time() }
+    fn download_installer() -> str fails { skylauncher.Problem } { download(downloads)? }
+    fn verify_installer(installer: str) -> skylauncher.driver.HeldFile fails { skylauncher.Problem } {
+        match try verify(installer) {
+            .Ok(handle) => skylauncher.driver.HeldFile { handle }
+            .Err(problem) => {
+                std.sys.Fs.remove(installer) ?? ()
+                fail problem
+            }
+        }
+    }
+    fn let_go(file: skylauncher.driver.HeldFile) { let _ = Kernel.close(file.handle) }
+    fn remove_installer(installer: str) { std.sys.Fs.remove(installer) ?? () }
+    fn start_elevated(program: str, arguments: str) -> skylauncher.driver.ElevatedProgram fails { skylauncher.driver.ElevationError } {
+        let own = windows_of([std.sys.Process.pid()])
+        .{ handle: start("runas", program, arguments, if own.is_empty() { 0 } else { own[0].handle }, true)? }
+    }
+    fn finish(program: skylauncher.driver.ElevatedProgram) -> u32 fails { skylauncher.driver.ElevationError } { finish(program.handle)? }
+    fn wait_until_removed() -> bool {
+        let until = std.sys.Clock.now() + REMOVAL_TIMEOUT * 1_000_000
+        loop {
+            let .Some(entry) = Key.open(.LocalMachine, UNINSTALL_KEY) else { return true }
+            entry.close()
+            if std.sys.Clock.now() > until { return false }
+            std.sys.Clock.sleep(std.time.millis(200))
+        }
+    }
+    fn restart() fails { skylauncher.Problem } { restart()? }
+}
+
+/// Plugs the portal in with the driver's tool. What it returns is the virtual USB port,
+/// which is empty if the driver is locked: then only administrators can find that out.
+pub layer WindowsSocket: skylauncher.portal.Socket needs { Kernel, Shell, Ole, Registry, Devices, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    fn plug_in(port: u16, window: Option<u64>) -> str fails { skylauncher.Problem } {
+        let arguments: Vec<str> = ["--tcp-port", "$port", "attach", "--remote", "127.0.0.1", "--bus-id", "1-1", "--once", "--terse"]
+        if is_locked() {
+            let .Some(owner) = window else { fail skylauncher.problem("Windows has to ask for permission to plug in the portal.") }
+            // Only this one command runs as administrator. The driver keeps the connection
+            // after it ends, and none of the arguments need quotes.
+            plugged_in_as_administrator(try run_elevated(usbip()?, std.text.join(arguments, " "), owner))?
+            return ""
+        }
+        let until = std.sys.Clock.now() + UNPLUG_TIMEOUT * 1_000_000
+        while std.text.contains(tool(["port"])?, USB_IDS) {
+            if std.sys.Clock.now() > until {
+                fail skylauncher.problem("Another Skylauncher portal is already plugged in. Close any other Skylauncher window, then try again.")
+            }
+            std.sys.Clock.sleep(std.time.millis(200))
+        }
+        tool(arguments)?
+    }
+    fn unplug(plugged: str) {
+        // Without this, or if it fails, closing the connection unplugs the portal anyway.
+        if !plugged.is_empty() { let _ = try tool(["detach", "--port", plugged.clone()]) }
+    }
+}
+
+priv fn run_elevated(program: str, arguments: str, window: u64) -> u32 needs { Kernel, Shell, Ole, std.sys.Clock } fails { skylauncher.driver.ElevationError } {
+    finish(start("runas", program, arguments, window, false)?)?
+}
+
+priv fn plugged_in_as_administrator(result: Result<u32, skylauncher.driver.ElevationError>) fails { skylauncher.Problem } {
+    match result {
+        .Ok(0) => ()
+        // What it printed can't be read across the permission prompt.
+        .Ok(code) => fail skylauncher.problem("The portal's driver couldn't plug in the portal (exit code: $code). Try again.")
+        .Err(.Refused) => fail skylauncher.problem("Plugging in was cancelled at the Windows permission prompt. The portal is still unplugged.")
+        .Err(.Failed(reason)) => fail skylauncher.problem("The portal's driver couldn't be used: $reason")
+    }
+}
+
+priv fn unix_time() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+
+/// Whether only administrators may use the driver. Some programs set it up that way for
+/// themselves, and their lock is left alone.
+priv fn is_locked() -> bool needs { Kernel, Devices } {
+    let .Some(interface) = driver_interface() else { return false }
+    // Opened the way the driver's tool does it. The tool only says what went wrong in the
+    // user's language.
+    let driver = Kernel.create_file(wide(interface).view_of(), 0xC000_0000, 7, 0, 3, 0, 0)
+    if driver == NO_HANDLE { return Kernel.last_error() == 5 }
+    Kernel.close(driver)
+    false
+}
+
+/// The path that opens the driver, if it's running.
+priv fn driver_interface() -> Option<str> needs { Devices } {
+    // `vhci::GUID_DEVINTERFACE_USB_HOST_CONTROLLER` in its source.
+    let interface = guid(0xB403_0C06, 0xDC5F, 0x4FCC, [0x87, 0xEB, 0xE5, 0x51, 0x5A, 0x09, 0x35, 0xC0])
+    let size: u32 = 0
+    if Devices.list_size(mut size, interface.view_of(), 0, 0) != 0 || size == 0 { return .None }
+    let paths = Vec.filled<u16>(size.to_u64(), 0)
+    if Devices.list(interface.view_of(), 0, mut paths.view_of_mut(), size, 0) != 0 { return .None }
+    // Each path ends in zero, and an empty one ends the list.
+    let first = narrow(paths)
+    if first.is_empty() { .None } else { .Some(first) }
+}
+
+priv fn install_folder() -> Option<str> needs { Registry, std.sys.Fs } {
+    let .Some(entry) = Key.open(.LocalMachine, UNINSTALL_KEY) else { return .None }
+    let location = entry.text("InstallLocation")
+    entry.close()
+    let .Some(folder) = location else { return .None }
+    if skylauncher.paths.is_file(skylauncher.paths.join(folder, "usbip.exe")) { .Some(folder) } else { .None }
+}
+
+/// The driver's command-line tool.
+priv fn usbip() -> str needs { Registry, std.sys.Fs } fails { skylauncher.Problem } {
+    let .Some(folder) = install_folder() else { fail skylauncher.problem("The portal's driver isn't installed.") }
+    skylauncher.paths.join(folder, "usbip.exe")
+}
+
+/// Runs the driver's command-line tool and returns what it printed.
+priv fn tool(arguments: Vec<str>) -> str needs { Registry, std.sys.Fs, std.sys.Process } fails { skylauncher.Problem } {
+    let program = usbip()?
+    let ran = skylauncher.system.run(program, arguments, TOOL_TIMEOUT) catch {
+        error => fail skylauncher.problem("The portal's driver couldn't be used: ${explain(error)}")
+    }
+    answer(ran)?
+}
+
+/// What the driver's tool printed, or why it failed.
+priv fn answer(ran: skylauncher.system.Ran) -> str fails { skylauncher.Problem } {
+    if ran.code == 0 { return ran.output.clone() }
+    // Windows ends a program that can't start without printing anything, so the exit code
+    // may be the only clue.
+    let details = std.text.trim("${ran.errors} ${ran.output}")
+    if details.is_empty() { fail skylauncher.problem("The portal's driver failed (exit code: ${ran.code}).") }
+    fail skylauncher.problem("The portal's driver reported a problem (exit code: ${ran.code}): $details")
+}
+
+priv fn explain(error: std.sys.IoError) -> str {
+    if error.kind is .TimedOut { "it didn't respond" } else { skylauncher.reason(error) }
+}
+
+/// The program in a command line such as `"C:\Folder\unins000.exe" /LOG`.
+priv fn program_in(command_line: str) -> str {
+    let trimmed = std.text.trim(command_line)
+    if !trimmed.starts_with("\"") { return trimmed }
+    let quoted = trimmed[1..trimmed.len()].clone()
+    quoted[0..std.text.find(quoted, "\"") ?? quoted.len()].clone()
+}
+
+priv fn download(folder: str) -> str needs { Kernel, Trust, std.sys.Fs, std.sys.Process } fails { skylauncher.Problem } {
+    let installer = skylauncher.paths.join(folder, skylauncher.driver.INSTALLER_NAME)
+    // Still here if the user said no to the permission prompt last time.
+    if open_held(installer) is .Some(file) {
+        let is_ours = hash_of(file) == .Some(skylauncher.driver.INSTALLER_SHA256)
+        Kernel.close(file)
+        if is_ours { return installer }
+    }
+    let start = "The driver couldn't be downloaded:"
+    std.sys.Fs.make_dir_all(folder) catch { error => fail skylauncher.problem("$start ${skylauncher.reason(error)}") }
+    // Every supported version of Windows comes with curl.
+    let ran = skylauncher.system.run(system_program("curl.exe"), [
+        "--fail", "--location", "--silent", "--show-error", "--proto", "=https", "--connect-timeout", "20",
+        "--output", installer.clone(), skylauncher.driver.INSTALLER_URL,
+    ], DOWNLOAD_TIMEOUT) catch { error => fail skylauncher.problem("$start ${explain(error)}") }
+    if ran.code != 0 {
+        std.sys.Fs.remove(installer) ?? ()
+        fail skylauncher.problem("$start ${ran.errors}. Check your internet connection, then try again.")
+    }
+    installer
+}
+
+/// Checks the installer, and returns it opened so that it stays the same until it's closed.
+priv fn verify(installer: str) -> u64 needs { Kernel, Trust } fails { skylauncher.Problem } {
+    let .Some(file) = open_held(installer) else {
+        fail skylauncher.problem("The driver's installer couldn't be checked: ${describe(Kernel.last_error())}")
+    }
+    let problem = trouble_with(installer, file)
+    if problem is .Some(text) {
+        Kernel.close(file)
+        fail skylauncher.problem(text)
+    }
+    file
+}
+
+priv fn trouble_with(installer: str, file: u64) -> Option<str> needs { Kernel, Trust } {
+    let .Some(hash) = hash_of(file) else {
+        return .Some("The driver's installer couldn't be checked: ${describe(Kernel.last_error())}")
+    }
+    if hash != skylauncher.driver.INSTALLER_SHA256 {
+        return .Some("The downloaded installer isn't the one Skylauncher expects, so it wasn't run. Try again.")
+    }
+    let code = signature_trouble(installer, file)
+    if code == 0 { return .None }
+    .Some("Windows couldn't confirm the signature on the driver's installer (0x${hex(code)}), so it wasn't run. Check your internet connection, then try again.")
+}
+
+/// Opens a file so that nothing can change, replace or delete it until it's closed.
+priv fn open_held(path: str) -> Option<u64> needs { Kernel } {
+    let file = Kernel.create_file(wide(path).view_of(), 0x8000_0000, 1, 0, 3, 0x80, 0)
+    if file == NO_HANDLE { .None } else { .Some(file) }
+}
+
+/// The SHA-256 hash of an open file, from Windows' own cryptography.
+priv fn hash_of(file: u64) -> Option<str> needs { Kernel, Trust } {
+    let content: Vec<u8> = []
+    let part = Vec.zeroed_u8(1 << 20)
+    loop {
+        let size: u32 = 0
+        if Kernel.read_file(file, mut part.view_of_mut(), 1 << 20, mut size, 0) == 0 { return .None }
+        if size == 0 { break }
+        content.push_bytes(part.view_range(0, size.to_u64()))
+    }
+    let hash = Vec.zeroed_u8(32)
+    // 0x41 stands for SHA-256.
+    if Trust.hash(0x41, 0, 0, content.view_of(), content.len().to_u32(), mut hash.view_of_mut(), 32) != 0 { return .None }
+    .Some(std.enc.hex_str(hash))
+}
+
+/// Checks a file's signature and that none of its certificates were revoked. Returns the
+/// Windows error code, or 0.
+priv fn signature_trouble(path: str, file: u64) -> i32 needs { Kernel, Trust } {
+    let name = wide_bytes(path)
+    // `WINTRUST_FILE_INFO`.
+    let info: Vec<u8> = []
+    info.push_u64_le(32)
+    info.push_u64_le(address_of(name))
+    info.push_u64_le(file)
+    info.push_u64_le(0)
+    // `WINTRUST_DATA`: no dialogs, the whole chain of certificates, and a file.
+    let data: Vec<u8> = []
+    data.push_u64_le(88)
+    data.push_u64_le(0)
+    data.push_u64_le(0)
+    data.push_u32_le(2)
+    data.push_u32_le(1)
+    data.push_u64_le(1)
+    data.push_u64_le(address_of(info))
+    data.push_u32_le(1)
+    data.resize_u8(88, 0)
+    // `WINTRUST_ACTION_GENERIC_VERIFY_V2`.
+    let action = guid(0x00AA_C56B, 0xCD44, 0x11D0, [0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE])
+    let result = Trust.verify(0, mut action.view_of_mut(), mut data.view_of_mut())
+    // Lets go of what it kept from checking.
+    data[48] = 2
+    Trust.verify(0, mut action.view_of_mut(), mut data.view_of_mut())
+    keep(name)
+    keep(info)
+    result
+}
+
+/// Restarts the PC.
+pub fn restart() needs { Kernel, std.sys.Process } fails { skylauncher.Problem } {
+    // Without a delay, Windows lets programs with unsaved work hold up the restart.
+    let ran = try skylauncher.system.run(system_program("shutdown.exe"), ["/r", "/t", "0"], TOOL_TIMEOUT)
+    if ran is .Ok(done) && done.code == 0 { return }
+    fail skylauncher.problem("Windows couldn't be restarted. Restart it from the Start menu.")
+}

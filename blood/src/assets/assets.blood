@@ -1,0 +1,55 @@
+/// The pictures and 3D models that are part of the program.
+namespace skylauncher.assets
+
+/// The files in assets.c. The numbers are the same there.
+pub shareable extern service Embedded {
+    fn size(index: u32) -> std.ffi.CSize = "skylauncher_asset_size"
+    fn copy_to(index: u32, mut out: [u8]) = "skylauncher_asset_copy"
+}
+
+/// The portal from Spyro's Adventure in 3D.
+pub const PORTAL: u32 = 0
+priv const COUNT: u32 = 20
+
+/// What figures of an element stand on.
+pub fn base(element: skylauncher.models.Element) -> u32 {
+    match element {
+        .Air => 1
+        .Earth => 2
+        .Fire => 3
+        .Life => 4
+        .Magic => 5
+        .Tech => 6
+        .Undead => 7
+        .Water => 8
+    }
+}
+
+/// The cover of a game, by its ID.
+pub fn cover(game: str) -> Option<u32> {
+    match game {
+        "SSP" => .Some(9)
+        "SKY" => .Some(10)
+        "SVX" => .Some(11)
+        "SK8" => .Some(12)
+        "SKN" => .Some(13)
+        _ => .None
+    }
+}
+
+/// The portals that there's only a picture of.
+@derive(Copy, Eq, Show, Hash)
+pub enum PortalLook { SwapForce, TrapTeam, SuperChargers }
+
+/// A picture of a portal, or of only its light, which goes on top.
+pub fn portal(look: PortalLook, light: bool) -> u32 {
+    let first: u32 = match look { .SwapForce => 14, .TrapTeam => 16, .SuperChargers => 18 }
+    if light { first + 1 } else { first }
+}
+
+pub fn read(index: u32) -> Vec<u8> needs { Embedded } {
+    assert index < COUNT
+    let bytes = Vec.zeroed_u8(Embedded.size(index).to_u64())
+    Embedded.copy_to(index, mut bytes.view_of_mut())
+    bytes
+}

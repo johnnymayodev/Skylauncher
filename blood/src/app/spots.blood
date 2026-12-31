@@ -1,0 +1,40 @@
+namespace skylauncher.app
+
+/// The IDs that `ui` gives to what's drawn, which are made of the keys on the way there. Each
+/// is where the drawing code puts it, and the tests check that it's still there.
+priv fn root() -> ui.Id { ui.Id.root().child("root") }
+priv fn main_part() -> ui.Id { root().child("app").child("main") }
+priv fn portal_part(side: str) -> ui.Id { main_part().child("portal").child(side) }
+pub fn stage_box() -> ui.Id { portal_part("left").child("body").child("stage") }
+priv fn in_dialog() -> ui.Id { root().child("dialog").child("center").child("middle").child("panel") }
+pub fn question_box() -> ui.Id { root().child("question").child("panel") }
+pub fn menu_box() -> ui.Id { root().child("menu").child("panel") }
+
+/// The parts of the window that scroll.
+pub fn scrolling() -> Vec<ui.Id> {
+    [main_part(), portal_part("left"), portal_part("right").child("cards"), in_dialog().child("catalog")]
+}
+
+/// Where a spot can be. It depends on the screen and on how wide the window is.
+pub fn Spot.ids(spot: Spot) -> Vec<ui.Id> {
+    let figures = portal_part("right")
+    match spot {
+        .Games => [main_part().child("settings").child("games").child("rows").child("row").index(0)]
+        .SearchBox => [figures.child("find").index(0).child("box").child("search")]
+        .AddFigures => [figures.child("head").child("add"), figures.child("start").index(0).child("add")]
+        .CollectionMenu => [figures.child("head").child("more")]
+        .Card(path) => [figures.child("cards").child("grid").child(path).child("card")]
+        .CardMenu(path) => [figures.child("cards").child("grid").child(path).child("over").child("more")]
+        .Stage => [stage_box().child("view")]
+        .OnBoard(slot) => [stage_box().child("board").child("figure").index(slot).child("at").child("button")]
+        .QuestionSwap => [question_box().child("buttons").child("swap")]
+        .CatalogSearch => [in_dialog().child("find").index(0).child("box").child("search")]
+        .CancelRemoval | .CancelDriverRemoval => [in_dialog().child("buttons").child("cancel")]
+        .RemoveDriver => [
+            main_part().child("settings").child("driver").child("rows").child("row").index(0).child("across").child("beside").child("control").index(0).child("remove")
+            main_part().child("settings").child("driver").child("rows").child("row").index(0).child("across").child("about").child("control").index(0).child("remove")
+            main_part().child("setup").child("panel").child("actions").index(0).child("remove")
+            main_part().child("setup").child("panel").child("actions").index(1).child("remove")
+        ]
+    }
+}

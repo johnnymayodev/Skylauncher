@@ -1,0 +1,46 @@
+namespace skylauncher.bases
+
+/// Makes the base of one element: `blood run --release skylauncher.bases.main -- fire`.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let arguments = std.os.args()
+        for element in skylauncher.models.ELEMENTS {
+            let name = element.name().lower()
+            if arguments.len() != 1 || arguments[0] != name { continue }
+            let parts = make(Sculpture.of(element))
+            let file = save(parts)
+            let path = "src/assets/bases/${name}.glb"
+            if (try std.sys.Fs.write(path, file)) is .Err(error) {
+                std.sys.Stdio.eprintln("Couldn't write ${path}: ${skylauncher.reason(error)}")
+                return 1
+            }
+            for part in parts { std.sys.Stdio.eprintln("${part.places.len()} corners, ${part.triangles.len()} triangles") }
+            return 0
+        }
+        std.sys.Stdio.eprintln("Name one of the elements, such as fire.")
+        2
+    }
+}
+
+/// The mound and the plastic under it.
+priv fn make(sculpture: Sculpture) -> [Mesh; 2] {
+    let mound = mesh({ at => sculpture.mound(at).far })
+    mound.settle({ at => sculpture.mound(at).far })
+    for i in 0..mound.places.len() { mound.colors.push(color(sculpture, mound.places[i], mound.facings[i])) }
+    let plastic = mesh({ at => sculpture.plastic(at) })
+    plastic.settle({ at => sculpture.plastic(at) })
+    plastic.colors = Vec.filled(plastic.places.len(), [1.0, 1.0, 1.0, 1.0])
+    [mound.simplify(26000), plastic.simplify(1500)]
+}
+
+priv fn color(sculpture: Sculpture, at: [f64; 3], facing: [f64; 3]) -> [f64; 4] {
+    let open = clamp(beyond(sculpture, at, facing, 0.03) / 0.03 * 0.5 + beyond(sculpture, at, facing, 0.09) / 0.09 * 0.5, 0.0, 1.0)
+    let edge = clamp(max(0.8 + beyond(sculpture, at, facing, -0.03) / 0.03, 0.0) * 1.6, 0.0, 1.0)
+    let color = sculpture.paint(.{ at, part: sculpture.mound(at).part, open, edge })
+    [clamp(color[0], 0.0, 1.0), clamp(color[1], 0.0, 1.0), clamp(color[2], 0.0, 1.0), clamp(color[3], 0.0, 1.0)]
+}
+
+/// How far the surface is from a place a little above or below it.
+priv fn beyond(sculpture: Sculpture, at: [f64; 3], facing: [f64; 3], far: f64) -> f64 {
+    sculpture.mound(minus(at, times(facing, -far))).far
+}

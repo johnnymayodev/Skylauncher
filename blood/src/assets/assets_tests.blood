@@ -1,0 +1,22 @@
+namespace skylauncher.assets
+
+test "every file is in the program and is the right one" {
+    provide { std.sys.Host, Embedded } {
+        let names: Vec<str> = ["portals/spyros-adventure.glb"]
+        for element in ["air", "earth", "fire", "life", "magic", "tech", "undead", "water"] { names.push("bases/${element}.glb") }
+        for cover in ["spyros-adventure", "giants", "swap-force", "trap-team", "superchargers"] { names.push("covers/${cover}.jpg") }
+        for portal in ["swap-force", "trap-team", "superchargers"] {
+            names.push("portals/${portal}.webp")
+            names.push("portals/${portal}-light.webp")
+        }
+        assert names.len() == COUNT.to_u64()
+        for i in 0..names.len() {
+            assert read(i.to_u32()) == std.sys.Fs.read("src/assets/${names[i]}")?
+        }
+    }
+}
+
+test "every game has a cover" {
+    for game in skylauncher.games.all() { assert cover(game.id) is .Some(_) }
+    assert cover("GALE01") is .None
+}

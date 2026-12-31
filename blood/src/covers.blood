@@ -1,0 +1,85 @@
+/// Pictures that the user chose as covers for games, instead of the ones in the app.
+namespace skylauncher.covers
+
+/// Far more than any cover needs. The whole picture is held in memory.
+priv const MAX_SIZE: u64 = 20 * 1024 * 1024
+
+/// What the app can show, and what users can choose.
+pub const EXTENSIONS: [str; 4] = ["png", "jpg", "jpeg", "webp"]
+
+/// The folder with copies of the user's pictures.
+pub struct OwnCovers {
+    pub folder: str
+}
+
+pub struct Cover {
+    /// The game it's for.
+    pub game: str
+    /// The picture's file.
+    pub picture: Vec<u8>
+}
+
+/// A game keeps its usual cover if the user's can't be read.
+pub fn OwnCovers.all(covers: OwnCovers) -> Vec<Cover> needs { std.sys.Fs } {
+    let found: Vec<Cover> = []
+    for game in skylauncher.games.all() {
+        let picture = try { read(skylauncher.paths.join(covers.folder, game.id))? } catch {
+            skylauncher.Problem { .. } => continue
+        }
+        if is_picture(picture) { found.push(Cover { game: game.id.clone(), picture: move picture }) }
+    }
+    found
+}
+
+/// Copies the user's picture, so that it doesn't matter what happens to the original.
+pub fn OwnCovers.choose(covers: OwnCovers, id: str, path: str) -> Vec<u8> needs { std.sys.Fs } fails { skylauncher.Problem } {
+    check_known(id)?
+    let picture = read(path)?
+    if !is_picture(picture) {
+        fail skylauncher.problem("That's not a picture Skylauncher can use. Choose a PNG, JPEG or WebP.")
+    }
+    save(skylauncher.paths.join(covers.folder, id), picture) catch {
+        error => fail skylauncher.problem("The cover couldn't be saved: ${skylauncher.reason(error)}")
+    }
+    picture
+}
+
+/// Goes back to the cover in the app.
+pub fn OwnCovers.reset(covers: OwnCovers, id: str) needs { std.sys.Fs } fails { skylauncher.Problem } {
+    check_known(id)?
+    match try std.sys.Fs.remove(skylauncher.paths.join(covers.folder, id)) {
+        .Ok(()) | .Err(std.sys.IoError { kind: .NotFound, .. }) => ()
+        .Err(error) => fail skylauncher.problem("Your cover couldn't be removed: ${skylauncher.reason(error)}")
+    }
+}
+
+priv fn check_known(id: str) fails { skylauncher.Problem } {
+    if !skylauncher.games.is_known(id) { fail skylauncher.problem("Skylauncher doesn't know that game.") }
+}
+
+priv fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let size = skylauncher.files.size(path) catch {
+        error => fail skylauncher.problem("That picture can't be opened: ${skylauncher.reason(error)}")
+    }
+    if size > MAX_SIZE { fail skylauncher.problem("That picture is too big. Choose one under 20 MB.") }
+    std.sys.Fs.read(path) catch {
+        error => fail skylauncher.problem("That picture can't be opened: ${skylauncher.reason(error)}")
+    }
+}
+
+/// Goes by what's in the file, because its name can be wrong.
+priv fn is_picture(bytes: Vec<u8>) -> bool {
+    let png: [u8; 4] = [0x89, 'P', 'N', 'G']
+    let jpeg: [u8; 3] = [0xFF, 0xD8, 0xFF]
+    has(bytes, png, 0) || has(bytes, jpeg, 0) || has(bytes, std.bytes.of_str("RIFF"), 0) && has(bytes, std.bytes.of_str("WEBP"), 8)
+}
+
+priv fn has(bytes: Vec<u8>, part: [u8], at: u64) -> bool {
+    bytes.len() >= at + part.len && bytes.view_range(at, at + part.len) == part
+}
+
+priv fn save(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(skylauncher.paths.parent(path))?
+    // Writes beside the real file and swaps it in, so a crash can't leave half a picture.
+    std.sys.Fs.write_atomic(path, bytes.view_of())?
+}

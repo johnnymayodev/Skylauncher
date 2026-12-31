@@ -1,0 +1,66 @@
+/// The names of files and folders, as this computer writes them.
+namespace skylauncher.paths
+
+pub fn join(folder: str, name: str) -> str {
+    std.path.join_in(std.path.host_flavor(), folder, name)
+}
+
+/// The folder that something is in. Empty if the path doesn't say.
+pub fn parent(path: str) -> str {
+    std.path.parent_in(std.path.host_flavor(), path) ?? ""
+}
+
+pub fn file_name(path: str) -> str {
+    std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+}
+
+/// The file's name without its extension.
+pub fn stem(path: str) -> str {
+    let name = file_name(path)
+    let at = std.text.rfind(name, ".") ?? 0
+    if at == 0 { name } else { name[0..at].clone() }
+}
+
+/// Without the dot. Empty if there's none.
+pub fn extension(path: str) -> str {
+    let name = file_name(path)
+    let at = std.text.rfind(name, ".") ?? 0
+    if at == 0 { "" } else { name[at + 1..name.len()].clone() }
+}
+
+pub fn has_extension(path: str, wanted: str) -> bool {
+    std.text.eq_ignore_ascii_case(extension(path), wanted)
+}
+
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .File } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+/// Whether `path` is `folder` or something in it.
+pub fn is_inside(path: str, folder: str) -> bool {
+    path == folder || std.path.is_under_in(std.path.host_flavor(), path, folder)
+}
+
+/// The names that lead from `folder` to something in it.
+pub fn parts_between(folder: str, path: str) -> Vec<str> {
+    let flavor = std.path.host_flavor()
+    let rest = std.path.relative_in(flavor, folder, path)
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    let bytes = std.bytes.of_str(rest)
+    for at in 0..rest.len() + 1 {
+        if at == rest.len() || std.path.is_sep_in(flavor, bytes[at]) {
+            if at > from && rest[from..at] != "." { parts.push(rest[from..at].clone()) }
+            from = at + 1
+        }
+    }
+    parts
+}

@@ -1,0 +1,63 @@
+namespace skylauncher.driver
+
+@derive(Copy, Eq, Show)
+pub struct Changing {
+    pub change: Change
+    pub step: Step
+}
+
+/// Keeps track of a change under way, so that only one runs at a time and every part of
+/// the app sees it.
+pub struct DriverChange {
+    priv current: Shared<Mutex<Option<Changing>>>
+}
+
+pub fn DriverChange.new() -> DriverChange {
+    let current: Option<Changing> = .None
+    DriverChange { current: Shared.new_mutex(current) }
+}
+
+pub fn DriverChange.close(move changes: DriverChange) {
+    let DriverChange { current } = move changes
+    Shared.release_mutex(move current)
+}
+
+/// Another handle on the same change.
+pub fn DriverChange.share(changes: DriverChange) -> DriverChange {
+    DriverChange { current: changes.current.share() }
+}
+
+/// Keeps `DriverChange` up to date while the driver is installed or removed.
+pub layer ProgressOf(changes: DriverChange): Progress {
+    fn reached(step: Step) { changes.reach(step) }
+}
+
+pub fn DriverChange.status(changes: DriverChange) -> Option<DriverStatus> {
+    let now = changes.current.with_mutex { mut current => current }
+    if now is .Some(changing) {
+        .Some(.Changing { change: changing.change, step: changing.step })
+    } else {
+        .None
+    }
+}
+
+/// Marks a change as under way, unless another one already is.
+pub fn DriverChange.begin(changes: DriverChange, change: Change, step: Step) fails { skylauncher.Problem } {
+    let is_free = changes.current.with_mutex { mut current =>
+        let is_free = current.is_none()
+        if is_free { current = .Some(.{ change, step }) }
+        is_free
+    }
+    if !is_free { fail skylauncher.problem("The driver is already being changed.") }
+}
+
+pub fn DriverChange.reach(changes: DriverChange, step: Step) {
+    changes.current.with_mutex { mut current =>
+        if current is .Some(changing) { current = .Some(.{ change: changing.change, step }) }
+    }
+}
+
+/// Has to follow every `begin`, however the change ended.
+pub fn DriverChange.end(changes: DriverChange) {
+    changes.current.with_mutex { mut current => current = .None }
+}

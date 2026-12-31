@@ -1,0 +1,181 @@
+namespace skylauncher.app
+
+/// What a figure looks like.
+@derive(Eq)
+pub enum FigureLook {
+    /// It's not known yet.
+    Unknown
+    /// The whole figure, by the name of its picture.
+    Whole(str)
+    /// Its portrait from the game, by the character's number.
+    Portrait(u16)
+    /// There's no picture, so its initials have to do.
+    Initials
+}
+
+/// The whole figure if the user has made those, or else its portrait from the game.
+pub fn State.figure_look(s: State, character: Option<u16>, model: Option<skylauncher.models.Model>) -> FigureLook {
+    match s.models {
+        .None => if s.error(.Models) is .None { return .Unknown }
+        .Some(status) => if model is .Some(it) {
+            if status.pictures.contains(it.name()) { return .Whole(it.name()) }
+            // A version that has no picture of its own looks like the usual one here.
+            let usual = skylauncher.models.Model { character: it.character, colors: .Usual }
+            if status.pictures.contains(usual.name()) { return .Whole(usual.name()) }
+        }
+    }
+    let .Some(portraits) = s.portraits else { return .Unknown }
+    if character is .Some(number) && portraits.any({ it => it.character == number }) { return .Portrait(number) }
+    .Initials
+}
+
+/// The first letters of the first two words.
+pub fn initials(name: str) -> str {
+    let found = ""
+    let (words, is_in_word) = (0u64, false)
+    for (at, letter) in std.text.char_indices(name) {
+        let is_part = std.text.is_alphanumeric(letter)
+        if is_part && !is_in_word {
+            if words == 2 { break }
+            words += 1
+            std.text.push_scalar(mut found, std.text.scalar_at(name, at))
+        }
+        is_in_word = is_part
+    }
+    std.text.upper(found)
+}
+
+/// A picture on the graphics card.
+@derive(Copy)
+pub struct Uploaded { pub id: ui.ImageId, pub width: u64, pub height: u64 }
+
+/// A flat portal that's loaded, and the parts of it that light up.
+pub struct Board {
+    pub look: skylauncher.assets.PortalLook
+    pub light: Picture
+    /// The color that it was last lit with.
+    pub color: Option<[f32; 3]>
+}
+
+/// The names of the pictures of a flat portal: how it looks when it's off, and its light.
+pub fn board_name(look: skylauncher.assets.PortalLook) -> str {
+    match look {
+        .SwapForce => "portal/swap-force", .TrapTeam => "portal/trap-team", .SuperChargers => "portal/superchargers"
+    }
+}
+
+pub fn light_name(look: skylauncher.assets.PortalLook) -> str { "${board_name(look)}/light" }
+
+/// Has the flat portal loaded, and lights it in the color it has now.
+pub fn State.arrange_board(mut s: State) {
+    let .Some(look) = s.flat_portal() else { return }
+    if s.ask_once(board_name(look)) { s.look(.Background, .LoadPortalPicture(look)) }
+    let color = s.light()
+    for i in 0..s.pictures.boards.len() {
+        let board = s.pictures.boards[i]
+        if board.look != look || board.color is .Some(now) && now == color { continue }
+        s.arrived.push(sizes(light_name(look), .Some(board.lit(color))))
+        s.pictures.boards[i].color = .Some(color)
+    }
+}
+
+/// The pictures that the window can show, by their names in `Sizes`.
+pub struct Pictures {
+    priv uploaded: Map<str, Vec<Uploaded>>
+    pub boards: Vec<Board>
+}
+
+pub fn Pictures.new() -> Pictures { .{ uploaded: Map.new(), boards: [] } }
+
+/// The one that looks best at a width in pixels.
+pub fn Pictures.find(p: Pictures, name: str, pixels: f32) -> Option<Uploaded> {
+    let all = p.uploaded.get_view(name)?
+    let best: Option<Uploaded> = .None
+    // They go from big to small.
+    for one in all { if best is .None || one.width.to_f32() >= pixels { best = .Some(one) } }
+    best
+}
+
+/// Replaces the pictures with this name, and returns the old ones.
+pub fn Pictures.put(mut p: Pictures, name: str, move pictures: Vec<Uploaded>) -> Vec<Uploaded> {
+    let old: Vec<Uploaded> = []
+    if p.uploaded.get_view(name) is .Some(before) { for one in before { old.push(one) } }
+    p.uploaded.put(name.clone(), move pictures)
+    old
+}
+
+/// The game's own portal, if there's only a flat picture of that.
+pub fn State.flat_portal(s: State) -> Option<skylauncher.assets.PortalLook> {
+    match s.playing() ?? return .None {
+        "SVX" => .Some(.SwapForce)
+        "SK8" => .Some(.TrapTeam)
+        "SKN" => .Some(.SuperChargers)
+        _ => .None
+    }
+}
+
+/// The light's color, from 0 to 1. Games dim it in ways that would look off on a screen, so
+/// it's at full strength.
+pub fn State.light(s: State) -> [f32; 3] {
+    let color: [f32; 3] = match s.portal.light {
+        .Some(light) => [light.red.to_f32(), light.green.to_f32(), light.blue.to_f32()]
+        .None => if s.appearance.is_light { [20.0, 135.0, 255.0] } else { [69.0, 184.0, 255.0] }
+    }
+    let brightest = color[0].max(color[1]).max(color[2]).max(1.0)
+    [color[0] / brightest, color[1] / brightest, color[2] / brightest]
+}
+
+/// The lit parts of a flat portal in a color.
+pub fn Board.lit(board: Board, color: [f32; 3]) -> Picture {
+    let is_from_below = board.look is .SwapForce
+    let middle = whiter(color, if is_from_below { 0.6 } else { 0.2 })
+    let light = board.light
+    let pixels = Vec.with_capacity<u8>(light.pixels.len())
+    for y in 0..light.height {
+        for x in 0..light.width {
+            let at = (y * light.width + x) * 4
+            let opacity = light.pixels[at + 3]
+            // The light is under the figures there, so it's brightest in the middle.
+            let away = if is_from_below {
+                let across = ((x.to_f32() + 0.5) / light.width.to_f32() - 0.5) / 0.44
+                let down = ((y.to_f32() + 0.5) / light.height.to_f32() - 0.36) / 0.34
+                (across * across + down * down).sqrt().min(1.0)
+            } else {
+                0.0
+            }
+            let shows = opacity.to_f32() / 255.0
+            for part in 0..3 {
+                let shade = 1.0 - shows + shows * light.pixels[at + part].to_f32() / 255.0
+                pixels.push(((middle[part] + (color[part] - middle[part]) * away) * shade * 255.0 + 0.5).to_u8())
+            }
+            pixels.push(opacity)
+        }
+    }
+    .{ width: light.width, height: light.height, pixels: move pixels }
+}
+
+/// Mixes a color with white the way eyes see it, in Oklab.
+priv fn whiter(color: [f32; 3], white: f32) -> [f32; 3] {
+    let (r, g, b) = (to_linear(color[0]), to_linear(color[1]), to_linear(color[2]))
+    let l = std.f32.cbrt(0.41222147 * r + 0.53633254 * g + 0.051445995 * b)
+    let m = std.f32.cbrt(0.2119035 * r + 0.6806995 * g + 0.10739696 * b)
+    let s = std.f32.cbrt(0.08830246 * r + 0.28171884 * g + 0.6299787 * b)
+    let rest = 1.0 - white
+    let light = (0.21045426 * l + 0.7936178 * m - 0.004072047 * s) * rest + white
+    let a = (1.9779985 * l - 2.4285922 * m + 0.4505937 * s) * rest
+    let c = (0.025904037 * l + 0.78277177 * m - 0.80867577 * s) * rest
+    let (x, y, z) = (light + 0.39633778 * a + 0.21580376 * c, light - 0.105561346 * a - 0.06385417 * c, light - 0.08948418 * a - 1.2914855 * c)
+    let (long, middle, short) = (x * x * x, y * y * y, z * z * z)
+    [
+        to_screen(4.0767417 * long - 3.3077116 * middle + 0.23096994 * short)
+        to_screen(-1.268438 * long + 2.6097574 * middle - 0.34131938 * short)
+        to_screen(-0.0041960863 * long - 0.7034186 * middle + 1.7076147 * short)
+    ]
+}
+
+priv fn to_linear(part: f32) -> f32 { if part <= 0.04045 { part / 12.92 } else { std.f32.pow((part + 0.055) / 1.055, 2.4) } }
+
+priv fn to_screen(part: f32) -> f32 {
+    let shown = if part <= 0.0031308 { part * 12.92 } else { 1.055 * std.f32.pow(part, 1.0 / 2.4) - 0.055 }
+    shown.clamp(0.0, 1.0)
+}

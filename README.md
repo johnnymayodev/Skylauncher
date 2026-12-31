@@ -2,6 +2,8 @@
 
 Desktop app for Windows (primary), macOS and Linux. Built with Tauri 2, React, TypeScript and Vite.
 
+There's also an experimental version written in [Blood](https://github.com/anomalyco/blood), in [`blood/`](blood/README.md). It follows this one and is usually a little behind. Only this one is released.
+
 ## Setup
 
 Requires [Bun](https://bun.sh), Rust, and the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.

@@ -1,0 +1,41 @@
+namespace skylauncher.system
+
+/// How a console program ended.
+@derive(Eq, Show)
+pub struct Ran {
+    pub code: u32
+    pub output: str
+    pub errors: str
+}
+
+/// Runs a console program out of sight, and ends it if it takes longer than `milliseconds`.
+pub fn run(program: str, arguments: Vec<str>, milliseconds: u64) -> Ran needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(program)
+    command.args = arguments.clone()
+    let child = std.sys.spawn_io(command, out_of_sight(.Capture))?
+    let exit = try { child.wait_within(milliseconds * 1_000_000)? } catch {
+        error => {
+            child.abort()
+            fail error
+        }
+    }
+    let .Some(ended) = exit else {
+        child.abort()
+        fail std.sys.IoError { kind: .TimedOut, path: "" }
+    }
+    let output = child.close()?
+    Ran {
+        code: match ended {
+            .Code(code) => code.to_u32()
+            .Signal(number) => 128 + number.to_u32()
+            .Unknown => 1
+        }
+        output: std.text.trim(output.stdout)
+        errors: std.text.trim(output.stderr)
+    }
+}
+
+/// Without a console window, which Windows would show for a moment.
+pub fn out_of_sight(output: std.sys.Stream) -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions { stdin: .Null, stdout: output.clone(), stderr: output.clone(), own_group: false, reset_sigpipe: true, detached: true }
+}

@@ -1,0 +1,253 @@
+namespace skylauncher.portal
+
+/// Light can fade through many colors a second, so the app is told at most this often.
+priv const NEWS_INTERVAL: i64 = 100
+/// How often to check whether the game has gone quiet.
+priv const QUIET_CHECK: u64 = 1_000_000_000
+
+@derive(Eq, Show)
+pub struct PlacedFigure {
+    pub slot: u64
+    pub path: str
+    pub name: str
+    pub character: u16
+    /// Which picture it has, if one was made.
+    pub model: skylauncher.models.Model
+    /// What the real figure stands on, if that's known.
+    pub base: Option<skylauncher.models.Base>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Connection { Unplugged, Connecting, Connected }
+
+/// What the app shows about the portal.
+@derive(Eq, Show)
+pub struct PortalState {
+    pub connection: Connection = .Unplugged
+    /// Why it couldn't be plugged in, if that failed.
+    pub problem: Option<str> = .None
+    /// Whether a game is using it.
+    pub in_game: bool = false
+    /// The color the game has set, or `None` while it's dark.
+    pub light: Option<Light> = .None
+    pub figures: Vec<PlacedFigure> = []
+    pub save_error: Option<str> = .None
+}
+
+/// Plugs the portal into the computer, which is up to the driver.
+pub shareable service Socket {
+    /// Plugs in the portal that is offered on a local network port, and returns what
+    /// `unplug` needs. If Windows has to ask for permission, it does that in front of
+    /// `window`. Without one, this fails instead of surprising the user with a prompt.
+    fn plug_in(port: u16, window: Option<u64>) -> str fails { skylauncher.Problem };
+    fn unplug(plugged: str);
+}
+
+priv linear struct Plug {
+    plugged: str
+    server: Server
+}
+
+/// The Skylauncher portal: a Portal of Power made of software.
+///
+/// Games can't tell it from the real thing, because it's plugged in as a USB device.
+/// `Server` offers the device on this computer, and the driver plugs it into Windows.
+pub struct PortalService {
+    priv hub: Shared<Mutex<Hub>>
+    priv news: std.sync.Channel<()>
+    priv plug: Mutex<Vec<Plug>>
+}
+
+pub fn PortalService.new() -> PortalService {
+    PortalService {
+        hub: Shared.new_mutex(Hub.new()),
+        news: std.sync.Channel.new<()>(1),
+        plug: Mutex.new(Vec.new_linear<Plug>()),
+    }
+}
+
+/// The portal has to be disconnected first.
+pub fn PortalService.close(move service: PortalService) needs { std.sys.Net } {
+    let PortalService { hub, news, plug } = move service
+    Vec.drain_with(Mutex.into_inner(move plug)) { move plug =>
+        let Plug { plugged: _, server } = move plug
+        server.stop()
+    }
+    std.sync.Channel.release(move news)
+    Shared.release_mutex(move hub)
+}
+
+pub fn PortalService.state(service: PortalService) -> PortalState needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    service.hub.with_mutex { mut hub =>
+        let in_game = hub.portal.is_in_use(now)
+        let light = hub.portal.light()
+        PortalState {
+            connection: if hub.is_connecting {
+                .Connecting
+            } else if hub.is_attached {
+                .Connected
+            } else {
+                .Unplugged
+            },
+            problem: hub.problem.clone(),
+            in_game,
+            light: if in_game && light != Light.default() { .Some(light) } else { .None },
+            figures: hub.portal.figures().map({ standing => placed(standing) }),
+            save_error: hub.portal.save_error(),
+        }
+    }
+}
+
+priv fn placed(standing: Standing) -> PlacedFigure {
+    let character = standing.figure.character()
+    let version = standing.figure.version()
+    PlacedFigure {
+        slot: standing.slot,
+        path: standing.figure.path.clone(),
+        name: skylauncher.paths.stem(standing.figure.path),
+        character,
+        model: skylauncher.models.Model.of_figure(character, version),
+        base: skylauncher.models.Base.of_figure(character, version),
+    }
+}
+
+/// Waits until what the app shows may have changed. `false` once `stop_watching` was
+/// called.
+///
+/// Also returns now and then while the portal is switched on, because a game that closes
+/// just goes quiet.
+pub fn PortalService.wait_for_news(service: PortalService) -> bool {
+    let is_active = service.hub.with_mutex { mut hub => hub.portal.is_active() }
+    if is_active {
+        let news = service.news.recv_timeout(QUIET_CHECK)
+        !(news is .Err(.Closed))
+    } else {
+        (try service.news.recv()).is_ok()
+    }
+}
+
+/// Calls `report` whenever what the app shows has changed, until `stop_watching`.
+pub fn PortalService.watch(service: PortalService, report: (PortalState) -> ()) needs { std.sys.Clock } {
+    let last: Option<PortalState> = .None
+    loop {
+        if !service.wait_for_news() { break }
+        let state = service.state()
+        let is_new = if last is .Some(shown) { shown != state } else { true }
+        if is_new {
+            report(state)
+            last = .Some(move state)
+        }
+        std.sys.Clock.sleep(std.time.millis(NEWS_INTERVAL))
+    }
+}
+
+pub fn PortalService.stop_watching(service: PortalService) { service.news.close() }
+
+/// Something the app shows may have changed.
+pub fn PortalService.changed(service: PortalService) { let _ = service.news.try_send(()) }
+
+pub fn PortalService.place(service: PortalService, path: str) needs { std.sys.Fs } fails { skylauncher.Problem } {
+    defer service.changed()
+    let _ = service.hub.with_mutex { mut hub => hub.portal.place(Figure.load(path)?)? }
+}
+
+pub fn PortalService.swap(
+    service: PortalService,
+    slot: u64,
+    path: str,
+) needs { std.sys.Fs } fails { skylauncher.Problem } {
+    defer service.changed()
+    let _ = service.hub.with_mutex { mut hub => hub.portal.swap(slot, Figure.load(path)?)? }
+}
+
+pub fn PortalService.remove(service: PortalService, slot: u64) fails { skylauncher.Problem } {
+    defer service.changed()
+    service.hub.with_mutex { mut hub => hub.portal.remove(slot)? }
+}
+
+pub fn PortalService.has_figure(service: PortalService, path: str) -> bool {
+    service.hub.with_mutex { mut hub => hub.portal.has_figure(path) }
+}
+
+/// Plugs the portal into the computer. Does nothing if it already is. A failure is part of
+/// the state.
+pub fn PortalService.connect(
+    service: PortalService,
+    window: Option<u64>,
+) needs {
+    Socket,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Threads,
+} {
+    service.plug.with { mut plug =>
+        if !service.is_attached() {
+            // Clears away a connection that was cut from the other side.
+            if move plug.try_pop() is .Some(cut) { stop_server(move cut) }
+            service.hub.with_mutex { mut hub => hub.is_connecting = true }
+            service.changed()
+            let problem: Option<str> = .None
+            match move try service.plug_in(window) {
+                .Ok(plugged) => plug.push_linear(move plugged),
+                .Err(error) => problem = .Some(error.text),
+            }
+            service.hub.with_mutex { mut hub =>
+                hub.is_connecting = false
+                hub.problem = problem.clone()
+            }
+            service.changed()
+        }
+    }
+}
+
+priv fn PortalService.plug_in(
+    service: PortalService,
+    window: Option<u64>,
+) -> Plug needs {
+    Socket,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Threads,
+} fails { skylauncher.Problem } {
+    let server = Server.start(service.hub, service.news) catch {
+        error => fail skylauncher.problem("The portal couldn't be started: ${skylauncher.reason(error)}")
+    }
+    match try Socket.plug_in(server.port, window) {
+        .Ok(plugged) => Plug { plugged, server: move server },
+        .Err(error) => {
+            server.stop()
+            fail error
+        },
+    }
+}
+
+priv fn stop_server(move plug: Plug) needs { std.sys.Net } {
+    let Plug { plugged: _, server } = move plug
+    server.stop()
+}
+
+/// Unplugs the portal. Figures stay on it.
+pub fn PortalService.disconnect(service: PortalService) needs { Socket, std.sys.Net } {
+    service.plug.with { mut plug =>
+        if move plug.try_pop() is .Some(plugged) {
+            Socket.unplug(plugged.plugged)
+            stop_server(move plugged)
+        }
+    }
+    service.hub.with_mutex { mut hub => hub.problem = .None }
+    service.changed()
+}
+
+/// Whether the portal is plugged in, after waiting for any plugging in under way.
+pub fn PortalService.is_connected(service: PortalService) -> bool {
+    service.plug.with { mut plug => !plug.is_empty_linear() } && service.is_attached()
+}
+
+priv fn PortalService.is_attached(service: PortalService) -> bool {
+    service.hub.with_mutex { mut hub => hub.is_attached }
+}

@@ -1,0 +1,87 @@
+/// Which Skylanders games the user has added to Dolphin.
+///
+/// Dolphin lists what's in the game folders it has been given, so Skylauncher looks in the
+/// same ones. Dolphin's own list, `gamelist.cache`, changes format between its versions.
+namespace skylauncher.library
+
+@derive(Eq, Show, Default)
+pub struct GameLibrary {
+    /// Every Skylanders game for Wii, in the order they came out.
+    pub games: Vec<LibraryGame> = []
+    /// Dolphin's game folders.
+    pub folders: Vec<str> = []
+    /// Those that were moved, deleted, or are on a drive that's not connected.
+    pub unavailable: Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub struct LibraryGame {
+    pub id: str
+    pub name: str
+    /// Whether it's in one of Dolphin's game folders.
+    pub found: bool
+}
+
+/// `dolphin_folder` is where relative paths start.
+pub fn GameLibrary.look(dolphin_ini: str, dolphin_folder: str) -> GameLibrary needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let GameFiles { folders, unavailable, files } = GameFiles.look(dolphin_ini, dolphin_folder)?
+    let discs: Vec<str> = []
+    for path in files {
+        if skylauncher.disc.wii_game_id(path) is .Some(id) { discs.push(id.clone()) }
+    }
+    let games: Vec<LibraryGame> = []
+    for game in skylauncher.games.all() {
+        games.push(LibraryGame {
+            id: game.id.clone()
+            name: game.name.clone()
+            found: discs.any({ disc => std.text.starts_with(disc, game.id) })
+        })
+    }
+    GameLibrary { games: move games, folders: move folders, unavailable: move unavailable }
+}
+
+/// The file of a game, by its ID. `None` if Dolphin doesn't have it.
+pub fn find_game(dolphin_ini: str, dolphin_folder: str, id: str) -> Option<str> needs { std.sys.Fs } fails { skylauncher.Problem } {
+    for path in GameFiles.look(dolphin_ini, dolphin_folder)?.files {
+        if skylauncher.disc.wii_game_id(path) is .Some(disc) && std.text.starts_with(disc, id) {
+            return .Some(path.clone())
+        }
+    }
+    .None
+}
+
+/// Everything in Dolphin's game folders that could be a game.
+priv struct GameFiles {
+    folders: Vec<str>
+    unavailable: Vec<str>
+    files: Vec<str>
+}
+
+priv fn GameFiles.look(dolphin_ini: str, dolphin_folder: str) -> GameFiles needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let settings = skylauncher.ini.Ini.load(dolphin_ini)?
+    let subfolders_too = settings.get(.{ section: "General", key: "RecursiveISOPaths" }) ?? ""
+    let depth: u64 = if std.text.eq_ignore_ascii_case(subfolders_too, "true") || subfolders_too == "1" { 1000 } else { 0 }
+    let folders = game_folders(settings, dolphin_folder)
+    let files: Vec<str> = []
+    let unavailable: Vec<str> = []
+    for folder in folders {
+        let result = try skylauncher.files.find(folder, depth, skylauncher.disc.EXTENSIONS, mut files)
+        if result.is_err() { unavailable.push(folder.clone()) }
+    }
+    GameFiles { folders: move folders, unavailable: move unavailable, files: move files }
+}
+
+priv fn game_folders(settings: skylauncher.ini.Ini, dolphin_folder: str) -> Vec<str> {
+    let count = std.text.parse_u64(settings.get(.{ section: "General", key: "ISOPaths" }) ?? "") ?? 0
+    let folders: Vec<str> = []
+    // Dolphin leaves the entries of removed folders empty, so a gap isn't the end. The
+    // limit is for a damaged file.
+    for at in 0..if count < 1000 { count } else { 1000 } {
+        let name = settings.get(.{ section: "General", key: "ISOPath$at" }) ?? ""
+        if name.is_empty() { continue }
+        // Dolphin mixes both kinds of slashes on Windows. This leaves one.
+        let path = std.path.normalize_in(std.path.host_flavor(), skylauncher.paths.join(dolphin_folder, name))
+        if !folders.contains(path) { folders.push(path) }
+    }
+    folders
+}

@@ -1,0 +1,23 @@
+namespace skylauncher.models
+
+test "a base has the figure's element and the color of its game" {
+    let cases: Vec<(u16, u16, Element, Plastic)> = [
+        (16, 0x0000, .Magic, .SpyrosAdventure),
+        (28, 0x0000, .Magic, .SpyrosAdventure),
+        (404, 0x0000, .Earth, .SpyrosAdventure),
+        (430, 0x0000, .Undead, .SpyrosAdventure),
+        (15, 0x1C03, .Water, .Giants),
+        (16, 0x2C02, .Magic, .SwapForce),
+        (19, 0x3000, .Tech, .TrapTeam),
+        (16, 0x3810, .Magic, .Elite),
+    ]
+    for case in cases {
+        assert Base.of_figure(case.0, case.1) == .Some(Base { element: case.2, plastic: case.3 })
+    }
+}
+
+test "every character of Spyro's Adventure has a base and others do not" {
+    for character in 0..33 { assert Base.of_figure(character.to_u16(), 0).is_some() }
+    let others: [u16; 5] = [33, 104, 505, 1010, 3220]
+    for character in others { assert Base.of_figure(character, 0) == .None }
+}

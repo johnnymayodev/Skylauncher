@@ -1,0 +1,134 @@
+/// The app: what it knows, what it does and how it looks.
+namespace skylauncher.app
+
+/// Something that can take a while. The window sends it off and gets an `Event` later.
+@derive(Eq)
+pub enum Job {
+    LookForDolphin
+    /// Saves the copy that was found.
+    UseDetected
+    ChooseDolphin
+    OpenDolphin
+    OpenDownloadPage
+    /// Looks at which game is running, and how the user likes their windows.
+    Watch
+    RememberGame(str)
+
+    LookAtDriver
+    /// The same, but because the user asked.
+    CheckDriver
+    InstallDriver
+    RemoveDriver
+    Restart
+
+    /// Only if the user didn't unplug it and it won't cause a prompt.
+    PlugInAtStart
+    PlugIn
+    Unplug
+    Place(str)
+    Swap { slot: u64, path: str }
+    TakeOff(u64)
+
+    LookAtGames
+    LoadCovers
+    ChooseCover(str)
+    ResetCover(str)
+    LookAtPortalGames
+    SetPortalGame { id: str, uses_portal: bool }
+
+    LookAtFigures
+    Create(u16)
+    Import
+    Delete { path: str, name: str }
+    Export(str)
+    ExportAll
+    ChooseFolder
+    ResetFolder
+
+    LookAtPortraits
+    LookAtModels
+    /// Deletes what's left if the app was closed while it made pictures.
+    CleanUp
+    MakeModels
+    RemoveModels
+
+    /// A picture of a whole figure, by the name of its model.
+    LoadPicture(str)
+    LoadPortal
+    LoadModel(MadeFile)
+    LoadBase(str)
+    LoadFlat { name: str, flat: Flat }
+    LoadPortalPicture(skylauncher.assets.PortalLook)
+}
+
+/// One of the files that were made from the user's game.
+@derive(Eq)
+pub struct MadeFile {
+    /// What the portal calls it, which changes when it's made again.
+    pub name: str
+    pub model: str
+}
+
+/// What a figure without a 3D model looks like on the portal.
+@derive(Eq)
+pub enum Flat {
+    Whole(str)
+    Portrait(Vec<u8>)
+    Letters(str)
+    Nothing
+}
+
+/// What came of a job.
+pub enum Event {
+    /// There's nothing to tell, or the user closed the dialog.
+    Done
+    Dolphin(skylauncher.dolphin.DolphinStatus)
+    Opened
+    Watched { running: skylauncher.dolphin.RunningDolphin, appearance: skylauncher.system.Appearance }
+
+    Driver(skylauncher.driver.DriverStatus)
+    CheckedDriver { status: skylauncher.driver.DriverStatus, time: str }
+    Portal(skylauncher.portal.PortalState)
+
+    Library(skylauncher.library.GameLibrary)
+    /// Covers, and which games have one of the user's own.
+    Covers { own: Vec<str>, covers: Vec<Sizes> }
+    Cover { game: str, is_own: bool, sizes: Vec<Sizes> }
+    PortalGames(Vec<skylauncher.games.PortalGame>)
+
+    Figures(skylauncher.figures.FigureLibrary)
+    Created { library: skylauncher.figures.FigureLibrary, name: str }
+    Imported { library: skylauncher.figures.FigureLibrary, result: skylauncher.figures.ImportedFigures }
+    Deleted { library: skylauncher.figures.FigureLibrary, name: str }
+    /// The name of the new file.
+    Exported(str)
+    ExportedAll(u64)
+
+    Portraits(Vec<skylauncher.pictures.Portrait>)
+    Models(skylauncher.models.ModelStatus)
+
+    Loaded(Vec<Sizes>)
+    PortalLoaded(Vec<skylauncher.scene.Shape>)
+    ModelLoaded { name: str, model: Option<skylauncher.scene.Model> }
+    BaseLoaded { name: str, base: Option<skylauncher.scene.Base> }
+    FlatLoaded { name: str, picture: skylauncher.scene.Texture }
+    PortalPicture { look: skylauncher.assets.PortalLook, picture: Picture, light: Picture }
+}
+
+/// Jobs in the same lane wait for each other.
+@derive(Copy, Eq)
+pub enum Lane { Quick, Watch, Dialog, Portal, Driver, Slow, Pictures }
+
+pub const LANES: [Lane; 7] = [.Quick, .Watch, .Dialog, .Portal, .Driver, .Slow, .Pictures]
+
+pub fn Job.lane(job: Job) -> Lane {
+    match job {
+        .Watch => .Watch
+        .ChooseDolphin | .ChooseCover(_) | .Import | .Export(_) | .ExportAll | .ChooseFolder => .Dialog
+        .PlugInAtStart | .PlugIn | .Unplug => .Portal
+        .LookAtDriver | .CheckDriver | .InstallDriver | .RemoveDriver | .Restart => .Driver
+        .CleanUp | .LookAtPortraits | .MakeModels | .OpenDolphin => .Slow
+        .LoadCovers | .LoadPicture(_) | .LoadPortal | .LoadModel(_) | .LoadBase(_) | .LoadFlat { .. } | .LoadPortalPicture(_) => .Pictures
+        _ => .Quick
+    }
+}

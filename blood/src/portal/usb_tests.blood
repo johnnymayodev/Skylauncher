@@ -1,0 +1,73 @@
+namespace skylauncher.portal
+
+priv fn ask(request_type: u8, request: u8, value: u16, index: u8) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Clock } {
+    let portal = Portal.new()
+    let setup: [u8; 8] = [request_type, request, value.to_u8(), (value >> 8).to_u8(), index, 0, 0xff, 0]
+    control(mut portal, setup, [])
+}
+
+priv fn u32_at(bytes: Vec<u8>, at: u64) -> u64 { std.bytes.load_u32_le(bytes.view_of(), at).to_u64() }
+
+priv fn u16_at(bytes: Vec<u8>, at: u64) -> u64 { number_at(bytes.view_of(), at).to_u64() }
+
+test "the device is a Portal of Power" {
+    provide { std.sys.Host } {
+        let device = ask(0x80, 6, 0x100, 0) ?? []
+        assert device.len() == device[0].to_u64()
+        assert u16_at(device, 8) == VENDOR_ID.to_u64()
+        assert u16_at(device, 10) == PRODUCT_ID.to_u64()
+    }
+}
+
+test "the configuration adds up" {
+    provide { std.sys.Host } {
+        let configuration = ask(0x80, 6, 0x200, 0) ?? []
+        assert u16_at(configuration, 2) == configuration.len()
+        let parts: Vec<Vec<u8>> = []
+        loop (at: u64 = 0) {
+            if at >= configuration.len() { break }
+            let size = configuration[at].to_u64()
+            parts.push(configuration.slice(at, at + size))
+            continue(at + size)
+        }
+        assert parts.len() == 5
+        // Dolphin only accepts HID interfaces.
+        assert parts[1][5] == 3
+        let report = ask(0x81, 6, 0x2200, 0) ?? []
+        assert u16_at(parts[2], 7) == report.len()
+        assert (ask(0x81, 6, 0x2100, 0) ?? []) == parts[2]
+    }
+}
+
+test "Windows is told to use WinUSB" {
+    provide { std.sys.Host } {
+        let os_string = ask(0x80, 6, 0x3ee, 0) ?? []
+        assert os_string.len() == 18
+        assert os_string[0] == 18
+        let request = os_string[16]
+
+        let id = ask(0xc0, request, 0, 4) ?? []
+        assert id.len() == 40
+        assert u32_at(id, 0) == 40
+        assert id.slice(18, 26).to_str()? == "WINUSB\0\0"
+
+        let properties = ask(0xc1, request, 0, 5) ?? []
+        assert u32_at(properties, 0) == properties.len()
+        assert u32_at(properties, 10) == properties.len() - 10
+        let name_length = u16_at(properties, 18)
+        let data_length = u32_at(properties, 20 + name_length)
+        assert 24 + name_length + data_length == properties.len()
+    }
+}
+
+test "names and unknown requests" {
+    provide { std.sys.Host } {
+        let name = ask(0x80, 6, 0x302, 0) ?? []
+        assert name[0].to_u64() == name.len()
+        assert std.utf16.utf16_to_utf8_lossy([u16_at(name, at).to_u16() for at in 2..name.len() if at % 2 == 0].view_of()) == "Skylauncher Portal"
+        assert ask(0x80, 6, 0x309, 0) == .None
+        assert ask(0x80, 6, 0x600, 0) == .None
+        assert ask(0x40, 1, 0, 0) == .None
+        assert ask(0x00, 9, 1, 0) == .Some([])
+    }
+}

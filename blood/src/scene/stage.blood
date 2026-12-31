@@ -1,0 +1,737 @@
+/// The portal with figures on it: where they stand, how it's turned and what still moves.
+/// Everything is in meters, with the middle of the surface that figures stand on at zero.
+namespace skylauncher.scene
+
+/// Something on the portal.
+@derive(Eq)
+pub struct Stander {
+    key: str
+    /// The name of its model, if it has one.
+    model: Option<str>
+    /// What its model stands on.
+    base: Option<Stand>
+    /// The name of its flat picture, for when there's no model or it can't be loaded.
+    flat: str
+    /// Whether only its outline shows.
+    is_preview: bool
+}
+
+@derive(Eq)
+pub struct Stand { model: str, plastic: [f32; 3] }
+
+/// Something that has to be loaded before a figure can be shown.
+@derive(Eq)
+pub enum Wanted { Model(str), Base(str), Flat(str) }
+
+/// How tall a figure is when it's alone. Real ones are about this size.
+priv const FIGURE_HEIGHT: f32 = 0.072
+/// How tall most of the game's characters are, in the game's own unit.
+priv const USUAL_HEIGHT: f32 = 2.6
+/// From the middle to the side of the base that a figure stands on, when it's alone.
+priv const BASE_RADIUS: f32 = 0.0225
+/// How much of its size is left for a figure on a base, which is a part of its height.
+priv const ON_BASE: f32 = 0.8
+/// How many places there are on each side of `Base.heights`.
+priv const PLACES: u64 = 64
+/// How high above the portal figures are when they appear, before they come down.
+priv const ABOVE: f32 = 0.035
+priv const START_TILT: f32 = 0.56
+priv const LEAST_TILT: f32 = 0.12
+priv const MOST_TILT: f32 = 1.25
+priv const FULL_TURN: f32 = 6.2831855
+
+/// The model of a figure.
+pub struct Model {
+    shapes: Vec<Shape>
+    /// What's in its middle, where its weight is.
+    x: f32
+    z: f32
+    /// How high the ground is that it stands on.
+    ground: f32
+    /// From the ground to its top.
+    height: f32
+    /// How far it reaches from there to any side.
+    reach: f32
+    feet: Feet
+}
+
+/// Where a model touches the ground.
+pub struct Feet { x: f32, z: f32, reach: f32, places: Vec<(f32, f32)> }
+
+/// What a figure stands on. Its radius is about one, and it stands on zero.
+pub struct Base {
+    shapes: Vec<Shape>
+    /// How high its top is at places in a square around it, in rows.
+    heights: Vec<f32>
+}
+
+/// A model of which the shapes are in `Stage.shapes`, from the first to before the second.
+@derive(Copy)
+priv struct Known<T> { about: T, from: u64, to: u64 }
+
+@derive(Copy)
+priv struct Spot {
+    x: f32
+    y: f32
+    z: f32
+    size: f32
+    /// The radius of its base, and how high the figure stands on it.
+    base: f32
+    lift: f32
+}
+
+priv struct Placed {
+    stander: Stander
+    is_loaded: bool
+    /// Where it is now. It has no place yet until it's loaded.
+    now: Option<Spot>
+    goal: Spot
+}
+
+/// Where something is in the view.
+@derive(Copy, Eq)
+pub struct Area { left: f32, top: f32, width: f32, height: f32 }
+
+pub struct Stage {
+    shapes: Vec<Shape>
+    textures: Vec<Texture>
+    /// How many of the first shapes are the portal's.
+    portal: u64
+    models: Vec<Known<Model>>
+    bases: Vec<Known<Base>>
+    /// Places in the lists above by name, or nothing for those that couldn't be loaded.
+    model_names: Map<str, Option<u64>>
+    base_names: Map<str, Option<u64>>
+    /// Places in `textures`.
+    flats: Map<str, u64>
+    placed: Vec<Placed>
+    outlined: Vec<str>
+    turn: f32
+    tilt: f32
+    /// Where it's turning to by itself, and how fast it still glides after a drag.
+    goal: Option<(f32, f32)>
+    speed: f32
+    is_held: bool
+    lit: f32
+    lit_goal: f32
+    light: [f32; 3]
+    light_goal: [f32; 3]
+    /// What the view leaves room for.
+    room: Room
+    /// Whether nothing should move by itself.
+    is_still: bool
+    /// Whether something other than the light's color changed since it was last drawn.
+    is_changed: bool
+    /// Whether the light's color changed since then.
+    is_recolored: bool
+}
+
+/// The portal by itself.
+pub fn Stage.new(move portal: Vec<Shape>, is_still: bool) -> Stage {
+    Stage {
+        portal: portal.len()
+        shapes: move portal
+        textures: []
+        models: []
+        bases: []
+        model_names: Map.new()
+        base_names: Map.new()
+        flats: Map.new()
+        placed: []
+        outlined: []
+        turn: 0.0
+        tilt: START_TILT
+        goal: .None
+        speed: 0.0
+        is_held: false
+        lit: 0.0
+        lit_goal: 0.0
+        light: [1.0, 1.0, 1.0]
+        light_goal: [1.0, 1.0, 1.0]
+        room: Room { height: 0.0, reach: 0.0 }
+        is_still
+        is_changed: true
+        is_recolored: false
+    }
+}
+
+/// `color` is from 0 to 1.
+pub fn Stage.set_light(mut s: Stage, is_lit: bool, color: [f32; 3]) {
+    let goal = if is_lit { 1.0f32 } else { 0.0 }
+    if s.lit_goal == goal && s.light_goal == color { return }
+    if s.lit_goal != goal { s.is_changed = true }
+    s.lit_goal = goal
+    s.light_goal = color
+    // There's nothing to fade from while it's off.
+    if s.lit == 0.0 { s.light = color }
+    s.is_recolored = true
+}
+
+/// Changes who's on the portal. Those that stay keep their places until they've moved.
+pub fn Stage.set_figures(mut s: Stage, standers: [Stander]) {
+    if s.placed.len() == standers.len() {
+        let same = true
+        for i in 0..standers.len() { if s.placed[i].stander != standers[i] { same = false } }
+        if same { return }
+    }
+    let placed: Vec<Placed> = []
+    for stander in standers {
+        let now: Option<Spot> = .None
+        for before in s.placed {
+            if before.stander.key != stander.key { continue }
+            now = before.now
+            if before.stander.is_preview && !stander.is_preview && now is .Some(spot) {
+                now = .Some(Spot { x: spot.x, y: ABOVE, z: spot.z, size: spot.size, base: spot.base, lift: spot.lift })
+            }
+        }
+        placed.push(Placed { stander: stander.clone(), is_loaded: false, now, goal: Spot { x: 0.0, y: 0.0, z: 0.0, size: 0.0, base: 0.0, lift: 0.0 } })
+    }
+    s.placed = move placed
+    s.arrange()
+}
+
+/// Draws a line around the figures with these keys, and no others.
+pub fn Stage.set_outlined(mut s: Stage, keys: [str]) {
+    if s.outlined.view_of() == keys { return }
+    s.outlined = [key.clone() for key in keys]
+    s.is_changed = true
+}
+
+/// What isn't loaded yet.
+pub fn Stage.wanted(s: Stage) -> Vec<Wanted> {
+    let all: Vec<Wanted> = []
+    for one in s.placed {
+        let stander = one.stander
+        let needs_flat = stander.model is .None
+        if stander.model is .Some(name) {
+            match s.model_names.lookup(name) {
+                .None => all.push(.Model(name.clone()))
+                .Some(known) => if known is .None { needs_flat = true }
+            }
+            if stander.base is .Some(base) && !s.base_names.contains(base.model) { all.push(.Base(base.model.clone())) }
+        }
+        if needs_flat && !s.flats.contains(stander.flat) { all.push(.Flat(stander.flat.clone())) }
+    }
+    all
+}
+
+/// `.None` is for one that can't be loaded, and then the figure's flat picture will do.
+pub fn Stage.add_model(mut s: Stage, name: str, move model: Option<Model>) {
+    let place: Option<u64> = .None
+    if move model is .Some(about) {
+        let from = s.shapes.len()
+        let known = about
+        s.shapes.append_move(move known.shapes)
+        known.shapes = []
+        place = .Some(s.models.len())
+        s.models.push(Known { about: move known, from, to: s.shapes.len() })
+    }
+    s.model_names.put(name.clone(), place)
+    s.arrange()
+}
+
+/// `.None` is for one that can't be loaded, and then the figure stands on the portal itself.
+pub fn Stage.add_base(mut s: Stage, name: str, move base: Option<Base>) {
+    let place: Option<u64> = .None
+    if move base is .Some(about) {
+        let from = s.shapes.len()
+        let known = about
+        s.shapes.append_move(move known.shapes)
+        known.shapes = []
+        place = .Some(s.bases.len())
+        s.bases.push(Known { about: move known, from, to: s.shapes.len() })
+    }
+    s.base_names.put(name.clone(), place)
+    s.arrange()
+}
+
+/// Adds a square picture.
+pub fn Stage.add_flat(mut s: Stage, name: str, move picture: Texture) {
+    s.textures.push(move picture)
+    s.flats.put(name.clone(), s.textures.len() - 1)
+    s.arrange()
+}
+
+/// Turns it along with the pointer. The distances are parts of the view's width.
+pub fn Stage.drag(mut s: Stage, right: f32, down: f32, seconds: f32) {
+    s.is_held = true
+    s.goal = .None
+    let turn = right * 4.5
+    s.turn += turn
+    s.tilt = (s.tilt + down * 2.5).clamp(LEAST_TILT, MOST_TILT)
+    if seconds > 0.0 { s.speed = s.speed * 0.6 + turn / seconds * 0.4 }
+    s.is_changed = true
+}
+
+/// Stops it from turning.
+pub fn Stage.hold(mut s: Stage) {
+    s.is_held = true
+    s.speed = 0.0
+    s.goal = .None
+}
+
+/// `idle` is how many seconds the pointer was still before letting go.
+pub fn Stage.release(mut s: Stage, idle: f32) {
+    s.is_held = false
+    if idle > 0.08 || s.is_still { s.speed = 0.0 }
+    s.speed = s.speed.clamp(-9.0, 9.0)
+    s.is_changed = true
+}
+
+pub fn Stage.turn_by(mut s: Stage, degrees: f32) {
+    s.speed = 0.0
+    let (turn, tilt) = s.goal ?? (s.turn, s.tilt)
+    s.goal = .Some((turn + degrees * std.f32.PI / 180.0, tilt))
+    s.is_changed = true
+}
+
+/// Back to how it was at first, the short way around.
+pub fn Stage.reset(mut s: Stage) {
+    s.speed = 0.0
+    s.turn -= (s.turn / FULL_TURN).round() * FULL_TURN
+    s.goal = .Some((0.0, START_TILT))
+    s.is_changed = true
+}
+
+/// How far it's turned, or will be, in degrees from 0 to 359.
+pub fn Stage.turned(s: Stage) -> u64 {
+    let (turn, _) = s.goal ?? (s.turn, s.tilt)
+    std.f32.rem_euclid((turn * 180.0 / std.f32.PI).round(), 360.0).to_u64()
+}
+
+/// The key of the figure with a number from the picture.
+pub fn Stage.key_of(s: Stage, number: u64) -> Option<str> {
+    if number == 0 || number > s.placed.len() { return .None }
+    .Some(s.placed[number - 1].stander.key.clone())
+}
+
+/// About where a figure is in a view of this size, if it's there.
+pub fn Stage.area_of(s: Stage, key: str, width: f32, height: f32) -> Option<Area> {
+    for one in s.placed {
+        if one.stander.key != key || !one.is_loaded { continue }
+        let now = one.now?
+        let (x, z) = s.around(now)
+        let (side, top, front): (f32, f32, f32) = match s.model_of(one.stander) {
+            .Some(model) => {
+                let known = s.models[model]
+                let side = if now.base > 0.0 { now.base } else { now.size * known.about.reach * 0.6 }
+                (side, now.lift + now.size * known.about.height, side)
+            }
+            .None => (now.size / 2.0, now.size * std.f32.cos(s.tilt), 0.0)
+        }
+        return .Some(s.area_around([[x - side, 0.0, z], [x + side, 0.0, z], [x, 0.0, z + front], [x, top, z]], width, height))
+    }
+    .None
+}
+
+/// Where the portal itself is in a view of this size.
+pub fn Stage.area(s: Stage, width: f32, height: f32) -> Area {
+    let places: Vec<[f32; 3]> = []
+    for step in 0..16 {
+        let (sin, cos) = std.f32.sin_cos(step.to_f32() * std.f32.PI / 8.0)
+        places.push([sin * PORTAL_RADIUS, PORTAL_BOTTOM, cos * PORTAL_RADIUS])
+        places.push([sin * PORTAL_RADIUS, 0.008, cos * PORTAL_RADIUS])
+    }
+    s.area_around(places, width, height)
+}
+
+priv fn Stage.area_around(s: Stage, places: [[f32; 3]], width: f32, height: f32) -> Area {
+    let (camera, _) = look(s.tilt, width / height, s.room)
+    let (left, right, top, bottom) = (std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.INFINITY, std.f32.NEG_INFINITY)
+    for place in places {
+        let (across, down) = on_screen(place, camera, width, height)
+        left = left.min(across)
+        right = right.max(across)
+        top = top.min(down)
+        bottom = bottom.max(down)
+    }
+    Area { left, top, width: right - left, height: bottom - top }
+}
+
+/// Where a spot is after turning the portal.
+priv fn Stage.around(s: Stage, spot: Spot) -> (f32, f32) {
+    let (sin, cos) = std.f32.sin_cos(s.turn)
+    (spot.x * cos + spot.z * sin, spot.z * cos - spot.x * sin)
+}
+
+/// The place of its model in the list of them, if it has one that's loaded.
+priv fn Stage.model_of(s: Stage, stander: Stander) -> Option<u64> {
+    let .Some(name) = stander.model else { return .None }
+    s.model_names.lookup(name) ?? .None
+}
+
+priv fn Stage.base_of(s: Stage, stander: Stander) -> Option<u64> {
+    let .Some(base) = stander.base else { return .None }
+    s.base_names.lookup(base.model) ?? .None
+}
+
+/// Gives every figure its spot. They get smaller as the portal fills up.
+priv fn Stage.arrange(mut s: Stage) {
+    let spots = spread(s.placed.len())
+    for i in 0..s.placed.len() {
+        let (x, z, space) = spots[i]
+        let stander = s.placed[i].stander.clone()
+        let tall = FIGURE_HEIGHT.min(space * 3.2)
+        let (size, base, lift) = (0.0f32, 0.0f32, 0.0f32)
+        let is_loaded = false
+        if s.model_of(stander) is .Some(model) {
+            let about = s.models[model].about
+            is_loaded = stander.base is .None
+            // Halfway between what fits and the same scale for all, so that they look like they
+            // belong together. Wings and tails may go over the edge of the spot.
+            let fits = (tall / about.height).min(space * 1.5 / about.reach)
+            size = (fits * (tall / USUAL_HEIGHT)).sqrt()
+            if stander.base is .Some(under) && s.base_names.contains(under.model) { is_loaded = true }
+            if s.base_of(stander) is .Some(under) {
+                size *= ON_BASE
+                base = (BASE_RADIUS * (tall / FIGURE_HEIGHT)).min(space * 0.97)
+                // Those that stand wide get a wider base, and if that's not enough they get
+                // smaller.
+                let wider = about.feet.reach * size / (base * 0.8)
+                if wider > 1.0 {
+                    let most = wider.min(1.22).min(space * 0.97 / base)
+                    base *= most
+                    size *= (1.15 * most / wider).min(1.0)
+                }
+                lift = stand_on(s.bases[under].about.heights, about.feet, size / base) * base
+            }
+        } else {
+            let has_failed = match stander.model {
+                .None => true
+                .Some(name) => s.model_names.contains(name)
+            }
+            is_loaded = has_failed && s.flats.contains(stander.flat)
+            size = (tall * 0.75).min(space * 1.4)
+        }
+        s.placed[i].is_loaded = is_loaded
+        if !is_loaded { continue }
+        s.placed[i].goal = Spot { x, y: 0.0, z, size, base, lift }
+        if s.placed[i].now is .None {
+            let y = if stander.is_preview || s.is_still { 0.0f32 } else { ABOVE }
+            s.placed[i].now = .Some(Spot { x, y, z, size, base, lift })
+        }
+    }
+    s.is_changed = true
+}
+
+/// One number on its way to another, and whether it's still moving.
+@derive(Copy)
+priv struct Moving { seconds: f32, is_still: bool, any: bool }
+
+priv fn Moving.closer(mut m: Moving, now: f32, goal: f32, speed: f32, done: f32) -> f32 {
+    if m.is_still || (goal - now).abs() < done { return goal }
+    m.any = true
+    goal + (now - goal) * std.f32.exp(0.0 - m.seconds * speed)
+}
+
+/// Moves everything closer to where it's going. Whether anything still moves, other than the
+/// light from one color to another.
+pub fn Stage.advance(mut s: Stage, seconds: f32) -> bool {
+    let m = Moving { seconds, is_still: s.is_still, any: false }
+    let was_changed = s.is_changed
+    s.lit = m.closer(s.lit, s.lit_goal, 6.0, 0.004)
+    let colors = Moving { seconds, is_still: s.is_still, any: false }
+    for i in 0..3 { s.light[i] = colors.closer(s.light[i], s.light_goal[i], 9.0, 0.004) }
+    if colors.any { s.is_recolored = true }
+    let (height, reach) = (0.0f32, 0.0f32)
+    for i in 0..s.placed.len() {
+        if !s.placed[i].is_loaded { continue }
+        let goal = s.placed[i].goal
+        let .Some(now) = s.placed[i].now else { continue }
+        s.placed[i].now = .Some(Spot {
+            x: m.closer(now.x, goal.x, 13.0, 5e-5)
+            y: m.closer(now.y, goal.y, 13.0, 5e-5)
+            z: m.closer(now.z, goal.z, 13.0, 5e-5)
+            size: m.closer(now.size, goal.size, 13.0, goal.size * 0.002)
+            base: m.closer(now.base, goal.base, 13.0, 5e-5)
+            lift: m.closer(now.lift, goal.lift, 13.0, 5e-5)
+        })
+        let (tall, wide) = (1.0f32, 0.5f32)
+        if s.model_of(s.placed[i].stander) is .Some(model) {
+            let about = s.models[model].about
+            tall = about.height
+            wide = about.reach
+            if goal.base > 0.0 { wide += away(about.x - about.feet.x, about.z - about.feet.z) }
+        }
+        height = height.max(goal.size * tall + goal.lift)
+        reach = reach.max(goal.size * wide + away(goal.x, goal.z))
+    }
+    s.room = Room { height: m.closer(s.room.height, height, 9.0, 2e-4), reach: m.closer(s.room.reach, reach, 9.0, 2e-4) }
+    if s.goal is .Some((turn, tilt)) {
+        s.turn = m.closer(s.turn, turn, 11.0, 0.002)
+        s.tilt = m.closer(s.tilt, tilt, 11.0, 0.002)
+        if s.turn == turn && s.tilt == tilt { s.goal = .None }
+    } else if !s.is_held && s.speed != 0.0 {
+        s.turn += s.speed * seconds
+        s.speed *= std.f32.exp(seconds * -5.0)
+        if s.speed.abs() < 0.02 { s.speed = 0.0 } else { m.any = true }
+    }
+    s.is_changed = was_changed || m.any
+    m.any
+}
+
+/// Draws it as it is now. `scale` is how many of the canvas's pixels are in one of the
+/// window's.
+pub fn Stage.draw(mut s: Stage, mut canvas: Canvas, background: [f32; 3], scale: f32) needs { std.tasks.Tasks } {
+    s.draw_in(s.light, mut canvas, background, scale)
+    s.is_changed = false
+    s.is_recolored = false
+}
+
+/// The same picture in the darkest and in the brightest light. Every other color of the light
+/// is in between, so games can change it all the time without having to draw everything again.
+pub struct Lights { dark: Vec<u8>, bright: Vec<u8> }
+
+pub fn Lights.new() -> Lights { Lights { dark: [], bright: [] } }
+
+/// Draws it as it is now, for `Stage.recolor`.
+pub fn Stage.draw_lights(mut s: Stage, mut canvas: Canvas, background: [f32; 3], scale: f32, mut lights: Lights) needs { std.tasks.Tasks } {
+    s.draw_in([0.0, 0.0, 0.0], mut canvas, background, scale)
+    canvas.write_to(mut lights.dark)
+    s.draw_in([1.0, 1.0, 1.0], mut canvas, background, scale)
+    canvas.write_to(mut lights.bright)
+    s.is_changed = false
+}
+
+/// The pixels of what `Stage.draw_lights` drew, in the light of now.
+pub fn Stage.recolor(mut s: Stage, lights: Lights, mut to: Vec<u8>) needs { std.tasks.Tasks } {
+    let size = lights.dark.len()
+    if to.len() != size { to.resize_u8(size, 0) }
+    let parts: [u32; 4] = [0, 0, 0, 0]
+    for i in 0..3 { parts[i] = (s.light[i].clamp(0.0, 1.0) * 256.0 + 0.5).to_u32() }
+    let (dark, bright): ([u8], [u8]) = (lights.dark, lights.bright)
+    std.tasks.par_for_chunks_mut(mut to, SHARE, { index, mut bytes => mix_lights(mut bytes, dark, bright, index * SHARE, parts) })
+    s.is_recolored = false
+}
+
+/// How many bytes to mix at a time.
+priv const SHARE: u64 = 65536
+
+@overflow(wrap)
+priv fn mix_lights(mut to: [u8], dark: [u8], bright: [u8], from: u64, parts: [u32; 4]) {
+    for i in 0..to.len() {
+        let part = parts[i & 3]
+        to[i] = ((dark[from + i].to_u32() * (256 - part) + bright[from + i].to_u32() * part + 128) >> 8).to_u8()
+    }
+}
+
+priv fn Stage.draw_in(s: Stage, light: [f32; 3], mut canvas: Canvas, background: [f32; 3], scale: f32) needs { std.tasks.Tasks } {
+    let (camera, eye) = look(s.tilt, canvas.width.to_f32() / canvas.height.to_f32(), s.room)
+    let (sin, cos) = std.f32.sin_cos(s.turn)
+    let items: Vec<Item> = []
+    for shape in 0..s.portal {
+        let part = s.shapes[shape]
+        let kind: Kind = if part.glows && part.glow is .None { .Surface } else { .Portal }
+        items.push(Item { shape, kind, sin, cos, size: 1.0, at: [0.0, 0.0, 0.0], color: part.color, number: 0, is_preview: false })
+    }
+    let shadows: Vec<Shadow> = []
+    let cards: Vec<Card> = []
+    let outlined: Vec<u32> = []
+    for i in 0..s.placed.len() {
+        let one = s.placed[i]
+        if !one.is_loaded { continue }
+        let .Some(now) = one.now else { continue }
+        let (x, z) = s.around(now)
+        let number = i.to_u32() + 1
+        let is_preview = one.stander.is_preview
+        if is_preview || s.outlined.contains(one.stander.key) { outlined.push(number) }
+        let model = s.model_of(one.stander)
+        if !is_preview {
+            let wide = match model { .Some(place) => s.models[place].about.reach.min(s.models[place].about.height * 0.45), .None => 0.4 }
+            let radius = if now.base > 0.0 { now.base * 1.35 } else { now.size * wide * 1.25 }
+            shadows.push(Shadow { x, y: 0.0004, z, radius, strength: 0.5 * (1.0 - now.y * 20.0).clamp(0.0, 1.0) })
+        }
+        let .Some(place) = model else {
+            let back = std.f32.sin(s.tilt) * now.size
+            cards.push(Card { texture: s.flats.get_view(one.stander.flat) ?? 0, number, at: [x, now.y + 0.001, z + back * 0.35], width: now.size, height: now.size, is_preview })
+            continue
+        }
+        let known = s.models[place]
+        let about = known.about
+        let (middle_x, middle_z) = (about.x, about.z)
+        if s.base_of(one.stander) is .Some(base_place) {
+            let under = s.bases[base_place]
+            let plastic: [f32; 3] = match one.stander.base { .Some(base) => base.plastic, .None => [1.0, 1.0, 1.0] }
+            for shape in under.from..under.to {
+                let kind: Kind = if s.shapes[shape].colors.len() > 0 { .Mound } else { .Plastic }
+                items.push(Item { shape, kind, sin, cos, size: now.base, at: [x, now.y, z], color: plastic, number, is_preview })
+            }
+            middle_x = about.feet.x
+            middle_z = about.feet.z
+        }
+        let (left, front) = (middle_x * now.size, middle_z * now.size)
+        let at = [x - (left * cos + front * sin), now.y + now.lift - about.ground * now.size, z - (front * cos - left * sin)]
+        for shape in known.from..known.to {
+            items.push(Item { shape, kind: .Figure, sin, cos, size: now.size, at, color: s.shapes[shape].color, number, is_preview })
+        }
+    }
+    cards.sort_by({ a, b => if a.at[2] < b.at[2] { .Less } else if a.at[2] > b.at[2] { .Greater } else { .Equal } })
+    let setting = Setting {
+        width: canvas.width
+        height: canvas.height
+        camera
+        eye
+        light
+        lit: s.lit
+        background
+        items: move items
+        floor: Shadow { x: 0.0, y: PORTAL_BOTTOM - 0.001, z: 0.0, radius: PORTAL_RADIUS * 1.2, strength: 0.6 }
+        shadows: move shadows
+        cards: move cards
+        outlined: move outlined
+        scale
+    }
+    canvas.draw(s.shapes, s.textures, setting)
+}
+
+@inline
+priv fn away(x: f32, z: f32) -> f32 { (x * x + z * z).sqrt() }
+
+/// Reads the model of a figure and measures it.
+pub fn Model.read(file: [u8]) -> Model fails { BadModel } {
+    let shapes = load(file)?
+    let (low, high) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+    let (sum_x, sum_z, weight) = (0.0f64, 0.0f64, 0.0f64)
+    for shape in shapes {
+        for i in 0..shape.corners.len() / PARTS {
+            low = low.min(shape.corners[i * PARTS + 1])
+            high = high.max(shape.corners[i * PARTS + 1])
+        }
+        for corner in shape.triangles {
+            sum_x += shape.corners[corner.to_u64() * PARTS].to_f64()
+            sum_z += shape.corners[corner.to_u64() * PARTS + 2].to_f64()
+        }
+        weight += shape.triangles.len().to_f64()
+    }
+    if weight == 0.0 { fail BadModel {} }
+    let (x, z) = ((sum_x / weight).to_f32(), (sum_z / weight).to_f32())
+    let reach = 0.0f32
+    for shape in shapes {
+        for i in 0..shape.corners.len() / PARTS {
+            reach = reach.max(away(shape.corners[i * PARTS] - x, shape.corners[i * PARTS + 2] - z))
+        }
+    }
+    // The game's own ground is at zero. Tails and the like can hang below the feet, so the
+    // lowest point is only right for those that float above it.
+    let ground = low.max(0.0)
+    let feet = feet_of(shapes, ground, high - ground)
+    Model { shapes: move shapes, x, z, ground, height: high - ground, reach, feet: move feet }
+}
+
+pub fn Base.read(file: [u8]) -> Base fails { BadModel } {
+    let shapes = load(file)?
+    let heights = tops(shapes)
+    Base { shapes: move shapes, heights: move heights }
+}
+
+/// Where a model that's this tall touches the ground.
+priv fn feet_of(shapes: [Shape], ground: f32, tall: f32) -> Feet {
+    let places: Vec<(f32, f32)> = []
+    for shape in shapes {
+        for i in 0..shape.corners.len() / PARTS {
+            let up = (shape.corners[i * PARTS + 1] - ground) / tall
+            if up > -0.035 && up < 0.05 { places.push((shape.corners[i * PARTS], shape.corners[i * PARTS + 2])) }
+        }
+    }
+    // Without the few that are the furthest out, such as the tip of a tail.
+    let all_x = in_order([place.0 for place in places])
+    let all_z = in_order([place.1 for place in places])
+    let x = (value_at(all_x, 0.04) + value_at(all_x, 0.96)) / 2.0
+    let z = (value_at(all_z, 0.04) + value_at(all_z, 0.96)) / 2.0
+    let reaches = in_order([away(place.0 - x, place.1 - z) for place in places])
+    Feet { x, z, reach: value_at(reaches, 0.85), places: move places }
+}
+
+/// How high something is on a base, from the part of the feet that are on top of it.
+priv fn stand_on(heights: [f32], feet: Feet, size: f32) -> f32 {
+    let under: Vec<f32> = []
+    for (x, z) in feet.places {
+        let (column, row) = (to_place((x - feet.x) * size), to_place((z - feet.z) * size))
+        if column.min(row) < 0.0 || column.max(row) >= PLACES.to_f32() { continue }
+        let height = heights[row.to_u64() * PLACES + column.to_u64()]
+        if height > 0.3 { under.push(height) }
+    }
+    // Some toes sink in a little, so that the others don't float.
+    let found = value_at(in_order(move under), 0.45)
+    if found > 0.0 { found } else { 0.6 }
+}
+
+/// How high the top of a base is at each place, for `Base.heights`.
+priv fn tops(shapes: [Shape]) -> Vec<f32> {
+    let heights = Vec.filled<f32>(PLACES * PLACES, 0.0)
+    for shape in shapes {
+        for i in 0..shape.triangles.len() / 3 {
+            let (a, b, c) = (top_corner(shape, i * 3), top_corner(shape, i * 3 + 1), top_corner(shape, i * 3 + 2))
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+            if area == 0.0 { continue }
+            // Every place whose middle is in the triangle.
+            let (left, right) = places_in(a[0], b[0], c[0])
+            let (top, bottom) = places_in(a[1], b[1], c[1])
+            for row in top..bottom {
+                for column in left..right {
+                    let (x, z) = (column.to_f32() + 0.5 - a[0], row.to_f32() + 0.5 - a[1])
+                    let to_b = (x * (c[1] - a[1]) - (c[0] - a[0]) * z) / area
+                    let to_c = ((b[0] - a[0]) * z - x * (b[1] - a[1])) / area
+                    if to_b < 0.0 || to_c < 0.0 || to_b + to_c > 1.0 { continue }
+                    let at = row * PLACES + column
+                    heights[at] = heights[at].max(a[2] + (b[2] - a[2]) * to_b + (c[2] - a[2]) * to_c)
+                }
+            }
+        }
+    }
+    heights
+}
+
+/// The place of a triangle's corner in the rows and columns of `Base.heights`, and its height.
+priv fn top_corner(shape: Shape, corner: u64) -> [f32; 3] {
+    let from = shape.triangles[corner].to_u64() * PARTS
+    [to_place(shape.corners[from]), to_place(shape.corners[from + 2]), shape.corners[from + 1]]
+}
+
+/// The first place in a range, and the one after the last.
+priv fn places_in(a: f32, b: f32, c: f32) -> (u64, u64) {
+    let first = (a.min(b).min(c) - 0.5).ceil().max(0.0).to_u64()
+    let last = (a.max(b).max(c) - 0.5).floor()
+    (first, if last < 0.0 { 0 } else { std.num.min(last.to_u64() + 1, PLACES) })
+}
+
+/// Where something is in a row of `Base.heights`, which goes a bit past the base's sides.
+priv fn to_place(position: f32) -> f32 { (position / 1.1 + 1.0) * (PLACES / 2).to_f32() }
+
+priv fn in_order(move values: Vec<f32>) -> Vec<f32> {
+    std.slice.sort_f32(mut values.view_of_mut())
+    values
+}
+
+/// The value that this part of the others are below, or zero if there are none.
+priv fn value_at(sorted: [f32], below: f32) -> f32 {
+    if sorted.len() == 0 { return 0.0 }
+    sorted[std.num.min((sorted.len().to_f32() * below).to_u64(), sorted.len() - 1)]
+}
+
+/// Spots for a number of figures: how far each is to the right and to the front, and how much
+/// space it has around it.
+pub fn spread(count: u64) -> Vec<(f32, f32, f32)> {
+    // In a circle, and in two of them when it gets crowded.
+    let inside = if count <= 6 { 0 } else if count <= 8 { 1 } else { (count.to_f32() * 0.3).round().to_u64() }
+    let all = circle(count - inside, SURFACE_RADIUS * 0.96)
+    if inside == 0 { return all }
+    let (x, z, space) = all[0]
+    // Neither circle's figures should be much bigger than the other's.
+    for spot in circle(inside, away(x, z) - space) { all.push((spot.0, spot.1, spot.2.min(space * 1.25))) }
+    all
+}
+
+priv fn circle(count: u64, edge: f32) -> Vec<(f32, f32, f32)> {
+    if count == 0 { return [] }
+    if count == 1 { return [(0.0, 0.0, edge)] }
+    let half = std.f32.sin(std.f32.PI / count.to_f32())
+    let out = edge / (1.0 + half)
+    let all: Vec<(f32, f32, f32)> = []
+    for index in 0..count {
+        // Two are at the front, and the sides mirror each other.
+        let (sin, cos) = std.f32.sin_cos((index.to_f32() + 0.5) * FULL_TURN / count.to_f32())
+        all.push((0.0 - sin * out, cos * out, out * half))
+    }
+    all
+}

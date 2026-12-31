@@ -1,0 +1,161 @@
+namespace skylauncher.figures
+
+priv fn join(folder: str, name: str) -> str { skylauncher.paths.join(folder, name) }
+
+priv fn figures(library: FigureLibrary) -> Vec<FigureFile> {
+    match library {
+        .Ready { figures, .. } => figures.clone()
+        .Unavailable { .. } => []
+    }
+}
+
+test "lists figures in folders and marks damaged ones" {
+    provide { std.sys.MemFs } {
+        let giants = join("/mine", "Giants")
+        let fire = join(giants, "Fire")
+        std.sys.Fs.make_dir_all(fire)?
+        let spyro = skylauncher.test_support.figure(0x10)
+        spyro[skylauncher.portal.VERSION_AT] = 0x03
+        spyro[skylauncher.portal.VERSION_AT + 1] = 0x24
+        std.sys.Fs.write_atomic(join("/mine", "spyro.sky"), spyro.view_of())?
+        let hot_dog = skylauncher.test_support.write_figure(fire, "Hot Dog", 0x68)?
+        std.sys.write_text(join("/mine", "Broken.SKY"), "too short")?
+        std.sys.write_text(join("/mine", "Spyro.sky.tmp"), "")?
+        std.sys.write_text(join("/mine", "notes.txt"), "")?
+
+        let library = FiguresFolder { path: "/mine", is_default: false }.look()
+        assert library is .Ready { is_default: false, .. }
+        let found = figures(library)
+        let names: Vec<str> = ["Broken", "Hot Dog", "spyro"]
+        assert [figure.name.clone() for figure in found] == names
+        assert !found[0].usable && found[0].model == .None && found[0].base == .None
+        assert found[0].group == .None
+        assert found[1].usable && found[1].path == hot_dog
+        assert found[1].group == .Some("Giants / Fire")
+        assert found[1].model is .Some(model) && model.name() == "104"
+        assert found[2].usable && found[2].group == .None
+        assert found[2].model is .Some(model) && model.name() == "16-legendary"
+        assert found[2].base == skylauncher.models.Base.of_figure(16, 0x2403)
+    }
+}
+
+test "a missing folder of the user's is unavailable but an uncreated default is empty" {
+    provide { std.sys.MemFs } {
+        let default = FiguresFolder { path: "/collection", is_default: true }.look()
+        assert default == FigureLibrary.Ready { folder: "/collection", is_default: true, figures: [] }
+        let custom = FiguresFolder { path: "/unplugged drive", is_default: false }.look()
+        assert custom == FigureLibrary.Unavailable { folder: "/unplugged drive" }
+    }
+}
+
+test "creating figures makes the default folder and never overwrites" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let folder = FiguresFolder { path: "/collection", is_default: true }
+        let first = folder.create(16)?
+        assert first.name == "Spyro"
+        assert skylauncher.paths.is_file(join("/collection", "Spyro.sky"))
+        let second = folder.create(16)?
+        assert second.name == "Spyro 2"
+        let first_bytes = std.sys.Fs.read(first.path)?
+        let second_bytes = std.sys.Fs.read(second.path)?
+        assert first_bytes.len() == skylauncher.portal.FIGURE_SIZE
+        assert second_bytes.len() == skylauncher.portal.FIGURE_SIZE
+        assert first_bytes.slice(0, 4) != second_bytes.slice(0, 4)
+
+        let found = figures(folder.look())
+        assert found.len() == 2
+        assert found.all({ figure => figure.usable && figure.character == .Some(16) })
+    }
+}
+
+test "creating rejects unknown characters and missing folders of the user's" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        assert (try FiguresFolder { path: "/collection", is_default: true }.create(9999)).is_err()
+        assert (try FiguresFolder { path: "/gone", is_default: false }.create(16)).is_err()
+        assert !skylauncher.paths.exists("/gone")
+    }
+}
+
+test "importing copies valid files, skips bad ones and keeps existing files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let collection = join(dir.path(), "collection")
+        let incoming = join(dir.path(), "incoming")
+        std.sys.Fs.make_dir_all(incoming)?
+        let folder = FiguresFolder { path: collection.clone(), is_default: true }
+        let existing = folder.create(16)?
+        let existing_bytes = std.sys.Fs.read(existing.path)?
+
+        let sources: Vec<str> = [existing.path.clone()]
+        sources.push(skylauncher.test_support.write_figure(incoming, "Spyro", 16)?)
+        sources.push(skylauncher.test_support.write_figure(incoming, "Gill Grunt", 14)?)
+        sources.push(join(incoming, "Broken.sky"))
+        std.sys.write_text(join(incoming, "Broken.sky"), "not a figure")?
+
+        let result = folder.import(sources)?
+        assert result == ImportedFigures { added: 2, already_here: 1, skipped: ["Broken.sky"] }
+        // The first Spyro was not overwritten.
+        assert std.sys.Fs.read(existing.path)? == existing_bytes
+        assert skylauncher.paths.is_file(join(collection, "Spyro 2.sky"))
+        assert skylauncher.paths.is_file(join(collection, "Gill Grunt.sky"))
+        assert figures(folder.look()).len() == 3
+    }
+}
+
+test "deleting removes the file and nothing else" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let folder = FiguresFolder { path: "/collection", is_default: true }
+        let spyro = folder.create(16)?
+        folder.create(14)?
+        delete(spyro.path)?
+        delete(spyro.path)?
+        let found = figures(folder.look())
+        assert found.len() == 1
+        assert found[0].name == "Gill Grunt"
+    }
+}
+
+test "exporting copies single figures and whole collections safely" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let collection = join(dir.path(), "collection")
+        let water = join(collection, "Water")
+        std.sys.Fs.make_dir_all(water)?
+        let spyro = skylauncher.test_support.write_figure(collection, "Spyro", 16)?
+        let gill = skylauncher.test_support.write_figure(water, "Gill Grunt", 14)?
+        std.sys.write_text(join(collection, "Broken.sky"), "too short")?
+
+        // One figure, also onto itself.
+        let single = join(join(dir.path(), "backup"), "My Spyro.sky")
+        assert export_file(spyro, single)? == "My Spyro.sky"
+        assert std.sys.Fs.read(single)? == std.sys.Fs.read(spyro)?
+        assert export_file(spyro, spyro)? == "Spyro.sky"
+        assert std.sys.Fs.read(spyro)?.len() == skylauncher.portal.FIGURE_SIZE
+
+        // Not into the same folder or one inside it.
+        let folder = FiguresFolder { path: collection.clone(), is_default: false }
+        assert (try folder.export_all(collection)).is_err()
+        assert (try folder.export_all(water)).is_err()
+
+        // Keeps subfolders, skips damaged files and overwrites nothing.
+        let backup = join(dir.path(), "all-backup")
+        std.sys.Fs.make_dir_all(backup)?
+        std.sys.write_text(join(backup, "Spyro.sky"), "keep existing")?
+        assert folder.export_all(backup)? == 2
+        assert std.sys.Fs.read_text(join(backup, "Spyro.sky"))? == "keep existing"
+        assert std.sys.Fs.read(join(backup, "Spyro 2.sky"))? == std.sys.Fs.read(spyro)?
+        assert std.sys.Fs.read(join(join(backup, "Water"), "Gill Grunt.sky"))? == std.sys.Fs.read(gill)?
+        assert !skylauncher.paths.exists(join(backup, "Broken.sky"))
+    }
+}
+
+test "file names lose what Windows does not allow" {
+    assert usable_name("Spyro") == "Spyro"
+    assert usable_name(" a:b?.. ") == "a b"
+    assert usable_name("...") == "Figure"
+    assert usable_name("com1") == "Figure"
+    assert usable_name("LPT0") == "LPT0"
+    assert usable_name("Éruptor") == "Éruptor"
+}

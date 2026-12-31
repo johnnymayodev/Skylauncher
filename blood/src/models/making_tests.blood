@@ -1,0 +1,206 @@
+namespace skylauncher.models
+
+// What's made from the games' files: pictures, 3D models and the folder with them.
+
+/// A shape that faces the front, with one color.
+priv fn shape(corners: Vec<[f32; 3]>, triangles: Vec<[u32; 3]>, color: u16, tint: [f32; 3]) -> Part {
+    Part {
+        corners: [Corner { position: it, facing: [0.0, 0.0, 1.0], texture: [it[0], -it[1]] } for it in corners]
+        triangles: triangles.clone()
+        texture: Texture.new(square_of([color, color, color, color]), 0, 8, 8) ?? Texture { width: 0, height: 0, pixels: [] }
+        tint
+    }
+}
+
+/// A square as high as it's wide.
+priv fn square(color: u16, side: f32, z: f32, tint: [f32; 3]) -> Part {
+    shape([[-side, 0.0, z], [side, 0.0, z], [side, 2.0 * side, z], [-side, 2.0 * side, z]], [[0, 1, 2], [0, 3, 2]], color, tint)
+}
+
+priv fn triangle(color: u16, tint: [f32; 3]) -> Part {
+    shape([[-1.0, 0.0, 0.5], [1.0, 0.0, 0.5], [1.0, 2.0, 0.5]], [[0, 1, 2]], color, tint)
+}
+
+test "closer parts cover others and the rest is see-through" {
+    let .Some(picture) = draw([square(0xF800, 0.5, 1.0, [1.0, 1.0, 1.0]), square(0xFFFF, 1.0, 0.0, [0.0, 0.5, 1.0])]) else {
+        fail skylauncher.problem("there's something to see")
+    }
+    assert std.num.max(picture.width, picture.height) == 480
+    assert picture.pixels.len() == picture.width * picture.height * 4
+    let front = ((picture.height * 3 / 4) * picture.width + picture.width / 2) * 4
+    assert picture.pixels[front] > 200 && picture.pixels[front + 1] == 0 && picture.pixels[front + 2] == 0 && picture.pixels[front + 3] == 255
+    let back = (picture.height / 5 * picture.width + picture.width / 2) * 4
+    assert picture.pixels[back] == 0 && picture.pixels[back + 1] > 100 && picture.pixels[back + 2] > picture.pixels[back + 1]
+    // The smaller square is closer, so from above it sticks out at the bottom.
+    assert picture.pixels[((picture.height - 1) * picture.width + 2) * 4 + 3] == 0
+}
+
+test "nothing makes no picture" {
+    assert draw([]).is_none()
+    assert draw([square(0xF800, 0.0, 0.0, [1.0, 1.0, 1.0])]).is_none()
+}
+
+test "a model has every part and each texture once" {
+    let .Some(file) = save([triangle(0xF800, [1.0, 1.0, 1.0]), triangle(0x001F, [0.5, 1.0, 2.0]), triangle(0xF800, [1.0, 1.0, 1.0])]) else {
+        fail skylauncher.problem("there's something to save")
+    }
+    assert has_at(file, 0, "glTF") && std.bytes.load_u32_le(file, 4) == 2
+    assert std.bytes.load_u32_le(file, 8).to_u64() == file.len()
+    assert has_at(file, 16, "JSON")
+    let data = 20 + std.bytes.load_u32_le(file, 12).to_u64()
+    assert has_at(file, data + 4, "BIN\0")
+    assert data + 8 + std.bytes.load_u32_le(file, data).to_u64() == file.len()
+    let about = std.json.decode_bytes<GlbFile>(file.view_range(20, data))?
+    assert about.buffers[0].byte_length == file.len() - data - 8
+
+    let shapes = about.meshes[0].primitives.clone()
+    assert shapes.len() == 3 && about.images.len() == 2
+    assert [it.pbr_metallic_roughness.base_color_texture.index for it in about.materials] == [0, 1, 0]
+    assert about.materials[1].pbr_metallic_roughness.base_color_factor == [0.5, 1.0, 1.0, 1.0]
+
+    let positions = about.accessors[shapes[1].attributes.position].clone()
+    assert positions.min == .Some([-1.0, 0.0, 0.5])
+    assert positions.max == .Some([1.0, 2.0, 0.5])
+    assert about.buffer_views[positions.buffer_view].byte_length == 3 * 3 * 4
+    let corners = data + 8 + about.buffer_views[about.accessors[shapes[1].indices].buffer_view].byte_offset
+    assert file.slice(corners, corners + 12) == [0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]
+    let picture = data + 8 + about.buffer_views[about.images[1].buffer_view].byte_offset
+    assert file.slice(picture, picture + 4) == [0x89, 0x50, 0x4E, 0x47]
+}
+
+test "nothing or damage makes no model" {
+    assert save([]).is_none()
+    let damaged = triangle(0xF800, [1.0, 1.0, 1.0])
+    damaged.corners[1].position[2] = std.f32.from_bits(0x7FC0_0000)
+    assert save([damaged]).is_none()
+}
+
+test "a picture file has the same pixels" {
+    // Something for every kind of row: flat, slanted, and noise.
+    let pixels: Vec<u8> = []
+    let noise: u32 = 1
+    for y in 0..24 {
+        for x in 0..10 {
+            for part in 0..4 {
+                noise = noise * 1103 % 65537
+                pixels.push(if y < 8 { 200 } else if y < 16 { (x * 9 + y * 5 + part).to_u8() } else { noise.to_u8() })
+            }
+        }
+    }
+    let file = png(10, 24, pixels)
+    let start: u64 = 33
+    let length = std.bytes.load_u32_be(file, start).to_u64()
+    assert has_at(file, start + 4, "IDAT")
+    let rows = std.compress.deflate.inflate_zlib(file.view_range(start + 8, start + 8 + length), std.compress.deflate.Options {})?
+    let read: Vec<u8> = []
+    for y in 0..24 {
+        for x in 0..40 {
+            let left: u8 = if x >= 4 { read[y * 40 + x - 4] } else { 0 }
+            let above: u8 = if y > 0 { read[(y - 1) * 40 + x] } else { 0 }
+            let corner: u8 = if x >= 4 && y > 0 { read[(y - 1) * 40 + x - 4] } else { 0 }
+            let guess = match rows[y * 41] {
+                0 => 0
+                1 => left
+                2 => above
+                _ => closest(left, above, corner)
+            }
+            read.push(rows[y * 41 + 1 + x].wrapping_add(guess))
+        }
+    }
+    assert read == pixels
+}
+
+priv fn message(result: Result<(), skylauncher.Problem>) -> str {
+    match result {
+        .Ok(_) => ""
+        .Err(problem) => problem.text.clone()
+    }
+}
+
+test "a failed try keeps the pictures there are" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = skylauncher.paths.join(dir.path(), "figures")
+        let temporary = skylauncher.paths.join(dir.path(), "temporary")
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(skylauncher.paths.join(folder, "16.png"), "a picture")?
+        std.sys.write_text(skylauncher.paths.join(folder, RECORD), "{\"version\":$VERSION,\"games\":[\"SSP\"]}")?
+        let models = FigureModels.new()
+        defer models.close()
+        let dolphin = skylauncher.paths.join(dir.path(), "Dolphin.exe")
+        let discs: Vec<GameDisc> = [.{ game: "SSP", path: skylauncher.paths.join(dir.path(), "game.iso") }]
+
+        assert std.text.contains(message(try models.make([], dolphin, folder, temporary, .None, 2)), "game folders")
+        assert std.text.contains(message(try models.make(discs, dolphin, folder, temporary, .None, 2)), "DolphinTool.exe")
+        // A tool that doesn't start.
+        std.sys.write_text(skylauncher.paths.join(dir.path(), "DolphinTool.exe"), "")?
+        assert std.text.contains(message(try models.make(discs, dolphin, folder, temporary, .Some(SPACE_NEEDED - 1), 2)), "free space")
+        assert std.text.contains(message(try models.make(discs, dolphin, folder, temporary, .None, 2)), "No figures")
+        assert std.text.contains(message(try models.make(discs, dolphin, folder, temporary, .Some(SPACE_NEEDED), 2)), "No figures")
+        assert !skylauncher.paths.exists(temporary)
+        assert models.progress().is_none()
+
+        let status = status(folder, ["SSP"])
+        assert status.pictures == ["16"]
+        assert status.models.is_empty()
+        assert !status.is_outdated && status.made_at > 0
+        assert status.games == [ModelGame { id: "SSP", is_found: true, is_used: true }]
+
+        models.remove(folder)?
+        models.remove(folder)?
+        assert skylauncher.models.status(folder, []).pictures.is_empty()
+    }
+}
+
+test "new pictures replace the old ones" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let folder = skylauncher.paths.join(skylauncher.paths.join(dir.path(), "app"), "figures")
+        let new = skylauncher.paths.join(dir.path(), "new")
+        for name in ["1", "2"] {
+            std.sys.Fs.make_dir_all(new)?
+            std.sys.write_text(skylauncher.paths.join(new, "$name.png"), name)?
+            replace_folder(folder, new)?
+        }
+        let status = status(folder, [])
+        assert status.pictures == ["2"]
+        // They have no record, so they're from an unknown version.
+        assert status.is_outdated
+    }
+}
+
+test "work happens once at a time" {
+    provide { std.sys.Host } {
+        let models = FigureModels.new()
+        defer models.close()
+        models.start("SSP")?
+        assert (try models.start("SSP")).is_err()
+        assert (try models.remove("figures")).is_err()
+        models.finish()
+        assert (try models.start("SSP")).is_ok()
+    }
+}
+
+/// Set `SKYLAUNCHER_GAME` to a copy of Spyro's Adventure, `SKYLAUNCHER_DOLPHIN` to
+/// `Dolphin.exe`, and `SKYLAUNCHER_PICTURES` to a folder for the pictures.
+test "makes every picture from the real game" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let disc = std.sys.Env.var("SKYLAUNCHER_GAME") ?? ""
+        let dolphin = std.sys.Env.var("SKYLAUNCHER_DOLPHIN") ?? ""
+        let folder = std.sys.Env.var("SKYLAUNCHER_PICTURES") ?? ""
+        if disc == "" || dolphin == "" || folder == "" {
+            std.r#test.skip("needs the real game")
+            return
+        }
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let models = FigureModels.new()
+        defer models.close()
+        models.make([.{ game: "SSP", path: disc }], dolphin, folder, skylauncher.paths.join(dir.path(), "t"), .None, 6)?
+        let status = status(folder, ["SSP"])
+        assert status.pictures.len() == 37
+        assert status.models == status.pictures
+    }
+}

@@ -1,0 +1,136 @@
+namespace skylauncher.app
+
+/// The whole window.
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let l = Look.of(s)
+    let back = v.style(ui.Style { bg: .Some(l.background) })
+    v.stack("root", ui.Box { style: back, h: .Fill }) { mut v =>
+        // Nothing else works without Dolphin, so setup takes over until it's ready.
+        if !(s.dolphin is .Some(.Ready { .. })) {
+            l.first_setup(mut v, s)
+            return
+        }
+        if l.is_narrow {
+            v.col("app", ui.Box { h: .Fill }) { mut v =>
+                l.top_bar(mut v, s)
+                l.line(mut v, "line")
+                l.main(mut v, s, l.width)
+            }
+        } else {
+            v.row("app", ui.Box { h: .Fill }) { mut v =>
+                l.sidebar(mut v, s)
+                let line = v.style(ui.Style { bg: .Some(l.border) })
+                v.rect("line", ui.Box { style: line, w: .Fixed { pt: 1.0 }, h: .Fill })
+                v.decorative()
+                l.main(mut v, s, l.width - 13.0 * l.rem)
+            }
+        }
+        l.dragged_picture(mut v, s)
+        l.question(mut v, s)
+        l.menu(mut v, s)
+        match s.dialog {
+            .None => ()
+            .Some(.AddFigures) => l.add_figures_dialog(mut v, s)
+            .Some(.RemoveFigure(figure)) => l.remove_figure_dialog(mut v, s, figure)
+            .Some(.RemoveDriver) => l.remove_driver_dialog(mut v)
+        }
+    }
+}
+
+priv fn Look.first_setup(l: Look, mut v: ui.View<Msg>, s: State) {
+    let .Some(setup) = s.dolphin_setup() else { return }
+    let width = l.width.min(40.0 * l.rem) - 4.0 * l.rem
+    v.scroll("first", ui.Box { h: .Fill }) { mut v =>
+        v.col("center", ui.Box { min_h: l.height, justify: .Center, pad: ui.Insets.xy((l.width - width) / 2.0, 3.0 * l.rem) }) { mut v =>
+            l.setup(mut v, width, setup)
+        }
+    }
+}
+
+priv fn Look.main(l: Look, mut v: ui.View<Msg>, s: State, width: f32) {
+    let (side, top, bottom): (f32, f32, f32) = if l.is_narrow { (1.25, 1.5, 1.5) } else { (2.5, 1.5, 2.0) }
+    let pad = ui.Insets { left: side * l.rem, top: top * l.rem, right: side * l.rem, bottom: bottom * l.rem }
+    let inside = width - side * 2.0 * l.rem
+    // The bar at the top is as high as its buttons.
+    let bar: f32 = if l.is_narrow { 3.75 * l.rem + 1.0 } else { 0.0 }
+    let height = l.height - (top + bottom) * l.rem - bar
+    let shows_portal = s.view is .Portal && s.is_portal_ready()
+    if shows_portal && !l.is_narrow {
+        v.col("main", ui.Box { h: .Fill, pad }) { mut v => l.portal_screen(mut v, s, inside, height) }
+        return
+    }
+    v.scroll("main", ui.Box { h: .Fill, pad }) { mut v =>
+        match s.view {
+            .Library => l.library_screen(mut v, s, inside, height)
+            .Portal => if shows_portal { l.portal_screen(mut v, s, inside, height) } else { l.driver_screen(mut v, s, inside) }
+            .Settings => l.settings_screen(mut v, s, inside)
+        }
+    }
+}
+
+priv fn Look.driver_screen(l: Look, mut v: ui.View<Msg>, s: State, width: f32) {
+    let .Some(setup) = s.driver_setup() else { return }
+    let most = width.min(64.0 * l.rem)
+    v.col("setup", ui.Box { pad: ui.Insets.xy((width - most) / 2.0, 0.0) }) { mut v => l.setup(mut v, most, setup) }
+}
+
+priv fn State.views(s: State) -> Vec<View> { if s.has_portal() { [.Library, .Portal, .Settings] } else { [.Library, .Settings] } }
+
+priv fn Look.view_button(l: Look, mut v: ui.View<Msg>, s: State, view: View, width: Option<f32>) {
+    let is_current = s.view == view
+    let name = match view { .Library => "Library", .Portal => "Portal", .Settings => "Settings" }
+    let font = l.font(Words { face: if is_current { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } })
+    let color = if is_current { l.foreground } else { l.muted_foreground }
+    let bg = if is_current { l.muted } else { ui.Color.clear() }
+    let style = v.style(ui.Style {
+        radius: 0.375 * l.rem, bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg)
+        color: .Some(color), hover_color: .Some(l.foreground), pressed_color: .Some(color)
+        font, text_align: .Some(.Left), text_trim: .Cap, pad: ui.Insets.xy(0.75 * l.rem, 0.0)
+    })
+    let wide = width ?? v.measure_text(name, font).ceil() + 1.5 * l.rem + 1.0
+    v.button_box(name, name, .Fixed { pt: wide }, .Fixed { pt: 2.5 * l.rem }, style, .Go(view))
+    v.describe(if is_current { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// Goes between the screens. In a narrow window it's a bar at the top.
+priv fn Look.sidebar(l: Look, mut v: ui.View<Msg>, s: State) {
+    let pad = ui.Insets { left: 0.75 * l.rem, top: 1.5 * l.rem, right: 0.75 * l.rem, bottom: l.rem }
+    v.col("side", ui.Box { w: .Fixed { pt: 13.0 * l.rem - 1.0 }, h: .Fill, pad }) { mut v =>
+        v.col("name", ui.Box { pad: ui.Insets.xy(0.75 * l.rem, 0.0) }) { mut v =>
+            l.text(mut v, "words", "Skylauncher", Words { size: 1.125, line: 1.5556, face: ui.FACE_SEMIBOLD })
+        }
+        l.space(mut v, "below name", 1.5)
+        v.col("views", ui.Box { gap: 0.125 * l.rem }) { mut v =>
+            for view in s.views() { l.view_button(mut v, s, view, .Some(11.5 * l.rem - 1.0)) }
+        }
+        v.spacer("between", .Fill, .Fill)
+        if s.is_portal_ready() { l.portal_status(mut v, s) }
+    }
+}
+
+priv fn Look.top_bar(l: Look, mut v: ui.View<Msg>, s: State) {
+    v.row("side", ui.Box { h: .Fixed { pt: 3.75 * l.rem }, gap: 0.5 * l.rem, align: .Center, pad: ui.Insets.xy(l.rem, 0.0) }) { mut v =>
+        l.text(mut v, "name", "Skylauncher", Words { size: 1.125, line: 1.5556, face: ui.FACE_SEMIBOLD })
+        v.row("views", ui.Box { w: .Hug, gap: 0.125 * l.rem }) { mut v => for view in s.views() { l.view_button(mut v, s, view, .None) } }
+    }
+}
+
+/// How the portal is doing, on every screen.
+priv fn Look.portal_status(l: Look, mut v: ui.View<Msg>, s: State) {
+    let small = Words { size: 0.875, line: 1.4286 }
+    let style = v.style(ui.Style { radius: 0.375 * l.rem, bg: .Some(ui.Color.clear()), hover_bg: .Some(l.muted), pressed_bg: .Some(ui.Color.clear()) })
+    v.row("portal", ui.Box { style, gap: 0.625 * l.rem, pad: ui.Insets.xy(0.75 * l.rem, 0.5 * l.rem) }) { mut v =>
+        v.on_click(.Go(.Portal))
+        v.col("light", ui.Box { w: .Fixed { pt: 0.5 * l.rem }, pad: ui.Insets { left: 0.0, top: 0.375 * l.rem, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let dot = v.style(ui.Style { corners: .Circle, bg: .Some(if s.portal.connection is .Connected { l.primary } else { l.muted_foreground }) })
+            v.rect("dot", ui.Box { style: dot, h: .Fixed { pt: 0.5 * l.rem } })
+            v.decorative()
+        }
+        v.col("words", ui.Box {}) { mut v =>
+            let words = match s.portal.connection { .Connected => "Portal plugged in", .Connecting => "Plugging in…", .Unplugged => "Portal unplugged" }
+            l.text(mut v, "state", words, Words { face: ui.FACE_SEMIBOLD, ..small })
+            let names = std.text.join([figure.name.clone() for figure in s.portal.figures], ", ")
+            l.text(mut v, "figures", if std.text.is_empty(names) { "No figures on it" } else { names }, Words { color: .Some(l.muted_foreground), ..small })
+        }
+    }
+}

@@ -1,0 +1,44 @@
+namespace skylauncher.models
+
+test "figures and files of the same character have the same name" {
+    let cases: Vec<(u16, u16, str)> = [
+        (16, 0x0000, "016_Spyro"),
+        (16, 0x3810, "016_Spyro"),
+        (16, 0x2C02, "016_Spyro_Dark"),
+        (28, 0x0000, "016_Spyro_Dark"),
+        (416, 0x0000, "016_Spyro_Legendary"),
+        (15, 0x1C03, "015_Yeti_Legendary"),
+        // Golden, but the same as usual in the games.
+        (11, 0x1802, "011_Archer"),
+        (108, 0x1402, "108_Alchemist_Red"),
+        (113, 0x1206, "113_Myconman"),
+        (475, 0x3000, "475_Shamrock"),
+        (540, 0x3402, "497_Mini_Barkley_Alt"),
+        (505, 0x3000, "495_Mini_Terrabite"),
+        (510, 0x3000, "505_Mini_Drobot"),
+        (1010, 0x2402, "1010_MagnaCharge_Bot_Nitro"),
+        (2012, 0x2403, "2012_NightShift_Top_Legendary"),
+    ]
+    for case in cases {
+        assert Model.of_file(case.2) == .Some(Model.of_figure(case.0, case.1))
+    }
+    assert Model.of_figure(416, 0).name() == "16-legendary"
+    assert Model.of_figure(28, 0).name() == "16-special"
+    assert Model.of_figure(3220, 0x4000).name() == "3220"
+}
+
+test "files that are not a figure are left out" {
+    let files: Vec<str> = [
+        "031_musicmini",
+        "099_Debug_Minion",
+        "113_Sniper",
+        "475_Life_Harvester",
+        "108_Alchemist_Alt2014",
+        "1012_BirdCopter",
+        "1113_Thrasher_ALT",
+        "CardGame_Deck_023",
+        "016",
+        "",
+    ]
+    for file in files { assert Model.of_file(file) == .None }
+}

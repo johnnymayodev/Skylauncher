@@ -1,0 +1,231 @@
+namespace skylauncher.app
+
+/// What the pointer or keyboard does to the 3D portal. Places are in the window, and times
+/// are in seconds.
+@derive(Copy, Eq)
+pub enum StageInput {
+    Down { x: f32, y: f32, at: f64, clicks: u64 }
+    Move { x: f32, y: f32, at: f64 }
+    Up { x: f32, y: f32, at: f64 }
+    Cancel
+    Leave
+    /// In degrees.
+    TurnBy(f32)
+    Reset
+}
+
+/// Where the pointer has hold of the portal, to turn it.
+@derive(Copy)
+priv struct Turning {
+    x: f32
+    y: f32
+    at: f64
+    /// Where it went down, until it has moved too far for a click.
+    start: Option<(f32, f32)>
+}
+
+/// The portal from Spyro's Adventure in 3D. Users can turn it, click a figure to swap or
+/// remove it, and drag figures off it. The keyboard's way to do that is the list of figures.
+pub struct StageView {
+    pub stage: skylauncher.scene.Stage
+    /// Whether the portal's own model is loaded.
+    pub is_open: bool
+    pub canvas: skylauncher.scene.Canvas
+    /// What the window drew it in, once it has.
+    pub picture: Option<ui.ImageId>
+    /// The figure that the pointer is over, by its key.
+    pub over: Option<str>
+    priv turning: Option<Turning>
+    /// What to load for the flat pictures and models, by their names on the stage.
+    priv flats: Map<str, Flat>
+    priv models: Map<str, str>
+    /// The keys of the figures that are shown.
+    priv keys: Vec<(str, skylauncher.portal.PlacedFigure)>
+}
+
+pub fn StageView.new() -> StageView {
+    .{
+        stage: skylauncher.scene.Stage.new([], false)
+        is_open: false
+        canvas: skylauncher.scene.Canvas.new(1, 1)
+        picture: .None
+        over: .None
+        turning: .None
+        flats: Map.new()
+        models: Map.new()
+        keys: []
+    }
+}
+
+pub fn StageView.open(mut v: StageView, move portal: Vec<skylauncher.scene.Shape>, is_still: bool) {
+    v.stage = skylauncher.scene.Stage.new(move portal, is_still)
+    v.is_open = true
+}
+
+/// The figure that's drawn at a place in the view, by its key.
+pub fn StageView.at(v: StageView, area: ui.Rect, x: f32, y: f32) -> Option<str> {
+    let (across, down) = ((x - area.x) / area.w, (y - area.y) / area.h)
+    if across < 0.0 || down < 0.0 || across >= 1.0 || down >= 1.0 { return .None }
+    let number = v.canvas.number_at((across * v.canvas.width.to_f32()).to_u64(), (down * v.canvas.height.to_f32()).to_u64())
+    v.stage.key_of(number)
+}
+
+/// Where the portal itself is in the window, without the empty space around it.
+pub fn State.portal_area(s: State) -> Option<ui.Rect> {
+    let view = s.portal_rect?
+    if s.flat_portal() is .Some(look) { return s.board_area(look) }
+    if !s.stage.is_open { return .Some(view) }
+    .Some(in_window(s.stage.stage.area(view.w, view.h), view))
+}
+
+/// Where a figure on the 3D portal is in the window.
+pub fn State.figure_area(s: State, key: str) -> Option<ui.Rect> {
+    let view = s.portal_rect?
+    .Some(in_window(s.stage.stage.area_of(key, view.w, view.h)?, view))
+}
+
+priv fn in_window(area: skylauncher.scene.Area, view: ui.Rect) -> ui.Rect {
+    .{ x: view.x + area.left, y: view.y + area.top, w: area.width, h: area.height }
+}
+
+pub fn State.touch(mut s: State, input: StageInput) {
+    match input {
+        .TurnBy(degrees) => s.stage.stage.turn_by(degrees)
+        .Reset => s.stage.stage.reset()
+        .Leave => s.stage.over = .None
+        .Cancel => {
+            s.drag = .None
+            if s.stage.turning is .Some(_) { s.stage.stage.release(1.0) }
+            s.stage.turning = .None
+        }
+        .Down { x, y, at, clicks } => {
+            let .Some(view) = s.portal_rect else { return }
+            if clicks == 2 {
+                s.stage.stage.reset()
+                return
+            }
+            // It stops turning, so that a figure doesn't slide away from the pointer.
+            s.stage.stage.hold()
+            if !s.locks_figures() && s.stage.at(view, x, y) is .Some(key) && s.stage.placed(key) is .Some(figure) {
+                s.stage.stage.release(1.0)
+                let bounds = s.figure_area(key) ?? ui.Rect { x, y, w: 0.0, h: 0.0 }
+                s.grab(.{ figure: Held.of_placed(figure), from: .Stage(key), bounds }, x, y)
+                return
+            }
+            s.stage.turning = .Some(.{ x, y, at, start: .Some((x, y)) })
+        }
+        .Move { x, y, at } => {
+            let .Some(view) = s.portal_rect else { return }
+            let .Some(from) = s.stage.turning else {
+                if s.drag is .None { s.stage.over = s.stage.at(view, x, y) } else { s.move_to(x, y) }
+                return
+            }
+            let start = from.start
+            if start is .Some((start_x, start_y)) && is_drag(x - start_x, y - start_y) {
+                start = .None
+                s.asking = .None
+            }
+            s.stage.stage.drag((x - from.x) / view.w, (y - from.y) / view.w, (at - from.at).to_f32())
+            s.stage.turning = .Some(.{ x, y, at, start })
+        }
+        .Up { x, y, at } => {
+            let .Some(from) = s.stage.turning else {
+                s.let_go(x, y)
+                return
+            }
+            s.stage.stage.release((at - from.at).to_f32())
+            s.stage.turning = .None
+            if from.start is .Some(_) { s.asking = .None }
+        }
+    }
+}
+
+pub fn StageView.placed(v: StageView, key: str) -> Option<skylauncher.portal.PlacedFigure> {
+    for (known, figure) in v.keys { if known == key { return .Some(figure.clone()) } }
+    .None
+}
+
+/// Shows what there is to show on the 3D portal, and has what's missing loaded.
+pub fn State.arrange_stage(mut s: State) {
+    if !s.stage.is_open || s.flat_portal() is .Some(_) { return }
+    let standers: Vec<skylauncher.scene.Stander> = []
+    let outlined: Vec<str> = []
+    let keys: Vec<(str, skylauncher.portal.PlacedFigure)> = []
+    let is_locked = s.locks_figures()
+    let swapped: Option<u64> = if s.swapped() is .Some(figure) { .Some(figure.slot) } else { .None }
+    for one in s.shown() {
+        let figure = one.figure
+        let look = s.figure_look(.Some(figure.character), .Some(figure.model))
+        let (flat_name, flat, model) = s.on_stage(figure.name, look)
+        let key = "${figure.slot} ${figure.path} $flat_name"
+        s.stage.flats.put(flat_name.clone(), flat)
+        let base: Option<skylauncher.scene.Stand> = .None
+        if figure.base is .Some(under) {
+            base = .Some(.{ model: under.element.name().clone(), plastic: plastic(under.plastic) })
+        }
+        if model is .Some(file) { s.stage.models.put(file.name.clone(), file.model.clone()) }
+        let model_name: Option<str> = if model is .Some(file) { .Some(file.name.clone()) } else { .None }
+        standers.push(.{ key: key.clone(), model: model_name, base, flat: flat_name, is_preview: one.is_preview })
+        let is_asked = s.asking is .Some(asking) && asking.from is .Stage(asked) && asked == key
+        let is_over = !is_locked && s.stage.over is .Some(over) && over == key
+        if is_asked || is_over || swapped is .Some(slot) && slot == figure.slot { outlined.push(key.clone()) }
+        keys.push((key, figure.clone()))
+    }
+    let light = s.light()
+    s.stage.keys = move keys
+    s.stage.stage.is_still = s.appearance.is_still
+    s.stage.stage.set_light(s.portal.connection is .Connected, light)
+    s.stage.stage.set_figures(standers)
+    s.stage.stage.set_outlined(outlined)
+    for wanted in s.stage.stage.wanted() {
+        match wanted {
+            .Model(name) => if s.ask_once("model $name") {
+                let model = s.stage.models.lookup(name) ?? ""
+                s.look(.Background, .LoadModel(.{ name: name.clone(), model }))
+            }
+            .Base(name) => if s.ask_once("base $name") { s.look(.Background, .LoadBase(name.clone())) }
+            .Flat(name) => if s.ask_once("flat $name") {
+                let flat = s.stage.flats.lookup(name) ?? Flat.Nothing
+                s.look(.Background, .LoadFlat { name: name.clone(), flat })
+            }
+        }
+    }
+}
+
+/// What a figure's flat picture is called and shows, and its 3D model if there is one.
+pub fn State.on_stage(s: State, name: str, look: FigureLook) -> (str, Flat, Option<MadeFile>) {
+    match look {
+        .Unknown => ("nothing", .Nothing, .None)
+        .Initials => {
+            let letters = initials(name)
+            ("letters $letters", .Letters(letters.clone()), .None)
+        }
+        .Portrait(number) => {
+            let pixels: Vec<u8> = []
+            if s.portraits is .Some(portraits) {
+                for portrait in portraits { if portrait.character == number { pixels = portrait.pixels.clone() } }
+            }
+            ("portrait $number", .Portrait(move pixels), .None)
+        }
+        .Whole(model) => {
+            let (made_at, has_model) = match s.models {
+                .Some(status) => (status.made_at, status.models.contains(model))
+                .None => (0i64, false)
+            }
+            let named = "$model $made_at"
+            let file: Option<MadeFile> = if has_model { .Some(.{ name: named.clone(), model: model.clone() }) } else { .None }
+            ("whole $named", .Whole(model.clone()), file)
+        }
+    }
+}
+
+/// The color of the plastic that each game's figures stand on.
+priv fn plastic(kind: skylauncher.models.Plastic) -> [f32; 3] {
+    match kind {
+        .SpyrosAdventure => [0.62, 0.86, 0.08]
+        .Giants => [1.0, 0.5, 0.04]
+        .SwapForce => [0.05, 0.56, 0.93]
+        .TrapTeam => [0.9, 0.1, 0.12]
+        .Elite => [0.85, 0.62, 0.18]
+    }
+}

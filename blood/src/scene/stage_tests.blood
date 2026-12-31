@@ -1,0 +1,315 @@
+namespace skylauncher.scene
+
+priv fn portal() -> Vec<Shape> needs { std.sys.Fs } fails { std.sys.IoError, BadModel } {
+    load(std.sys.Fs.read("src/assets/portals/spyros-adventure.glb")?)?
+}
+
+/// A picture of a single color.
+priv fn plain(color: [u8; 4]) -> Texture {
+    let pixels: Vec<u8> = []
+    for _ in 0..64 * 64 { for part in color { pixels.push(part) } }
+    texture(pixels, 64, 64)
+}
+
+priv fn flat_figure(key: str, is_preview: bool) -> Stander {
+    Stander { key: key.clone(), model: .None, base: .None, flat: "red", is_preview }
+}
+
+/// The color of a pixel: red, green and blue.
+priv fn color_at(pixels: [u8], width: u64, x: u64, y: u64) -> [u8; 3] {
+    let at = (y * width + x) * 4
+    [pixels[at], pixels[at + 1], pixels[at + 2]]
+}
+
+priv fn drawn(mut stage: Stage, mut canvas: Canvas) -> Vec<u8> needs { std.tasks.Tasks } {
+    let pixels: Vec<u8> = []
+    stage.draw(mut canvas, [1.0, 1.0, 1.0], 1.0)
+    canvas.write_to(mut pixels)
+    pixels
+}
+
+/// The middle of an area, as a pixel.
+priv fn middle(area: Area) -> (u64, u64) {
+    ((area.left + area.width / 2.0).to_u64(), (area.top + area.height / 2.0).to_u64())
+}
+
+test "figures never share space on the portal" {
+    for count in 1u64..17u64 {
+        let spots = spread(count)
+        assert spots.len() == count
+        for i in 0..count {
+            let (x, z, space) = spots[i]
+            assert away(x, z) + space < SURFACE_RADIUS
+            for j in 0..i {
+                let (other_x, other_z, other_space) = spots[j]
+                assert away(x - other_x, z - other_z) > (space + other_space) * 0.999
+            }
+        }
+    }
+}
+
+test "the portal is in the middle of the view with its shadow under it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(portal()?, true)
+        let canvas = Canvas.new(300, 240)
+        let pixels = drawn(mut stage, mut canvas)
+        let area = stage.area(300.0, 240.0)
+        assert area.left >= 0.0 && area.left + area.width <= 300.0
+        assert area.top >= 0.0 && area.top + area.height <= 240.0
+        let (x, y) = middle(area)
+        assert x >= 148 && x <= 152
+        assert color_at(pixels, 300, 0, 0) == [255, 255, 255]
+        assert color_at(pixels, 300, x, y) != [255, 255, 255]
+        // Just below the portal it's darker, but nothing's there.
+        let below = color_at(pixels, 300, x, (area.top + area.height).to_u64() + 2)
+        assert below[0] < 250 && below[0] == below[1] && below[1] == below[2]
+        assert canvas.number_at(x, y) == 0
+        assert !stage.advance(0.016)
+    }
+}
+
+test "the light turns the surface its color" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(portal()?, true)
+        stage.set_light(true, [1.0, 0.0, 0.0])
+        let _ = stage.advance(0.016)
+        let canvas = Canvas.new(300, 240)
+        let pixels = drawn(mut stage, mut canvas)
+        let (x, y) = middle(stage.area(300.0, 240.0))
+        let lit = color_at(pixels, 300, x + 40, y)
+        assert lit[0] > 200 && lit[1] < 180 && lit[2] < 180
+    }
+}
+
+test "a figure waits for its picture and can then be found in the view" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(portal()?, true)
+        stage.set_figures([flat_figure("0 spyro", false)])
+        assert stage.wanted() == [Wanted.Flat("red")]
+        assert stage.area_of("0 spyro", 300.0, 240.0) is .None
+        stage.add_flat("red", plain([255, 0, 0, 255]))
+        assert stage.wanted().len() == 0
+        let _ = stage.advance(0.016)
+        let canvas = Canvas.new(300, 240)
+        let pixels = drawn(mut stage, mut canvas)
+        let .Some(area) = stage.area_of("0 spyro", 300.0, 240.0) else {
+            assert false
+            return
+        }
+        let (x, y) = middle(area)
+        assert color_at(pixels, 300, x, y) == [255, 0, 0]
+        assert stage.key_of(canvas.number_at(x, y)) is .Some(key) && key == "0 spyro"
+        assert stage.key_of(canvas.number_at(2, 2)) is .None
+        assert stage.key_of(canvas.number_at(900, 900)) is .None
+    }
+}
+
+test "a model that can't be loaded leaves the flat picture" {
+    provide { std.sys.Host } {
+        let stage = Stage.new(portal()?, true)
+        let stander = flat_figure("1 fiend", false)
+        stander.model = .Some("Fiend")
+        stander.base = .Some(Stand { model: "fire", plastic: [1.0, 0.0, 0.0] })
+        stage.set_figures([stander])
+        assert stage.wanted() == [Wanted.Model("Fiend"), Wanted.Base("fire")]
+        stage.add_model("Fiend", .None)
+        stage.add_base("fire", .None)
+        assert stage.wanted() == [Wanted.Flat("red")]
+        stage.add_flat("red", plain([255, 0, 0, 255]))
+        assert stage.area_of("1 fiend", 300.0, 240.0) is .Some(_)
+    }
+}
+
+test "a preview is only an outline" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(portal()?, true)
+        stage.add_flat("red", plain([255, 0, 0, 255]))
+        let canvas = Canvas.new(300, 240)
+        let before = drawn(mut stage, mut canvas)
+        stage.set_figures([flat_figure("0 spyro", true)])
+        let after = drawn(mut stage, mut canvas)
+        let .Some(area) = stage.area_of("0 spyro", 300.0, 240.0) else {
+            assert false
+            return
+        }
+        let (x, y) = middle(area)
+        // Nothing is inside it.
+        assert color_at(after, 300, x, y) == color_at(before, 300, x, y)
+        assert canvas.number_at(x, y) == 0
+        // Going left, a dark line comes first, then a white one, and then nothing.
+        let line = [color_at(after, 300, column, y)[0] for column in 0..x if color_at(after, 300, column, y) != color_at(before, 300, column, y)]
+        assert line.len() >= 3 && line.len() <= 6
+        assert line.any({ red => red > 200 })
+        assert line[line.len() - 1] < 90
+    }
+}
+
+test "only the chosen figures get an outline" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(portal()?, true)
+        stage.add_flat("red", plain([255, 0, 0, 255]))
+        stage.set_figures([flat_figure("0 spyro", false), flat_figure("1 gill", false)])
+        let canvas = Canvas.new(300, 240)
+        let _ = stage.advance(0.016)
+        let before = drawn(mut stage, mut canvas)
+        stage.set_outlined(["1 gill"])
+        let after = drawn(mut stage, mut canvas)
+        for (key, has_line) in [("0 spyro", false), ("1 gill", true)] {
+            let .Some(area) = stage.area_of(key, 300.0, 240.0) else {
+            assert false
+            return
+        }
+            let (x, y) = middle(area)
+            assert color_at(after, 300, x, y) == [255, 0, 0]
+            let (first, last) = if x < 150 { (0u64, x) } else { (x, 300u64) }
+            let changes = 0u64
+            for column in first..last {
+                if color_at(after, 300, column, y) != color_at(before, 300, column, y) { changes += 1 }
+            }
+            assert (changes > 0) == has_line
+        }
+    }
+}
+
+test "figures come down onto the portal" {
+    provide { std.sys.Host } {
+        let stage = Stage.new(portal()?, false)
+        stage.add_flat("red", plain([255, 0, 0, 255]))
+        stage.set_figures([flat_figure("0 spyro", false)])
+        let .Some(start) = stage.placed[0].now else {
+            assert false
+            return
+        }
+        assert start.y == ABOVE
+        let steps = 0u64
+        while stage.advance(0.016) && steps < 500 { steps += 1 }
+        assert steps > 5 && steps < 200
+        let .Some(end) = stage.placed[0].now else {
+            assert false
+            return
+        }
+        assert end.y == 0.0
+    }
+}
+
+test "the portal turns with the pointer, glides, and goes back" {
+    provide { std.sys.Host } {
+        let stage = Stage.new(portal()?, false)
+        stage.hold()
+        stage.drag(0.1, 0.0, 0.016)
+        let turned = stage.turned()
+        assert turned == 26
+        stage.release(0.0)
+        while stage.advance(0.016) {}
+        assert stage.turned() > turned
+        stage.reset()
+        assert stage.turned() == 0
+        stage.turn_by(-15.0)
+        assert stage.turned() == 345
+        while stage.advance(0.016) {}
+        assert stage.turned() == 345
+        // Not after the pointer was still for a while.
+        stage.drag(0.1, 0.0, 0.016)
+        stage.release(0.5)
+        let before = stage.turned()
+        while stage.advance(0.016) {}
+        assert stage.turned() == before
+        // It can't be turned upside down.
+        stage.drag(0.0, 9.0, 0.016)
+        assert stage.tilt == MOST_TILT
+    }
+}
+
+test "every base has a top to stand on" {
+    provide { std.sys.Host } {
+        for element in ["air", "earth", "fire", "life", "magic", "tech", "undead", "water"] {
+            let base = Base.read(std.sys.Fs.read("src/assets/bases/${element}.glb")?)?
+            assert base.shapes.len() == 2
+            assert base.shapes.count({ shape => shape.colors.len() > 0 }) == 1
+            assert base.heights[PLACES * PLACES / 2 + PLACES / 2] > 0.3
+            assert base.heights[0] == 0.0
+        }
+    }
+}
+
+test "a file that isn't a model is refused" {
+    for file in ["", "glTF", "This is not a model of anything at all."] {
+        assert (try load(std.bytes.of_str(file))).is_err()
+    }
+}
+
+test "a tall picture stands at the bottom of a square" {
+    let pixels: Vec<u8> = []
+    for _ in 0..2 * 4 { for part in [0u8, 255, 0, 255] { pixels.push(part) } }
+    let picture = whole_picture(pixels, 4, 2)
+    let first = picture.levels[0]
+    assert first.width == 4 && first.height == 4
+    assert first.pixels[0] == 0
+    assert first.pixels[8] == 0xff00ff00 && first.pixels[15] == 0xff00ff00
+}
+
+test "a round picture has a ring, and is empty outside of it" {
+    let portrait: Vec<u8> = []
+    for _ in 0..16 { for part in [255u8, 0, 0, 255] { portrait.push(part) } }
+    let picture = round_picture(.Portrait { pixels: portrait, side: 4 })
+    let pixels: [u32] = picture.levels[0].pixels
+    assert pixels[0] >> 24 == 0
+    assert pixels[256 * SIDE + 10] == 0xffffffff
+    assert pixels[256 * SIDE + 256] == 0xff0000ff
+    assert round_picture(.Nothing).levels[0].pixels[256 * SIDE + 256] == 0xff262626
+}
+
+@target(os: "windows")
+test "initials are in the middle of a round picture" {
+    provide { std.sys.Host } {
+        let font = std.sys.Fs.read("C:/Windows/Fonts/seguisb.ttf")?
+        let .Some(opacity) = letters("SF", font) else {
+            assert false
+            return
+        }
+        let (left, right, top, bottom) = (SIDE, 0u64, SIDE, 0u64)
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                if opacity[y * SIDE + x] < 128 { continue }
+                left = std.num.min(left, x)
+                right = std.num.max(right, x)
+                top = std.num.min(top, y)
+                bottom = std.num.max(bottom, y)
+            }
+        }
+        assert left > 130 && right < 382 && right - left > 100
+        assert top + bottom >= SIDE - 4 && top + bottom <= SIDE + 4
+        assert letters("SF", std.bytes.of_str("not a font")) is .None
+    }
+}
+
+test "a new color of the light looks the same as drawing everything again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stage = Stage.new(portal()?, true)
+        stage.add_flat("red", plain([255, 0, 0, 255]))
+        stage.set_figures([flat_figure("a", false), flat_figure("b", true)])
+        stage.set_light(true, [1.0, 0.0, 0.0])
+        let _ = stage.advance(0.016)
+        let canvas = Canvas.new(300, 240)
+        let _ = drawn(mut stage, mut canvas)
+        assert !stage.is_changed && !stage.is_recolored
+        // Only the light changes, so nothing moves.
+        stage.set_light(true, [0.2, 0.9, 0.5])
+        assert !stage.advance(0.016)
+        assert !stage.is_changed && stage.is_recolored
+        let lights = Lights.new()
+        let mixed: Vec<u8> = []
+        stage.draw_lights(mut canvas, [1.0, 1.0, 1.0], 1.0, mut lights)
+        stage.recolor(lights, mut mixed)
+        assert !stage.is_recolored
+        let whole = drawn(mut stage, mut canvas)
+        assert mixed.len() == whole.len()
+        // A few places that are almost white already can't get as bright as they should.
+        let different = 0u64
+        for i in 0..whole.len() {
+            let away = if whole[i] > mixed[i] { whole[i] - mixed[i] } else { mixed[i] - whole[i] }
+            if away > 2 { different += 1 }
+        }
+        assert different * 1000 < whole.len()
+    }
+}

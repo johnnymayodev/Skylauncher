@@ -1,0 +1,138 @@
+namespace skylauncher.app
+
+priv fn model(character: u16) -> skylauncher.models.Model { .{ character, colors: .Usual } }
+
+priv fn placed(slot: u64, name: str) -> skylauncher.portal.PlacedFigure {
+    .{ slot, path: "$name.sky", name: name.clone(), character: 16u16, model: model(16), base: .None }
+}
+
+/// The figure as it's held in the list, or on the portal if it has a slot.
+priv fn held(slot: Option<u64>, name: str) -> Grip {
+    .{
+        figure: .{ slot, path: "$name.sky", name: name.clone(), character: 16u16, model: model(16), base: .None }
+        from: if slot is .Some(_) { .Stage("figure") } else { .Card("$name.sky") }
+        bounds: .{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }
+    }
+}
+
+/// The portal is at 100 to 200 both ways, with Spyro and Bash on it.
+priv fn with_figures() -> State {
+    let s = State.new(.None)
+    s.portal_rect = .Some(.{ x: 100.0, y: 100.0, w: 100.0, h: 100.0 })
+    s.portal.figures = [placed(0, "Spyro"), placed(2, "Bash")]
+    move s
+}
+
+priv fn State.drag_to(mut s: State, grip: Grip, x: f32, y: f32) {
+    s.grab(grip, 5.0, 5.0)
+    s.move_to(x, y)
+}
+
+/// The figures that show, with a star after a preview.
+priv fn State.names(s: State) -> str {
+    std.text.join([if it.is_preview { "${it.figure.slot} ${it.figure.name}*" } else { "${it.figure.slot} ${it.figure.name}" } for it in s.shown()], ", ")
+}
+
+priv fn State.jobs(mut s: State) -> Vec<Job> { [request.job.clone() for request in s.take_requests()] }
+
+priv fn one(job: Job) -> Vec<Job> { [job.clone()] }
+
+test "a small movement is still a click" {
+    let s = with_figures()
+    s.grab(held(.None, "Boomer"), 5.0, 5.0)
+    s.move_to(8.0, 5.0)
+    assert !s.is_dragging()
+    s.let_go(8.0, 5.0)
+    assert s.jobs() == one(.Place("Boomer.sky"))
+    // One that's on the portal already gets the question.
+    s = with_figures()
+    s.grab(held(.None, "Bash"), 5.0, 5.0)
+    s.let_go(5.0, 5.0)
+    assert s.jobs().is_empty()
+    assert s.asking is .Some(asking) && asking.slot == 2 && asking.name == "Bash"
+}
+
+test "a figure is placed by dragging it onto the portal" {
+    let s = with_figures()
+    s.drag_to(held(.None, "Boomer"), 30.0, 30.0)
+    assert s.is_dragging() && s.names() == "0 Spyro, 2 Bash"
+    // It takes the first free slot.
+    s.move_to(80.0, 150.0)
+    assert s.names() == "0 Spyro, 1 Boomer*, 2 Bash"
+    assert s.jobs().is_empty()
+    s.let_go(80.0, 150.0)
+    assert s.jobs() == one(.Place("Boomer.sky"))
+    // The preview stays until the portal has it.
+    assert s.names() == "0 Spyro, 1 Boomer*, 2 Bash"
+    let state = s.portal.clone()
+    state.figures.push(placed(1, "Boomer"))
+    s.set_portal(state)
+    assert !s.is_dragging() && s.names() == "0 Spyro, 2 Bash, 1 Boomer"
+}
+
+test "nothing happens if a figure is let go somewhere else" {
+    let s = with_figures()
+    s.drag_to(held(.None, "Boomer"), 30.0, 30.0)
+    s.let_go(30.0, 30.0)
+    assert !s.is_dragging() && s.jobs().is_empty()
+    s.drag_to(held(.Some(0u64), "Spyro"), 150.0, 150.0)
+    assert s.names() == "0 Spyro*, 2 Bash"
+    s.let_go(150.0, 150.0)
+    assert !s.is_dragging() && s.jobs().is_empty() && s.names() == "0 Spyro, 2 Bash"
+}
+
+test "a figure is removed by dragging it off the portal" {
+    let s = with_figures()
+    s.drag_to(held(.Some(0u64), "Spyro"), 300.0, 150.0)
+    assert s.names() == "2 Bash"
+    s.let_go(300.0, 150.0)
+    assert s.jobs() == one(.TakeOff(0)) && s.names() == "2 Bash"
+}
+
+test "a figure that's dragged in while swapping replaces the other" {
+    let s = with_figures()
+    s.swapping = .Some(0u64)
+    // The others can't move until that's done.
+    s.drag_to(held(.Some(2u64), "Bash"), 300.0, 150.0)
+    assert !s.is_dragging()
+    s.drag_to(held(.None, "Boomer"), 150.0, 150.0)
+    assert s.names() == "1 Boomer*, 2 Bash"
+    s.let_go(150.0, 150.0)
+    assert s.jobs() == one(.Swap { slot: 0, path: "Boomer.sky" })
+}
+
+test "a question closes once its figure is gone" {
+    let s = with_figures()
+    s.ask_about(.{ slot: 2, name: "Bash", from: .Card("Bash.sky") })
+    assert s.asking is .Some(_)
+    let state = s.portal.clone()
+    state.figures = [placed(0, "Spyro")]
+    s.set_portal(state)
+    assert s.asking is .None
+    s.swapping = .Some(0u64)
+    state.figures = []
+    s.set_portal(state)
+    assert s.swapping is .None
+}
+
+test "imports say what happened to every file" {
+    let (none, some): (Vec<str>, Vec<str>) = ([], ["a.sky", "b.sky"])
+    let all = describe_import(.{ added: 2, already_here: 0, skipped: none })
+    assert all.0 is .Some(notice) && notice == "Imported 2 figures."
+    assert all.1 is .None
+    let mixed = describe_import(.{ added: 1, already_here: 1, skipped: ["a.sky"] })
+    assert mixed.0 is .Some(notice) && notice == "Imported 1 figure. 1 was already in your figures folder."
+    assert mixed.1 is .Some(warning) && warning == "Couldn't import a.sky: it isn't a valid figure file."
+    let bad = describe_import(.{ skipped: some })
+    assert bad.0 is .None
+    assert bad.1 is .Some(warning) && warning == "Couldn't import 2 files because they aren't valid figure files: a.sky, b.sky."
+    let here = describe_import(.{ already_here: 2 })
+    assert here.0 is .Some(notice) && notice == "Those files are already in your figures folder."
+}
+
+test "names are listed as choices" {
+    assert either([]) == ""
+    assert either(["Spyro's Adventure"]) == "Spyro's Adventure"
+    assert either(["Spyro's Adventure", "Giants"]) == "Spyro's Adventure or Giants"
+    assert either(["Spyro's Adventure", "Giants", "Swap Force"]) == "Spyro's Adventure, Giants, or Swap Force"
+}

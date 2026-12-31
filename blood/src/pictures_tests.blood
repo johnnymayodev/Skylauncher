@@ -1,0 +1,104 @@
+namespace skylauncher.pictures
+
+priv const RED: u16 = 0xF800
+priv const BLUE: u16 = 0x001F
+
+/// A made-up collection screen. Its portraits are red with one blue corner at the top left,
+/// and see-through on the left half.
+priv fn made_up_screen() -> Vec<u8> {
+    let screen: Vec<u8> = [0x49, 0x47, 0x5A, 1, 0, 0, 0, 5]
+    screen.resize_u8(0x100, 0)
+    for _ in 0..CHARACTERS.len() * 2 {
+        screen.push_bytes([0, 128, 0, 128])
+        screen.push_bytes(DESCRIPTION)
+    }
+    let start = screen.len() + 1
+    screen.put_u32_be(PICTURES, start.to_u32())
+    screen.resize_u8(start + PADDING, 0)
+    let one: Vec<u8> = []
+    let squares = BYTES / 32
+    for square in 0..squares {
+        // The last row in the file is the first one on screen.
+        let is_corner = square == squares - 16
+        one.append_copy(skylauncher.models.square_of([RED, RED, if is_corner { BLUE } else { RED }, RED]))
+    }
+    for square in 0..squares {
+        let shade: u16 = if square % 16 < 8 { 0 } else { 0xFFFF }
+        one.append_copy(skylauncher.models.square_of([shade, shade, shade, shade]))
+    }
+    for _ in CHARACTERS { screen.append_copy(one) }
+    screen
+}
+
+test "finds an upright portrait for every character" {
+    let .Some(all) = portraits(skylauncher.models.archive_of(4, made_up_screen())) else { fail skylauncher.problem("there are portraits") }
+    assert [it.character for it in all] == [it for it in CHARACTERS]
+    let pixels: [(u64, u64, [u8; 4]); 7] = [
+        (0, 0, [0, 0, 255, 0])
+        (3, 3, [0, 0, 255, 0])
+        (4, 0, [255, 0, 0, 0])
+        (0, 4, [255, 0, 0, 0])
+        (0, 127, [255, 0, 0, 0])
+        (63, 60, [255, 0, 0, 0])
+        (64, 60, [255, 0, 0, 255])
+    ]
+    for portrait in all {
+        for (x, y, color) in pixels {
+            let at = (y * SIDE + x) * 4
+            assert portrait.pixels.view_range(at, at + 4) == color
+        }
+    }
+}
+
+test "anything else has no portraits" {
+    let whole = skylauncher.models.archive_of(4, made_up_screen())
+    assert portraits([]).is_none()
+    assert portraits(std.bytes.of_str("not an archive").clone()).is_none()
+    for size in [0x10u64, 0x30, 0x40, 0x54, 0x900, 0x9000, whole.len() - 1] {
+        assert portraits(whole.slice(0, size)).is_none()
+    }
+    let other = made_up_screen()
+    other[0x101] = 64
+    assert portraits(skylauncher.models.archive_of(4, other)).is_none()
+    // Numbers that point outside the file.
+    for at in 0x0C..0x58 {
+        let damaged = whole.clone()
+        damaged[at] = 0xFF
+        let _ = portraits(damaged)
+    }
+}
+
+test "a dolphin without its tool has no pictures" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let temporary = skylauncher.paths.join(dir.path(), "temporary")
+        let game = skylauncher.paths.join(dir.path(), "game.iso")
+        assert of_disc(game, skylauncher.paths.join(dir.path(), "Dolphin.exe"), temporary).is_empty()
+        assert !skylauncher.paths.exists(temporary)
+    }
+}
+
+/// Set `SKYLAUNCHER_GAME` to a copy of Spyro's Adventure and `SKYLAUNCHER_DOLPHIN` to
+/// `Dolphin.exe`. The portraits go to `SKYLAUNCHER_PORTRAITS` if it's set.
+test "reads every portrait from the real game" {
+    provide { std.sys.Host } {
+        let disc = std.sys.Env.var("SKYLAUNCHER_GAME") ?? ""
+        let dolphin = std.sys.Env.var("SKYLAUNCHER_DOLPHIN") ?? ""
+        if disc == "" || dolphin == "" {
+            std.r#test.skip("needs the real game")
+            return
+        }
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let temporary = skylauncher.paths.join(dir.path(), "temporary")
+        let all = of_disc(disc, dolphin, temporary)
+        assert all.len() == CHARACTERS.len()
+        assert !skylauncher.paths.exists(temporary)
+        if std.sys.Env.var("SKYLAUNCHER_PORTRAITS") is .Some(folder) {
+            for it in all {
+                std.sys.Fs.write(skylauncher.paths.join(folder, "${it.character}.png"), skylauncher.models.png(SIDE, SIDE, it.pixels))?
+            }
+        }
+    }
+}

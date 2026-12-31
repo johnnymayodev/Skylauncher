@@ -1,0 +1,168 @@
+namespace skylauncher.models
+
+// Draws a character as a picture, the way its figure looks on the portal.
+
+/// The longest side of a picture. Portals fill about half of a big window.
+priv const SIDE: f32 = 480.0
+/// Each pixel is the average of a square with this many on every side, for smooth edges.
+priv const FINER: u64 = 3
+/// How far the figure is turned to its side, and seen from above.
+priv const TURN: f32 = 0.3
+priv const FROM_ABOVE: f32 = 0.3
+/// Textures have holes where they're more see-through than this.
+pub const HOLE: f32 = 0.4
+
+pub struct Picture {
+    pub width: u64
+    pub height: u64
+    /// Red, green, blue and opacity.
+    pub pixels: Vec<u8>
+}
+
+/// `None` if there's nothing to see.
+pub fn draw(parts: [Part]) -> Option<Picture> {
+    let low: [f32; 3] = [std.f32.INFINITY, std.f32.INFINITY, std.f32.INFINITY]
+    let high: [f32; 3] = [std.f32.NEG_INFINITY, std.f32.NEG_INFINITY, std.f32.NEG_INFINITY]
+    for part in parts {
+        for triangle in part.triangles {
+            for corner in triangle {
+                let point = seen(part.corners[corner.to_u64()].position)
+                for axis in 0..3 {
+                    low[axis] = std.f32.min(low[axis], point[axis])
+                    high[axis] = std.f32.max(high[axis], point[axis])
+                }
+            }
+        }
+    }
+    let scale = SIDE / std.f32.max(high[0] - low[0], high[1] - low[1])
+    if !scale.is_finite() || scale <= 0.0 { return .None }
+    let width = pixels_for((high[0] - low[0]) * scale)
+    let height = pixels_for((high[1] - low[1]) * scale)
+    let canvas = Canvas.new(width * FINER, height * FINER)
+    scale = scale * FINER.to_f32()
+    for part in parts {
+        // The same for every triangle with the corner.
+        let corners = [place_seen(corner, low[0], high[1], scale) for corner in part.corners]
+        for triangle in part.triangles {
+            canvas.triangle(corners[triangle[0].to_u64()], corners[triangle[1].to_u64()], corners[triangle[2].to_u64()], part)
+        }
+    }
+    .Some(canvas.finish())
+}
+
+priv fn pixels_for(length: f32) -> u64 { std.f32.max(std.f32.ceil(length), 1.0).to_u64() }
+
+priv fn place_seen(corner: Corner, left: f32, top: f32, scale: f32) -> Corner {
+    let point = seen(corner.position)
+    Corner {
+        position: [(point[0] - left) * scale, (top - point[1]) * scale, point[2]]
+        facing: seen(corner.facing)
+        texture: corner.texture
+    }
+}
+
+/// Turns a point to how it's seen. The third number is how close it is.
+priv fn seen(point: [f32; 3]) -> [f32; 3] {
+    let (sin, cos) = std.f32.sin_cos(TURN)
+    let x = cos * point[0] + sin * point[2]
+    let z = cos * point[2] - sin * point[0]
+    let (sin_above, cos_above) = std.f32.sin_cos(FROM_ABOVE)
+    [x, cos_above * point[1] - sin_above * z, sin_above * point[1] + cos_above * z]
+}
+
+priv struct Canvas {
+    width: u64
+    height: u64
+    /// How close the closest thing is so far.
+    depth: Vec<f32>
+    /// From 0 to 1 each.
+    colors: Vec<[f32; 3]>
+}
+
+priv fn Canvas.new(width: u64, height: u64) -> Canvas {
+    .{
+        width
+        height
+        depth: Vec.filled<f32>(width * height, std.f32.NEG_INFINITY)
+        colors: Vec.filled<[f32; 3]>(width * height, [0.0, 0.0, 0.0])
+    }
+}
+
+/// Twice the size of the triangle with these corners, or less than none if they go the other
+/// way around.
+priv fn area(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+/// The pixels that a triangle can touch.
+priv fn range(a: f32, b: f32, c: f32, size: u64) -> (u64, u64) {
+    let low = std.f32.max(std.f32.floor(std.f32.min(std.f32.min(a, b), c)), 0.0).to_u64()
+    let high = std.f32.max(std.f32.ceil(std.f32.max(std.f32.max(a, b), c)), 0.0).to_u64()
+    (low, std.num.min(high, size))
+}
+
+priv fn Canvas.triangle(mut canvas: Canvas, a: Corner, b: Corner, c: Corner, part: Part) {
+    let (ax, ay, az) = (a.position[0], a.position[1], a.position[2])
+    let (bx, by, bz) = (b.position[0], b.position[1], b.position[2])
+    let (cx, cy, cz) = (c.position[0], c.position[1], c.position[2])
+    let whole = area(ax, ay, bx, by, cx, cy)
+    if whole == 0.0 || !whole.is_finite() { return }
+    let (left, right) = range(ax, bx, cx, canvas.width)
+    let (top, bottom) = range(ay, by, cy, canvas.height)
+    for y in top..bottom {
+        for x in left..right {
+            let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let of_a = area(px, py, bx, by, cx, cy) / whole
+            let of_b = area(ax, ay, px, py, cx, cy) / whole
+            let of_c = area(ax, ay, bx, by, px, py) / whole
+            if of_a < 0.0 || of_b < 0.0 || of_c < 0.0 { continue }
+            let depth = az * of_a + bz * of_b + cz * of_c
+            let at = y * canvas.width + x
+            if depth <= canvas.depth[at] { continue }
+            let color = part.texture.at(
+                a.texture[0] * of_a + b.texture[0] * of_b + c.texture[0] * of_c,
+                a.texture[1] * of_a + b.texture[1] * of_b + c.texture[1] * of_c,
+            )
+            if color[3] < HOLE { continue }
+            let light = light(add(add(scale(a.facing, of_a), scale(b.facing, of_b)), scale(c.facing, of_c)))
+            canvas.depth[at] = depth
+            canvas.colors[at] = [color[0] * part.tint[0] * light, color[1] * part.tint[1] * light, color[2] * part.tint[2] * light]
+        }
+    }
+}
+
+/// Makes one pixel of each square.
+priv fn Canvas.finish(canvas: Canvas) -> Picture {
+    let width = canvas.width / FINER
+    let height = canvas.height / FINER
+    let pixels: Vec<u8> = Vec.with_capacity(width * height * 4)
+    for y in 0..height {
+        for x in 0..width {
+            let count: u64 = 0
+            let sum: [f32; 3] = [0.0, 0.0, 0.0]
+            for part in 0..FINER * FINER {
+                let at = (y * FINER + part / FINER) * canvas.width + x * FINER + part % FINER
+                if canvas.depth[at] == std.f32.NEG_INFINITY { continue }
+                count += 1
+                for color in 0..3 { sum[color] += std.f32.min(canvas.colors[at][color], 1.0) }
+            }
+            for color in 0..3 { pixels.push(average(sum[color], count)) }
+            pixels.push(average(count.to_f32(), FINER * FINER))
+        }
+    }
+    .{ width, height, pixels }
+}
+
+priv fn average(sum: f32, count: u64) -> u8 {
+    std.f32.floor(sum / std.num.max(count, 1).to_f32() * 255.0 + 0.5).to_u8()
+}
+
+/// How bright a surface is. The light comes from the upper left, and edges shine a bit.
+priv fn light(direction: [f32; 3]) -> f32 {
+    let facing = normal(direction)
+    // The inside of a cape or a hat.
+    if facing[2] < 0.0 { facing = scale(facing, -1.0) }
+    let from_light = std.f32.max(dot(facing, normal([-0.45, 0.8, 0.65])), 0.0)
+    let edge = 1.0 - facing[2]
+    (0.6 + 0.6 * from_light + 0.25 * (edge * edge * edge)) * 1.1
+}

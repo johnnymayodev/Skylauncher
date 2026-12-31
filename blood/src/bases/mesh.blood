@@ -1,0 +1,152 @@
+namespace skylauncher.bases
+
+/// Corners with a color, and the triangles between them.
+pub struct Mesh {
+    places: Vec<[f64; 3]> = []
+    facings: Vec<[f64; 3]> = []
+    colors: Vec<[f64; 4]> = []
+    triangles: Vec<[u32; 3]> = []
+}
+
+// The grid that formulas are measured on: how large a cell is, how many places there are in
+// each direction, and where the first one is.
+priv const CELL: f64 = 0.0125
+priv const ACROSS: u64 = 181
+priv const UPWARD: u64 = 82
+priv const START: [f64; 3] = [-90.0 * CELL, -1.5 * CELL, -90.0 * CELL]
+priv const NOTHING: u32 = 0xFFFF_FFFF
+
+priv fn grid(i: u64, j: u64, k: u64) -> u64 { i + ACROSS * (j + UPWARD * k) }
+
+/// `i`, `j` and `k` are counted in cells.
+priv fn on_grid(i: f64, j: f64, k: f64) -> [f64; 3] { [START[0] + i * CELL, START[1] + j * CELL, START[2] + k * CELL] }
+
+/// How far every place on the grid is from the surface. Where blocks of cells are too far
+/// away to matter, only the middle is measured.
+priv fn measure(formula: [f64; 3] -> f64) -> Vec<f32> {
+    let block: u64 = 4
+    let all: Vec<f32> = Vec.filled(ACROSS * UPWARD * ACROSS, 1.0)
+    for block_k in 0..ACROSS / block + 1 {
+        for block_j in 0..UPWARD / block + 1 {
+            for block_i in 0..ACROSS / block + 1 {
+                let (i, j, k) = (block_i * block, block_j * block, block_k * block)
+                let middle = formula(on_grid(i.to_f64() + 1.5, j.to_f64() + 1.5, k.to_f64() + 1.5))
+                let is_far = abs(middle) > CELL * block.to_f64() * 1.7
+                for c in k..std.num.min(k + block, ACROSS) {
+                    for b in j..std.num.min(j + block, UPWARD) {
+                        for a in i..std.num.min(i + block, ACROSS) {
+                            let far = if is_far { middle } else { formula(on_grid(a.to_f64(), b.to_f64(), c.to_f64())) }
+                            all[grid(a, b, c)] = far.to_f32()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    all
+}
+
+/// Surface nets: a corner in every cell that the surface goes through.
+priv fn mesh(formula: [f64; 3] -> f64) -> Mesh {
+    let far = measure(formula)
+    let mesh = Mesh {}
+    let corners: Vec<u32> = Vec.filled(far.len(), NOTHING)
+    for k in 0..ACROSS - 1 {
+        for j in 0..UPWARD - 1 {
+            for i in 0..ACROSS - 1 {
+                let .Some(inside) = crossing(far, i, j, k) else { continue }
+                corners[grid(i, j, k)] = mesh.places.len().to_u32()
+                mesh.places.push(on_grid(i.to_f64() + inside[0], j.to_f64() + inside[1], k.to_f64() + inside[2]))
+            }
+        }
+    }
+    // A square around every line of the grid that goes through the surface.
+    for k in 1..ACROSS - 1 {
+        for j in 1..UPWARD - 1 {
+            for i in 1..ACROSS - 1 {
+                let is_inside = far[grid(i, j, k)] < 0.0
+                let first = corners[grid(i, j, k)]
+                if is_inside != (far[grid(i + 1, j, k)] < 0.0) {
+                    mesh.add_square([first, corners[grid(i, j - 1, k)], corners[grid(i, j - 1, k - 1)], corners[grid(i, j, k - 1)]], is_inside)
+                }
+                if is_inside != (far[grid(i, j + 1, k)] < 0.0) {
+                    mesh.add_square([first, corners[grid(i, j, k - 1)], corners[grid(i - 1, j, k - 1)], corners[grid(i - 1, j, k)]], is_inside)
+                }
+                if is_inside != (far[grid(i, j, k + 1)] < 0.0) {
+                    mesh.add_square([first, corners[grid(i - 1, j, k)], corners[grid(i - 1, j - 1, k)], corners[grid(i, j - 1, k)]], is_inside)
+                }
+            }
+        }
+    }
+    for place in mesh.places {
+        let slope = slope_at(formula, place, 0.006)
+        let steep = length(slope)
+        mesh.facings.push(if steep > 0.0 { over(slope, steep) } else { slope })
+    }
+    mesh
+}
+
+/// Where the surface goes through a cell on average, from zero to one in each direction.
+priv fn crossing(far: Vec<f32>, i: u64, j: u64, k: u64) -> Option<[f64; 3]> {
+    let values: [f64; 8] = [0.0; 8]
+    let inside: u64 = 0
+    for c in 0..8 {
+        values[c] = far[grid(i + (c & 1), j + (c >> 1 & 1), k + (c >> 2))].to_f64()
+        if values[c] < 0.0 { inside += 1 }
+    }
+    if inside == 0 || inside == 8 { return .None }
+    let sum: [f64; 3] = [0.0, 0.0, 0.0]
+    let count: f64 = 0.0
+    for c in 0..8 {
+        for axis in 0..3 {
+            let bit: u64 = 1 << axis
+            if c & bit != 0 { continue }
+            let (a, b) = (values[c], values[c | bit])
+            if (a < 0.0) == (b < 0.0) { continue }
+            for each in 0..3 { sum[each] += (c >> each & 1).to_f64() }
+            sum[axis] += a / (a - b)
+            count += 1.0
+        }
+    }
+    .Some(over(sum, count))
+}
+
+priv fn Mesh.add_square(mut mesh: Mesh, corners: [u32; 4], is_flipped: bool) {
+    for it in corners { if it == NOTHING { return } }
+    let (a, b, c, d) = (corners[0], corners[1], corners[2], corners[3])
+    if is_flipped {
+        mesh.triangles.push([a, c, b])
+        mesh.triangles.push([a, d, c])
+    } else {
+        mesh.triangles.push([a, b, c])
+        mesh.triangles.push([a, c, d])
+    }
+}
+
+priv fn over(a: [f64; 3], by: f64) -> [f64; 3] { [a[0] / by, a[1] / by, a[2] / by] }
+
+/// How much a formula grows in each direction between two places that are `apart` from `at`.
+priv fn slope_at(formula: [f64; 3] -> f64, at: [f64; 3], apart: f64) -> [f64; 3] {
+    let (x, y, z) = (at[0], at[1], at[2])
+    [
+        formula([x + apart, y, z]) - formula([x - apart, y, z])
+        formula([x, y + apart, z]) - formula([x, y - apart, z])
+        formula([x, y, z + apart]) - formula([x, y, z - apart])
+    ]
+}
+
+/// Moves the corners onto the real surface, because the grid leaves thin ridges jagged.
+pub fn Mesh.settle(mut mesh: Mesh, formula: [f64; 3] -> f64) {
+    let apart = 0.003
+    for round in 0..3 {
+        for i in 0..mesh.places.len() {
+            let at = mesh.places[i]
+            let slope = over(slope_at(formula, at, apart), 2.0 * apart)
+            let steep = length(slope)
+            if steep < 0.2 { continue }
+            let facing = over(slope, steep)
+            mesh.places[i] = minus(at, times(facing, clamp(formula(at) / steep, -0.004, 0.004)))
+            if round == 2 { mesh.facings[i] = facing }
+        }
+    }
+}

@@ -1,0 +1,226 @@
+/// Unpacking LZMA data, which the games compress their files with.
+///
+/// This is only the decoder, for data that says up front how long it is.
+namespace skylauncher.lzma
+
+/// How many bits of a chance are kept.
+priv const CHANCE_BITS: u32 = 11
+priv const EVEN: u16 = 1024
+priv const LENGTH_STATES: u64 = 4
+priv const SHORTEST_MATCH: u64 = 2
+
+/// `properties` is the usual five-byte header. `None` if the data is damaged.
+pub fn unpack(properties: [u8], data: [u8], size: u64) -> Option<Vec<u8>> {
+    if properties.len == 0 { return .None }
+    let settings = properties[0].to_u64()
+    if settings >= 9 * 5 * 5 { return .None }
+    let literal_context = settings % 9
+    let literal_position = settings / 9 % 5
+    let position_bits = settings / 45
+
+    let input = Bits.new(data)?
+    let out: Vec<u8> = Vec.with_capacity(size)
+    let literals = even(0x300 << (literal_context + literal_position))
+    let is_match = even(12 * 16)
+    let is_repeat = even(12)
+    let is_older = even(12)
+    let is_long = even(12 * 16)
+    let is_third = even(12)
+    let is_fourth = even(12)
+    let slots = even(64 * LENGTH_STATES)
+    let distances = even(128)
+    let align = even(16)
+    let lengths = Lengths.new()
+    let repeat_lengths = Lengths.new()
+    // How far back the last four matches were, counted from one.
+    let last: [u64; 4] = [1, 1, 1, 1]
+    let state: u64 = 0
+
+    while out.len() < size {
+        if input.is_over { return .None }
+        let position = out.len() & ((1 << position_bits) - 1)
+        if input.bit(mut is_match, state * 16 + position) == 0 {
+            let before = if out.is_empty() { 0 } else { out[out.len() - 1].to_u64() }
+            let context = ((out.len() & ((1 << literal_position) - 1)) << literal_context) | (before >> (8 - literal_context))
+            let chances = context * 0x300
+            let symbol: u64 = 1
+            if state >= 7 {
+                // After a match, the byte that would have come next helps to guess.
+                if last[0] > out.len() { return .None }
+                let guess = out[out.len() - last[0]].to_u64()
+                while symbol < 0x100 {
+                    let guessed = (guess >> 7) & 1
+                    guess = guess << 1
+                    let bit = input.bit(mut literals, chances + ((1 + guessed) << 8) + symbol)
+                    symbol = (symbol << 1) | bit
+                    if bit != guessed { break }
+                }
+            }
+            while symbol < 0x100 {
+                symbol = (symbol << 1) | input.bit(mut literals, chances + symbol)
+            }
+            out.push((symbol & 0xFF).to_u8())
+            state = if state < 4 { 0 } else if state < 10 { state - 3 } else { state - 6 }
+            continue
+        }
+
+        let length: u64 = 0
+        if input.bit(mut is_repeat, state) == 1 {
+            if input.bit(mut is_older, state) == 0 {
+                if input.bit(mut is_long, state * 16 + position) == 0 {
+                    if last[0] > out.len() { return .None }
+                    out.push(out[out.len() - last[0]])
+                    state = if state < 7 { 9 } else { 11 }
+                    continue
+                }
+            } else {
+                let which: u64 = if input.bit(mut is_third, state) == 0 {
+                    1
+                } else if input.bit(mut is_fourth, state) == 0 {
+                    2
+                } else {
+                    3
+                }
+                bring_to_front(mut last, which)
+            }
+            state = if state < 7 { 8 } else { 11 }
+            length = repeat_lengths.read(mut input, position)
+        } else {
+            length = lengths.read(mut input, position)
+            let slot = input.tree(mut slots, 64 * min(length - SHORTEST_MATCH, LENGTH_STATES - 1), 64)
+            let distance = slot
+            if slot >= 4 {
+                let extra = (slot >> 1) - 1
+                let base = (2 | (slot & 1)) << extra
+                distance = if slot < 14 {
+                    base + input.reverse_tree(mut distances, base - slot, extra)
+                } else {
+                    let high = input.even_bits(extra - 4)
+                    base + (high << 4) + input.reverse_tree(mut align, 0, 4)
+                }
+            }
+            bring_to_front(mut last, 3)
+            last[0] = distance + 1
+            state = if state < 7 { 7 } else { 10 }
+        }
+
+        if last[0] > out.len() { return .None }
+        let from = out.len() - last[0]
+        // Matches may run into what they're writing, so this goes one byte at a time.
+        for at in from..from + min(length, size - out.len()) { out.push(out[at]) }
+    }
+    if input.is_over { return .None }
+    .Some(move out)
+}
+
+priv fn even(count: u64) -> Vec<u16> { Vec.filled<u16>(count, EVEN) }
+
+priv fn min(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+/// Moves one of the last distances to the front, and those before it back by one.
+priv fn bring_to_front(mut last: [u64; 4], which: u64) {
+    let it = last[which]
+    let at = which
+    while at > 0 {
+        last[at] = last[at - 1]
+        at -= 1
+    }
+    last[0] = it
+}
+
+/// Reads bits, each with a chance that adapts to what came before.
+@derive(Copy)
+priv struct Bits {
+    data: [u8]
+    at: u64
+    range: u32
+    code: u32
+    /// Whether it had to read past the end. The bits from there on mean nothing.
+    is_over: bool
+}
+
+priv fn Bits.new(data: [u8]) -> Option<Bits> {
+    if data.len < 5 || data[0] != 0 { return .None }
+    .Some(Bits { data, at: 5, range: 0xFFFF_FFFF, code: std.bytes.load_u32_be(data, 1), is_over: false })
+}
+
+priv fn Bits.refill(mut bits: Bits) {
+    if bits.range < 1 << 24 {
+        bits.range = bits.range << 8
+        let next: u32 = 0
+        if bits.at < bits.data.len { next = bits.data[bits.at].to_u32() } else { bits.is_over = true }
+        bits.at += 1
+        bits.code = (bits.code << 8) | next
+    }
+}
+
+priv fn Bits.bit(mut bits: Bits, mut chances: Vec<u16>, at: u64) -> u64 {
+    bits.refill()
+    let chance = chances[at].to_u32()
+    let bound = (bits.range >> CHANCE_BITS) * chance
+    if bits.code >= bound {
+        bits.range -= bound
+        bits.code -= bound
+        chances[at] = (chance - (chance >> 5)).to_u16()
+        1
+    } else {
+        bits.range = bound
+        chances[at] = (chance + (((1 << CHANCE_BITS) - chance) >> 5)).to_u16()
+        0
+    }
+}
+
+priv fn Bits.even_bits(mut bits: Bits, count: u64) -> u64 {
+    let value: u64 = 0
+    for _ in 0..count {
+        bits.refill()
+        bits.range = bits.range >> 1
+        value = value << 1
+        if bits.code >= bits.range {
+            bits.code -= bits.range
+            value |= 1
+        }
+    }
+    value
+}
+
+/// A number with as many bits as it takes to count the chances, which start at `from`.
+priv fn Bits.tree(mut bits: Bits, mut chances: Vec<u16>, from: u64, count: u64) -> u64 {
+    let at: u64 = 1
+    while at < count { at = (at << 1) | bits.bit(mut chances, from + at) }
+    at - count
+}
+
+/// The same, but with the lowest bit first.
+priv fn Bits.reverse_tree(mut bits: Bits, mut chances: Vec<u16>, from: u64, count: u64) -> u64 {
+    let at: u64 = 1
+    let value: u64 = 0
+    for shift in 0..count {
+        let bit = bits.bit(mut chances, from + at)
+        at = (at << 1) | bit
+        value |= bit << shift
+    }
+    value
+}
+
+priv struct Lengths {
+    /// Whether it's more than short, and whether it's more than medium.
+    kind: Vec<u16>
+    short: Vec<u16>
+    medium: Vec<u16>
+    long: Vec<u16>
+}
+
+priv fn Lengths.new() -> Lengths {
+    Lengths { kind: even(2), short: even(16 * 8), medium: even(16 * 8), long: even(256) }
+}
+
+priv fn Lengths.read(mut lengths: Lengths, mut input: Bits, position: u64) -> u64 {
+    if input.bit(mut lengths.kind, 0) == 0 {
+        SHORTEST_MATCH + input.tree(mut lengths.short, position * 8, 8)
+    } else if input.bit(mut lengths.kind, 1) == 0 {
+        SHORTEST_MATCH + 8 + input.tree(mut lengths.medium, position * 8, 8)
+    } else {
+        SHORTEST_MATCH + 16 + input.tree(mut lengths.long, 0, 256)
+    }
+}

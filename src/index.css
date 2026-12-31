@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* The Blood version isn't part of this app. */
+@source not "../blood";
 
 /* `color-scheme` is set in index.html, so light-dark() follows the system setting. */
 :root {

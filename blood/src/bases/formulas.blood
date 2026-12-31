@@ -1,0 +1,93 @@
+/// Makes the bases that figures stand on, which are in src/assets/bases.
+///
+/// Every base is a formula for how far a place is from its surface, below zero inside. That
+/// becomes a mesh with a color in each corner, and then the corners that matter least go.
+/// Its radius is about one, it stands on zero, and its front is where the third number grows.
+namespace skylauncher.bases
+
+// What the formulas are made of.
+
+priv fn min(a: f64, b: f64) -> f64 { std.f64.min(a, b) }
+priv fn max(a: f64, b: f64) -> f64 { std.f64.max(a, b) }
+priv fn abs(x: f64) -> f64 { std.f64.abs(x) }
+priv fn sin(x: f64) -> f64 { std.f64.sin(x) }
+priv fn cos(x: f64) -> f64 { std.f64.cos(x) }
+priv fn clamp(x: f64, low: f64, high: f64) -> f64 { std.f64.clamp(x, low, high) }
+priv fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+/// From zero to one between two edges. The first edge can be the higher one.
+priv fn step(a: f64, b: f64, x: f64) -> f64 {
+    let t = clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A narrow bump around zero.
+priv fn bump(x: f64) -> f64 { std.f64.exp(-(x * x)) }
+
+/// How far `x` is from the middle between two whole numbers.
+priv fn from_middle(x: f64) -> f64 { x - std.f64.floor(x) - 0.5 }
+
+/// The closest of two shapes, with a smooth seam between them.
+priv fn join(a: f64, b: f64, seam: f64) -> f64 {
+    let h = max(seam - abs(a - b), 0.0) / seam
+    min(a, b) - h * h * seam * 0.25
+}
+
+/// Only where both shapes are, with a smooth seam between them.
+priv fn both(a: f64, b: f64, seam: f64) -> f64 { -join(-a, -b, seam) }
+
+/// A number from zero to one that looks random, but is always the same for the same place.
+priv fn random(x: f64, y: f64, z: f64) -> f64 {
+    let s = sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453
+    s - std.f64.floor(s)
+}
+
+/// Smooth bumps, from minus one to one.
+priv fn noise(x: f64, y: f64, z: f64) -> f64 {
+    let (i, j, k) = (std.f64.floor(x), std.f64.floor(y), std.f64.floor(z))
+    let (u, v, w) = (step(0.0, 1.0, x - i), step(0.0, 1.0, y - j), step(0.0, 1.0, z - k))
+    let sides: [f64; 2] = [0.0, 1.0]
+    let sum = 0.0
+    for a in sides {
+        for b in sides {
+            for c in sides {
+                let near = (if a > 0.0 { u } else { 1.0 - u }) * (if b > 0.0 { v } else { 1.0 - v }) * (if c > 0.0 { w } else { 1.0 - w })
+                sum += random(i + a, j + b, k + c) * near
+            }
+        }
+    }
+    sum * 2.0 - 1.0
+}
+
+/// Large bumps with smaller ones on them.
+priv fn rough(x: f64, y: f64, z: f64) -> f64 {
+    noise(x, y, z) * 0.6 + noise(x * 2.1, y * 2.1, z * 2.1) * 0.3 + noise(x * 4.3, y * 4.3, z * 4.3) * 0.15
+}
+
+priv fn dot(a: [f64; 3], b: [f64; 3]) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+priv fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+priv fn times(a: [f64; 3], by: f64) -> [f64; 3] { [a[0] * by, a[1] * by, a[2] * by] }
+priv fn length(a: [f64; 3]) -> f64 { std.f64.sqrt(dot(a, a)) }
+priv fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+priv fn ball(at: [f64; 3], middle: [f64; 3], radius: f64) -> f64 { length(minus(at, middle)) - radius }
+
+/// A ball with another size in each direction.
+priv fn egg(at: [f64; 3], middle: [f64; 3], size: [f64; 3]) -> f64 {
+    let d = minus(at, middle)
+    let scaled: [f64; 3] = [d[0] / size[0], d[1] / size[1], d[2] / size[2]]
+    let far = length(scaled)
+    let slope = length([scaled[0] / size[0], scaled[1] / size[1], scaled[2] / size[2]])
+    if slope < 0.000001 { return -min(size[0], min(size[1], size[2])) }
+    far * (far - 1.0) / slope
+}
+
+/// A rod with round ends.
+priv fn rod(at: [f64; 3], from: [f64; 3], to: [f64; 3], radius: f64) -> f64 {
+    let along = minus(to, from)
+    let d = minus(at, from)
+    let t = clamp(dot(d, along) / dot(along, along), 0.0, 1.0)
+    length(minus(d, times(along, t))) - radius
+}

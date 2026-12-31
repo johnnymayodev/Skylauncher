@@ -1,0 +1,83 @@
+/// Pictures and 3D models of whole figures, made from the characters in the user's own games.
+///
+/// The games have every character as a shape with textures, and the pose of its figure.
+/// Skylauncher makes them on the user's computer when they ask for it, and keeps them there.
+/// It doesn't come with any, and neither does its repository.
+namespace skylauncher.models
+
+// The games' archives. Each has the file that matters, and smaller ones with texts.
+
+priv const BLOCK: u64 = 0x8000
+priv const SECTOR: u64 = 0x800
+/// Marks a file that isn't packed.
+priv const STORED: u32 = 0xFFFF_FFFF
+/// Marks a block that is.
+priv const PACKED: u16 = 0x8000
+
+/// What differs between the games.
+@derive(Copy)
+priv struct Layout {
+    header: u64
+    /// How long the description of each file is, and where its parts are.
+    entry: u64
+    size: u64
+    kind: u64
+    /// Whether a block's length has its highest byte first.
+    big_lengths: bool
+}
+
+priv fn Layout.of(archive: Vec<u8>) -> Option<Layout> {
+    if !has_at(archive, 0, "IGA\x1A") || archive.len() < 8 { return .None }
+    if archive[5] != 0 || archive[6] != 0 || archive[7] != 0 { return .None }
+    match archive[4] {
+        // Spyro's Adventure.
+        4 => .Some(.{ header: 0x30, entry: 12, size: 4, kind: 8, big_lengths: true })
+        // Giants.
+        8 => .Some(.{ header: 0x34, entry: 12, size: 4, kind: 8, big_lengths: false })
+        // Trap Team.
+        11 => .Some(.{ header: 0x38, entry: 16, size: 8, kind: 12, big_lengths: false })
+        _ => .None
+    }
+}
+
+/// The biggest file in an archive. `None` if it's damaged or from another game.
+pub fn unpack_largest(archive: Vec<u8>) -> Option<Vec<u8>> {
+    let layout = Layout.of(archive)?
+    let count = le32(archive, 0x0C)?.to_u64()
+    // A hash of each name comes first, and then where each file is.
+    let entries = layout.header + count * 4
+    let blocks = entries + count * layout.entry
+    if count == 0 || blocks > archive.len() { return .None }
+    let start: u64 = 0
+    let size: u64 = 0
+    let kind: u32 = 0
+    for at in 0..count {
+        let entry = entries + at * layout.entry
+        let its_size = le32(archive, entry + layout.size)?.to_u64()
+        if its_size >= size {
+            size = its_size
+            start = le32(archive, entry)?.to_u64()
+            kind = le32(archive, entry + layout.kind)?
+        }
+    }
+    if kind == STORED { return part(archive, start, size) }
+
+    // The top four bits say how it's packed, and the rest where its list of blocks starts.
+    blocks += (kind & 0x0FFF_FFFF).to_u64() * 2
+    let file: Vec<u8> = []
+    for block in 0..(size + BLOCK - 1) / BLOCK {
+        let sector = le16(archive, blocks + block * 2)?
+        let from = start + (sector & 0x7FFF).to_u64() * SECTOR
+        let want = std.num.min(size - file.len(), BLOCK)
+        if sector & PACKED == 0 {
+            if from + want > archive.len() { return .None }
+            file.push_bytes(archive.view_range(from, from + want))
+        } else {
+            let length = (if layout.big_lengths { be16(archive, from)? } else { le16(archive, from)? }).to_u64()
+            if from + 7 + length > archive.len() { return .None }
+            let unpacked = skylauncher.lzma.unpack(archive.view_range(from + 2, from + 7), archive.view_range(from + 7, from + 7 + length), want)?
+            file.append_copy(unpacked)
+        }
+    }
+    .Some(file)
+}

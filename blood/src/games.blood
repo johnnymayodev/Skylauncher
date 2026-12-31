@@ -1,0 +1,232 @@
+/// Which games use the Skylauncher portal.
+///
+/// Dolphin only shows a game the USB devices on a list in its settings. Settings can be
+/// given for one game, in files that Dolphin reads each time that game starts. Putting
+/// the portal there means it works however Dolphin was opened, even if it's open already.
+namespace skylauncher.games
+
+pub struct Game {
+    /// Starts the game's ID in every region.
+    pub id: str
+    pub name: str
+}
+
+/// The Skylanders games for Wii.
+pub fn all() -> [Game; 5] {
+    [
+        Game { id: "SSP", name: "Spyro's Adventure" }
+        Game { id: "SKY", name: "Giants" }
+        Game { id: "SVX", name: "Swap Force" }
+        Game { id: "SK8", name: "Trap Team" }
+        Game { id: "SKN", name: "SuperChargers Racing" }
+    ]
+}
+
+pub fn is_known(id: str) -> bool {
+    all().any({ game => game.id == id })
+}
+
+/// The portal's USB vendor and product, as Dolphin writes them.
+priv const PORTAL: str = "1430:0150"
+
+@derive(Eq, Show)
+pub struct PortalGame {
+    pub id: str
+    pub name: str
+    pub uses_portal: bool
+}
+
+/// What the settings are called in one kind of file.
+priv struct Names {
+    devices: skylauncher.ini.Setting
+    emulated: skylauncher.ini.Setting
+}
+
+/// In `Dolphin.ini`, for every game.
+priv fn global_names() -> Names {
+    Names {
+        devices: .{ section: "USBPassthrough", key: "Devices" }
+        emulated: .{ section: "EmulatedUSBDevices", key: "EmulateSkylanderPortal" }
+    }
+}
+
+/// In a game's own file.
+priv fn game_names() -> Names {
+    Names {
+        devices: .{ section: "Dolphin.USBPassthrough", key: "Devices" }
+        emulated: .{ section: "Dolphin.EmulatedUSBDevices", key: "EmulateSkylanderPortal" }
+    }
+}
+
+/// The settings that decide which portal a game sees. `None` is for one a file leaves out.
+priv struct PortalSettings {
+    /// Sorted, with nothing twice.
+    devices: Option<Vec<str>>
+    /// Dolphin's own emulated portal. A game would use that one instead.
+    emulated: Option<bool>
+}
+
+priv fn PortalSettings.read(ini: skylauncher.ini.Ini, names: Names) -> PortalSettings {
+    let devices: Option<Vec<str>> = .None
+    if ini.get(names.devices) is .Some(list) {
+        let listed: Vec<str> = []
+        for part in list.split(",") {
+            let device = std.text.ascii_lower_str(part.trim())
+            if !device.is_empty() { insert(mut listed, device) }
+        }
+        devices = .Some(listed)
+    }
+    let emulated: Option<bool> = .None
+    if ini.get(names.emulated) is .Some(value) {
+        emulated = .Some(value == "1" || std.text.eq_ignore_ascii_case(value, "true"))
+    }
+    PortalSettings { devices, emulated }
+}
+
+priv fn PortalSettings.over(settings: PortalSettings, base: PortalSettings) -> PortalSettings {
+    PortalSettings {
+        devices: if settings.devices.is_some() { settings.devices.clone() } else { base.devices.clone() }
+        emulated: if settings.emulated.is_some() { settings.emulated } else { base.emulated }
+    }
+}
+
+priv fn PortalSettings.lists_portal(settings: PortalSettings) -> bool {
+    if settings.devices is .Some(list) { list.contains(PORTAL) } else { false }
+}
+
+priv fn PortalSettings.uses_portal(settings: PortalSettings) -> bool {
+    settings.lists_portal() && !(settings.emulated is .Some(emulated) && emulated)
+}
+
+/// The games' settings in Dolphin's user folder.
+pub struct GameSettings {
+    priv folder: str
+    priv global: PortalSettings
+}
+
+pub fn GameSettings.open(user_folder: skylauncher.user_folder.UserFolder) -> GameSettings needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let global = skylauncher.ini.Ini.load(user_folder.dolphin_ini())?
+    GameSettings {
+        folder: user_folder.game_settings.clone()
+        global: PortalSettings.read(global, global_names())
+    }
+}
+
+pub fn GameSettings.games(settings: GameSettings) -> Vec<PortalGame> needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let games: Vec<PortalGame> = []
+    for game in all() {
+        let uses_portal = settings.uses_portal(game.id)?
+        games.push(PortalGame { id: game.id.clone(), name: game.name.clone(), uses_portal })
+    }
+    games
+}
+
+/// Adds the portal to a game, or removes it. Changes have to be made one at a time so that
+/// none gets lost.
+pub fn GameSettings.set(settings: GameSettings, id: str, use_portal: bool) needs { std.sys.Fs } fails { skylauncher.Problem } {
+    if !is_known(id) { fail skylauncher.problem("Skylauncher doesn't know that game.") }
+    if use_portal { settings.add(id)? } else { settings.remove(id)? }
+}
+
+pub fn GameSettings.uses_portal(settings: GameSettings, id: str) -> bool needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let shared = PortalSettings.read(skylauncher.ini.Ini.load(settings.shared_file(id))?, game_names())
+        .over(settings.global)
+    if !shared.uses_portal() { return false }
+    for path in settings.narrower_files(id)? {
+        let own = PortalSettings.read(skylauncher.ini.Ini.load(path)?, game_names())
+        if !own.over(shared).uses_portal() { return false }
+    }
+    true
+}
+
+priv fn GameSettings.add(settings: GameSettings, id: str) needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let names = game_names()
+    // These win over the shared file, but only matter if they have a say in this.
+    for path in settings.narrower_files(id)? {
+        let ini = skylauncher.ini.Ini.load(path)?
+        let own = PortalSettings.read(ini, names)
+        if own.devices is .Some(devices) { ini.set(names.devices, with_portal(devices)) }
+        if own.emulated.is_some() { ini.set(names.emulated, "False") }
+        ini.save(path)?
+    }
+    let path = settings.shared_file(id)
+    let ini = skylauncher.ini.Ini.load(path)?
+    // A game's own list replaces the one for every game, so it needs those devices too.
+    let current = PortalSettings.read(ini, names).over(settings.global)
+    ini.set(names.devices, with_portal(current.devices ?? []))
+    ini.set(names.emulated, "False")
+    ini.save(path)?
+}
+
+priv fn GameSettings.remove(settings: GameSettings, id: str) needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let names = game_names()
+    let others = without_portal(settings.global.devices.clone() ?? [])
+    let was_used = settings.uses_portal(id)?
+    let shared = settings.shared_file(id)
+    let files = settings.narrower_files(id)?
+    files.push(shared.clone())
+    for path in files {
+        let ini = skylauncher.ini.Ini.load(path)?
+        let own = PortalSettings.read(ini, names)
+        if own.lists_portal() {
+            let left = without_portal(own.devices.clone() ?? [])
+            // Without a list of its own, the game goes back to the one for every game.
+            if left.is_empty() || left == others {
+                ini.remove(names.devices)
+            } else {
+                ini.set(names.devices, std.text.join(left, ","))
+            }
+        }
+        let is_off = own.emulated is .Some(emulated) && !emulated
+        if is_off && (own.lists_portal() || was_used) { ini.remove(names.emulated) }
+        // The user put the portal on the list for every game, so this one needs its own.
+        if path == shared && settings.global.lists_portal() && ini.get(names.devices).is_none() {
+            ini.set(names.devices, std.text.join(others, ","))
+        }
+        ini.save(path)?
+    }
+}
+
+/// The file for every region and version of a game.
+priv fn GameSettings.shared_file(settings: GameSettings, id: str) -> str {
+    skylauncher.paths.join(settings.folder, "$id.ini")
+}
+
+/// Files for one region, such as `SSPE52.ini`, or one version, such as `SSPE52r1.ini`.
+priv fn GameSettings.narrower_files(settings: GameSettings, id: str) -> Vec<str> needs { std.sys.Fs } fails { skylauncher.Problem } {
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(settings.folder)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => []
+        error => fail skylauncher.ini.cant_read(settings.folder, error)
+    }
+    let files = [
+        skylauncher.paths.join(settings.folder, entry.name)
+        for entry in entries
+        if is_narrower_file(entry.name, id)
+    ]
+    files.sort()
+    files
+}
+
+priv fn is_narrower_file(file_name: str, id: str) -> bool {
+    if !skylauncher.paths.has_extension(file_name, "ini") { return false }
+    let name = std.text.ascii_upper_str(skylauncher.paths.stem(file_name))
+    if name.len() < 6 || !name.starts_with(id) { return false }
+    if name.len() == 6 { return true }
+    name.byte(6) == 'R' && name.len() > 7 && std.text.skip_bytes(name, 7, { digit => std.text.is_ascii_digit(digit) }) == name.len()
+}
+
+priv fn insert(mut devices: Vec<str>, device: str) {
+    if devices.contains(device) { return }
+    devices.push(device.clone())
+    devices.sort()
+}
+
+priv fn with_portal(devices: Vec<str>) -> str {
+    let all = devices.clone()
+    insert(mut all, PORTAL)
+    std.text.join(all, ",")
+}
+
+priv fn without_portal(devices: Vec<str>) -> Vec<str> {
+    [device.clone() for device in devices if device != PORTAL]
+}

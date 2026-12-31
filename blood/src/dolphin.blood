@@ -1,0 +1,325 @@
+/// Finding, checking and starting the user's copy of Dolphin.
+namespace skylauncher.dolphin
+
+pub const FLATPAK_ID: str = "org.DolphinEmu.dolphin-emu"
+
+/// How long to watch a new Dolphin for an immediate failure, in milliseconds.
+priv const STARTUP_WATCH: u64 = 1_500
+/// How long a running Dolphin may take to show its window, or to finish closing.
+priv const WINDOW_WAIT: u64 = 3_000
+
+/// The rules for what counts as Dolphin differ per system. Passing the platform in lets
+/// every platform's rules be tested on any machine.
+@derive(Copy, Eq, Show)
+pub enum Platform {
+    Windows
+    MacOs
+    Linux
+}
+
+pub fn Platform.current() -> Platform {
+    match std.os.target() {
+        .Windows => .Windows
+        .MacOs => .MacOs
+        _ => .Linux
+    }
+}
+
+@derive(Eq, Show)
+pub enum DolphinStatus {
+    /// The user has chosen this copy, and it is still there.
+    Ready { path: str }
+    /// Nothing is saved yet, but this copy was found.
+    Detected { path: str }
+    /// The saved copy is gone. `detected` is another copy, if there is one.
+    Missing { saved_path: str, detected: Option<str> }
+    NotFound
+}
+
+pub fn DolphinStatus.resolve(saved: Option<str>, platform: Platform, places: SearchLocations) -> DolphinStatus needs { std.sys.Fs } {
+    let .Some(path) = saved else {
+        return if places.find(platform) is .Some(found) { .Detected(found.clone()) } else { .NotFound }
+    }
+    if problem_with(path, platform).is_none() { return .Ready(path.clone()) }
+    .Missing { saved_path: path.clone(), detected: places.find(platform) }
+}
+
+/// The copy that can be started right now, whether or not it has been saved.
+pub fn DolphinStatus.usable_path(status: DolphinStatus) -> Option<str> {
+    match status {
+        .Ready(path) | .Detected(path) => .Some(path.clone())
+        .Missing { saved_path: _, detected } => detected.clone()
+        .NotFound => .None
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum InvalidDolphin {
+    DoesNotExist
+    WrongFile(Platform)
+    /// Windows only: `Dolphin.exe` without the data folder it needs beside it.
+    MissingSysFolder
+}
+
+pub fn InvalidDolphin.explain(problem: InvalidDolphin) -> str {
+    match problem {
+        .DoesNotExist => "That file no longer exists. Choose Dolphin again."
+        .WrongFile(.Windows) => "That isn't Dolphin. Choose the file named Dolphin.exe."
+        .WrongFile(.MacOs) => "That isn't Dolphin. Choose Dolphin.app."
+        .WrongFile(.Linux) => "That isn't Dolphin. Choose the dolphin-emu program or a Dolphin AppImage."
+        .MissingSysFolder => "This copy of Dolphin is incomplete: its Sys folder is missing. Extract the whole download, then choose Dolphin.exe from the extracted folder."
+    }
+}
+
+/// Why something isn't a copy of Dolphin that can be started, if it isn't one.
+pub fn problem_with(path: str, platform: Platform) -> Option<InvalidDolphin> needs { std.sys.Fs } {
+    if !skylauncher.paths.exists(path) { return .Some(.DoesNotExist) }
+    let name = lowercase_name(path)
+    let is_dolphin = match platform {
+        .Windows => name == "dolphin.exe" && skylauncher.paths.is_file(path),
+        .MacOs => name.ends_with(".app") && skylauncher.paths.is_file(join(path, "Contents/MacOS/Dolphin")),
+        // Plain `dolphin` is KDE's file manager, not the emulator.
+        .Linux => {
+            let is_known = name.starts_with("dolphin-emu")
+                || name == std.text.ascii_lower_str(FLATPAK_ID)
+                || (std.text.contains(name, "dolphin") && name.ends_with(".appimage"))
+            is_known && skylauncher.paths.is_file(path) && is_executable(path)
+        }
+    }
+    if !is_dolphin { return .Some(.WrongFile(platform)) }
+    // This also rules out KDE's file manager, which is `dolphin.exe` on Windows.
+    if platform is .Windows && !skylauncher.paths.is_folder(join(skylauncher.paths.parent(path), "Sys")) {
+        return .Some(.MissingSysFolder)
+    }
+    .None
+}
+
+/// Places to look for Dolphin, in order of preference.
+@derive(Default)
+pub struct SearchLocations {
+    /// Exact paths to try first.
+    pub files: Vec<str> = []
+    /// Folders that may contain an extracted `Dolphin…` folder.
+    pub folders: Vec<str> = []
+    /// Folders where people make their own place for programs, such as `Apps` or
+    /// `Emulators`. Each folder directly inside is searched like `folders`.
+    pub parents: Vec<str> = []
+}
+
+/// `user_folders` are the user's Downloads, Desktop and similar folders.
+pub fn SearchLocations.for_platform(platform: Platform, home: Option<str>, user_folders: Vec<str>) -> SearchLocations needs { std.sys.Env } {
+    match platform {
+        .Windows => {
+            let folders: Vec<str> = []
+            let local = std.sys.Env.var("LOCALAPPDATA")
+            if std.sys.Env.var("ProgramFiles") is .Some(folder) { folders.push(folder.clone()) }
+            if std.sys.Env.var("ProgramFiles(x86)") is .Some(folder) { folders.push(folder.clone()) }
+            if local is .Some(folder) {
+                folders.push(join(folder, "Programs"))
+                folders.push(folder.clone())
+            }
+            if home is .Some(folder) { folders.push(join(folder, "scoop\\apps")) }
+            folders.push("C:\\")
+            let parents: Vec<str> = []
+            if home is .Some(folder) {
+                folders.push(folder.clone())
+                parents.push(folder.clone())
+            }
+            parents.push("C:\\")
+            for folder in user_folders { folders.push(folder.clone()) }
+            SearchLocations { files: on_path("Dolphin.exe"), folders, parents }
+        }
+        .MacOs => {
+            let files: Vec<str> = ["/Applications/Dolphin.app"]
+            if home is .Some(folder) { files.push(join(folder, "Applications/Dolphin.app")) }
+            SearchLocations { files }
+        }
+        .Linux => {
+            let files = on_path("dolphin-emu")
+            for path in ["/usr/bin/dolphin-emu", "/usr/local/bin/dolphin-emu", "/usr/games/dolphin-emu"] { files.push(path.clone()) }
+            files.push(join("/var/lib/flatpak/exports/bin", FLATPAK_ID))
+            if home is .Some(folder) { files.push(join(join(folder, ".local/share/flatpak/exports/bin"), FLATPAK_ID)) }
+            SearchLocations { files }
+        }
+    }
+}
+
+priv fn on_path(name: str) -> Vec<str> needs { std.sys.Env } {
+    let .Some(all) = std.sys.Env.var("PATH") else { return [] }
+    [join(folder, name) for folder in std.path.split_paths(all)]
+}
+
+pub fn SearchLocations.find(places: SearchLocations, platform: Platform) -> Option<str> needs { std.sys.Fs } {
+    if first_valid(places.files, platform) is .Some(path) { return .Some(path.clone()) }
+    for folder in places.folders {
+        if first_valid(extracted_copies(folder), platform) is .Some(path) { return .Some(path.clone()) }
+    }
+    for parent in places.parents {
+        for folder in subfolders(parent) {
+            if first_valid(extracted_copies(folder), platform) is .Some(path) { return .Some(path.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn first_valid(paths: Vec<str>, platform: Platform) -> Option<str> needs { std.sys.Fs } {
+    for path in paths {
+        if problem_with(path, platform).is_none() { return .Some(path.clone()) }
+    }
+    .None
+}
+
+/// Possible `Dolphin.exe` paths in `Dolphin…` folders directly inside `folder`, and one
+/// level deeper, because extracting often nests: `dolphin-2512-x64/Dolphin-x64`.
+priv fn extracted_copies(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let copies: Vec<str> = []
+    for outer in dolphin_folders(folder) {
+        copies.push(join(outer, "Dolphin.exe"))
+        for inner in dolphin_folders(outer) { copies.push(join(inner, "Dolphin.exe")) }
+        // Scoop links the installed version as `current`.
+        copies.push(join(join(outer, "current"), "Dolphin.exe"))
+    }
+    copies
+}
+
+priv fn dolphin_folders(parent: str) -> Vec<str> needs { std.sys.Fs } {
+    let folders = subfolders(parent)
+    folders.retain({ path => lowercase_name(path).starts_with("dolphin") })
+    // Names carry the version, so this puts newer releases first.
+    folders.sort()
+    folders.reverse()
+    folders
+}
+
+priv fn subfolders(parent: str) -> Vec<str> needs { std.sys.Fs } {
+    // Folders we can't read just have nothing to offer.
+    let folders: Vec<str> = []
+    for entry in std.sys.Fs.list(parent) ?? [] {
+        let path = join(parent, entry.name)
+        if entry.kind is .Dir || (entry.kind is .Symlink && skylauncher.paths.is_folder(path)) { folders.push(path) }
+    }
+    folders
+}
+
+priv fn lowercase_name(path: str) -> str { std.text.lower(skylauncher.paths.file_name(path)) }
+
+priv fn join(folder: str, name: str) -> str { skylauncher.paths.join(folder, name) }
+
+priv fn is_executable(path: str) -> bool needs { std.sys.Fs } {
+    if std.os.target() is .Windows { return true }
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.mode & 0o111 != 0 } catch { std.sys.IoError { .. } => false }
+}
+
+/// Brings this copy of Dolphin to the front if it's already open, and starts it if not.
+pub fn open(path: str, platform: Platform) needs { skylauncher.system.System, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { skylauncher.Problem } {
+    // On macOS, starting an app that's already open does this by itself. Linux has no way to
+    // do it that works on every desktop.
+    if platform is .Windows && open_window(path) is .Some(window) {
+        if skylauncher.system.System.bring_to_front(window) { return }
+        fail skylauncher.problem("Dolphin is already open, but Windows didn't let Skylauncher bring it to the front. Choose it on the taskbar.")
+    }
+    launch(path, platform)?
+}
+
+/// The window of this copy of Dolphin, or `None` if it isn't open. A copy that has no window
+/// yet is starting, and one that has none any more is closing, so this waits to see.
+priv fn open_window(path: str) -> Option<skylauncher.system.OpenWindow> needs { skylauncher.system.System, std.sys.Fs, std.sys.Clock } {
+    let until = std.sys.Clock.now() + WINDOW_WAIT * 1_000_000
+    loop {
+        let ids = running_copies(path)
+        if ids.is_empty() { return .None }
+        let windows = skylauncher.system.System.windows_of(ids)
+        if !windows.is_empty() { return .Some(windows[0].clone()) }
+        if std.sys.Clock.now() >= until { return .None }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+/// The process IDs of this copy. Other copies have their own settings, and KDE's file
+/// manager has the same file name.
+priv fn running_copies(path: str) -> Vec<u32> needs { skylauncher.system.System, std.sys.Fs } {
+    let .Ok(real_path) = try std.sys.Fs.resolve(path) else { return [] }
+    let name = skylauncher.paths.file_name(path)
+    let ids: Vec<u32> = []
+    for program in skylauncher.system.System.running() {
+        if !std.text.eq_ignore_ascii_case(program.name, name) { continue }
+        let .Some(running) = skylauncher.system.System.program_path(program.id) else { continue }
+        if (try std.sys.Fs.resolve(running)) is .Ok(real) && real == real_path { ids.push(program.id) }
+    }
+    ids
+}
+
+/// Starts Dolphin and leaves it running. Fails if it can't start, or if it exits with an
+/// error straight away, which is how a missing system library shows up.
+priv fn launch(path: str, platform: Platform) needs { std.sys.Process } fails { skylauncher.Problem } {
+    let command = std.sys.command(if platform is .MacOs { "open" } else { path })
+    match platform {
+        .MacOs => std.sys.arg(mut command, path)
+        .Windows => std.sys.in_dir(mut command, skylauncher.paths.parent(path))
+        .Linux => ()
+    }
+    start(command, STARTUP_WATCH)?
+}
+
+priv fn start(command: std.sys.Command, watch_for: u64) needs { std.sys.Process } fails { skylauncher.Problem } {
+    let child = std.sys.spawn_io(command, skylauncher.system.out_of_sight(.Null)) catch {
+        error => fail skylauncher.problem("Dolphin couldn't be opened: ${std.sys.IoKind.message(error.kind)}")
+    }
+    let ended = try child.wait_within(watch_for * 1_000_000)
+    match child.detach() {
+        .Ok(_) => ()
+        // It isn't in a group of ours, so there's nothing that could end it with us.
+        .Err(refused) => {
+            let std.sys.IoDetachError { child: left, error: _ } = move refused
+            left.abort()
+        }
+    }
+    match ended {
+        .Err(error) => fail skylauncher.problem("Dolphin's status couldn't be checked: ${skylauncher.reason(error)}")
+        .Ok(.Some(.Code(0))) | .Ok(.None) => ()
+        .Ok(.Some(exit)) => {
+            let how = match exit {
+                .Code(code) => "exit code: $code"
+                .Signal(number) => "signal: $number"
+                .Unknown => "it crashed"
+            }
+            fail skylauncher.problem("Dolphin closed as soon as it opened ($how). Try opening it outside Skylauncher to see what it reports.")
+        }
+    }
+}
+
+@derive(Eq, Show, Default)
+pub struct RunningDolphin {
+    pub is_open: bool = false
+    /// The Skylanders game it's running, by its ID.
+    pub game: Option<str> = .None
+}
+
+/// Looks at every copy of Dolphin, however it was opened.
+pub fn running() -> RunningDolphin needs { skylauncher.system.System } {
+    let ids = [
+        program.id for program in skylauncher.system.System.running()
+        if std.text.eq_ignore_ascii_case(program.name, "Dolphin.exe")
+    ]
+    if ids.is_empty() { return .{} }
+    for window in skylauncher.system.System.windows_of(ids) {
+        if game_in_title(window.title) is .Some(game) { return .{ is_open: true, game: .Some(game.clone()) } }
+    }
+    .{ is_open: true }
+}
+
+/// Dolphin ends the game's window title with its name and ID, such as
+/// `Dolphin 2612 | JIT64 SC | … | Skylanders: Spyro's Adventure (SSPE52)`. Users can turn that
+/// off, and then there's no telling.
+priv fn game_in_title(title: str) -> Option<str> {
+    let trimmed = std.text.trim(title)
+    if !trimmed.ends_with(")") { return .None }
+    let from = (std.text.rfind(trimmed, "(") ?? return .None) + 1
+    let id = trimmed[from..trimmed.len() - 1]
+    // Three letters for the game, one for the region and two for the publisher.
+    if id.len() != 6 { return .None }
+    for game in skylauncher.games.all() {
+        if id.starts_with(game.id) { return .Some(game.id.clone()) }
+    }
+    .None
+}

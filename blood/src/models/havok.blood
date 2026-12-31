@@ -1,0 +1,313 @@
+namespace skylauncher.models
+
+// Skeletons and poses, in the format of Havok's physics library that the games use.
+
+priv const MAX_BONES: u64 = 1000
+
+/// A Havok file, which is a copy of the console's memory like the games' own.
+priv struct Havok {
+    data: Vec<u8>
+    /// Where the objects start, and the places in it that the rest is counted from.
+    base: u64
+    /// Where each pointer leads.
+    pointers: Map<u64, u64>
+    /// Every object and its type, in order.
+    objects: Vec<(u64, str)>
+}
+
+priv fn Havok.new(data: Vec<u8>) -> Option<Havok> {
+    if data.len() < 4 || be32(data, 0)? != 0x57E0_E057 { return .None }
+    let names = section_part(data, find_section(data, "__classnames__\0")?, 0)?
+    let section = find_section(data, "__data__\0")?
+    let base = section_part(data, section, 0)?
+    let pointers_at = base + section_part(data, section, 1)?
+    let others = base + section_part(data, section, 2)?
+    let types = base + section_part(data, section, 3)?
+    let end = base + section_part(data, section, 4)?
+    if others < pointers_at || end < types || others > data.len() || end > data.len() { return .None }
+
+    let pointers: Map<u64, u64> = Map.new()
+    for pair in 0..(others - pointers_at) / 8 {
+        let at = pointers_at + pair * 8
+        pointers.insert(be32(data, at)?.to_u64(), be32(data, at + 4)?.to_u64())
+    }
+    let objects: Vec<(u64, str)> = []
+    for entry in 0..(end - types) / 12 {
+        let at = types + entry * 12
+        let object = be32(data, at)?
+        // Unused entries at the end are filled up.
+        if object == 0xFFFF_FFFF { continue }
+        objects.push((object.to_u64(), text_in(data, names + be32(data, at + 8)?.to_u64())?))
+    }
+    objects.sort_by_key({ it => it.0 })
+    .Some(.{ data: data.clone(), base, pointers, objects })
+}
+
+/// The headers of the sections aren't equally long in every version.
+priv fn find_section(data: Vec<u8>, name: str) -> Option<u64> {
+    for at in 4..24 { if has_at(data, at * 16, name) { return .Some(at * 16) } }
+    .None
+}
+
+priv fn section_part(data: Vec<u8>, section: u64, number: u64) -> Option<u64> {
+    .Some(be32(data, section + 0x14 + number * 4)?.to_u64())
+}
+
+priv fn Havok.find(file: Havok, kind: str) -> Option<u64> {
+    for (object, its) in file.objects { if its == kind { return .Some(object) } }
+    .None
+}
+
+priv fn Havok.number(file: Havok, at: u64) -> Option<u64> { .Some(be32(file.data, file.base + at)?.to_u64()) }
+
+priv fn Havok.follow(file: Havok, at: u64) -> Option<u64> { file.pointers.lookup(at) }
+
+/// Numbers that are -1 if they're not used. Those are `None`.
+priv fn Havok.shorts(file: Havok, at: u64, count: u64) -> Option<Vec<Option<u64>>> {
+    let all: Vec<Option<u64>> = []
+    for index in 0..count {
+        let number = be16(file.data, file.base + at + index * 2)?
+        all.push(if number < 0x8000 { .Some(number.to_u64()) } else { .None })
+    }
+    .Some(all)
+}
+
+pub struct Bone {
+    pub name: str
+    /// The bone it's attached to, which always comes before it.
+    pub parent: Option<u64>
+    /// Where it is if the pose doesn't say.
+    pub rest: Place
+}
+
+pub fn skeleton(data: Vec<u8>) -> Option<Vec<Bone>> {
+    let file = Havok.new(data)?
+    let skeleton = file.find("hkaSkeleton")?
+    let count = file.number(skeleton + 0x10)?
+    if count > MAX_BONES { return .None }
+    let parents = file.shorts(file.follow(skeleton + 0x0C)?, count)?
+    let names = file.follow(skeleton + 0x18)?
+    let rests = file.follow(skeleton + 0x24)?
+    let bones: Vec<Bone> = []
+    for bone in 0..count {
+        let parent = parents[bone]
+        if parent is .Some(it) && it >= bone { return .None }
+        let rest = file.base + rests + bone * 48
+        bones.push(.{
+            name: text_in(file.data, file.base + file.follow(names + bone * 8)?)?
+            parent
+            rest: Place {
+                position: be_point(file.data, rest)?
+                turn: [
+                    be_decimal(file.data, rest + 16)?
+                    be_decimal(file.data, rest + 20)?
+                    be_decimal(file.data, rest + 24)?
+                    be_decimal(file.data, rest + 28)?
+                ]
+                size: be_point(file.data, rest + 32)?
+            }
+        })
+    }
+    .Some(bones)
+}
+
+/// How an animation starts: which bones it moves, and where they are. `None` if it's for a
+/// skeleton that doesn't have `bones` bones, or in a format that's not supported.
+pub fn first_pose(data: Vec<u8>, bones: u64) -> Option<Vec<(u64, Place)>> {
+    let file = Havok.new(data)?
+    let animation = file.find("hkaSplineCompressedAnimation")?
+    let count = file.number(animation + 0x10)?
+    if count > MAX_BONES { return .None }
+    let targets = file.targets(animation, count, bones)?
+
+    // The animation is in blocks, and the pose is at the start of the first one.
+    let block = file.base + file.follow(animation + 0x74)? + file.number(file.follow(animation + 0x44)?)?
+    let header = file.number(animation + 0x34)?
+    let tracks = Tracks { data: file.data.clone(), start: block, at: round_up(header, 4) }
+    let pose: Vec<(u64, Place)> = []
+    for number in 0..targets.len() {
+        let kinds = be32(file.data, block + number * 4)?
+        pose.push((targets[number], tracks.next((kinds >> 24).to_u8(), (kinds >> 16).to_u8(), (kinds >> 8).to_u8(), kinds.to_u8())?))
+    }
+    .Some(pose)
+}
+
+/// Which bone each track moves. Without a list, every bone has its own track. With one, some
+/// may stay as they are.
+priv fn Havok.targets(file: Havok, animation: u64, tracks: u64, bones: u64) -> Option<Vec<u64>> {
+    if file.find("hkaAnimationBinding") is .Some(binding) {
+        if file.bone_map(binding, animation, tracks) is .Some(map) {
+            if tracks * 10 > bones * 7 && map.all({ it => it < bones }) { return .Some(map) }
+        }
+    }
+    if tracks == bones { .Some([it for it in 0..tracks]) } else { .None }
+}
+
+priv fn Havok.bone_map(file: Havok, binding: u64, animation: u64, tracks: u64) -> Option<Vec<u64>> {
+    for part in 0..12 {
+        let at = binding + part * 4
+        if file.number(at + 4) != .Some(tracks) { continue }
+        let .Some(target) = file.follow(at) else { continue }
+        if target == animation { continue }
+        let map: Vec<u64> = []
+        for bone in file.shorts(target, tracks)? { map.push(bone?) }
+        return .Some(map)
+    }
+    .None
+}
+
+/// Reads tracks one after another. Unlike the rest, their lowest byte comes first. A value
+/// either stays the same, or changes along a curve that starts at its first point. Only the
+/// start is needed here.
+pub struct Tracks {
+    data: Vec<u8>
+    /// Where the block starts that `at` is counted from.
+    start: u64
+    at: u64
+}
+
+pub fn Tracks.next(mut tracks: Tracks, formats: u8, position: u8, turn: u8, size: u8) -> Option<Place> {
+    .Some(.{
+        position: tracks.point(position, formats & 3, 0.0)?
+        turn: tracks.turn(turn, formats >> 2 & 15)?
+        size: tracks.point(size, formats >> 6, 1.0)?
+    })
+}
+
+priv fn Tracks.byte(mut tracks: Tracks) -> Option<u8> {
+    let at = tracks.start + tracks.at
+    if at >= tracks.data.len() { return .None }
+    tracks.at += 1
+    .Some(tracks.data[at])
+}
+
+priv fn Tracks.short(mut tracks: Tracks) -> Option<u16> {
+    let it = le16(tracks.data, tracks.start + tracks.at)?
+    tracks.at += 2
+    .Some(it)
+}
+
+priv fn Tracks.decimal(mut tracks: Tracks) -> Option<f32> {
+    let it = le_decimal(tracks.data, tracks.start + tracks.at)?
+    tracks.at += 4
+    .Some(it)
+}
+
+priv fn Tracks.align(mut tracks: Tracks, to: u64) { tracks.at = round_up(tracks.at, to) }
+
+/// Skips the timing of a curve, and says how many points it has.
+priv fn Tracks.curve(mut tracks: Tracks) -> Option<u64> {
+    let last = tracks.short()?.to_u64()
+    let degree = tracks.byte()?.to_u64()
+    tracks.at += last + degree + 2
+    .Some(last + 1)
+}
+
+priv fn Tracks.point(mut tracks: Tracks, kinds: u8, format: u8, otherwise: f32) -> Option<[f32; 3]> {
+    let point: [f32; 3] = [otherwise, otherwise, otherwise]
+    if kinds & 0x70 == 0 {
+        for axis in 0..3 { if is_bit(kinds, axis) { point[axis] = tracks.decimal()? } }
+    } else {
+        let points = tracks.curve()?
+        tracks.align(4)
+        let lows: [f32; 3] = [0.0, 0.0, 0.0]
+        let highs: [f32; 3] = [0.0, 0.0, 0.0]
+        for axis in 0..3 {
+            if is_bit(kinds, 4 + axis) {
+                lows[axis] = tracks.decimal()?
+                highs[axis] = tracks.decimal()?
+            } else if is_bit(kinds, axis) {
+                point[axis] = tracks.decimal()?
+            }
+        }
+        let start = tracks.at
+        for axis in 0..3 {
+            if !is_bit(kinds, 4 + axis) { continue }
+            let share: f32 = match format {
+                0 => tracks.byte()?.to_f32() / 255.0
+                1 => tracks.short()?.to_f32() / 65535.0
+                _ => return .None
+            }
+            point[axis] = lows[axis] + (highs[axis] - lows[axis]) * share
+        }
+        tracks.at = start + (tracks.at - start) * points
+    }
+    tracks.align(4)
+    .Some(point)
+}
+
+priv fn is_bit(byte: u8, bit: u64) -> bool { byte >> bit.to_u8() & 1 == 1 }
+
+pub fn Tracks.turn(mut tracks: Tracks, kinds: u8, format: u8) -> Option<[f32; 4]> {
+    let turn: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+    let alignment: u64 = match format {
+        0 | 5 => 4
+        1 => 1
+        2 => 2
+        _ => return if kinds == 0 { .Some(turn) } else { .None }
+    }
+    if kinds != 0 {
+        let points: u64 = if kinds & 0xF0 == 0 { 1 } else { tracks.curve()? }
+        tracks.align(alignment)
+        let start = tracks.at
+        turn = match format {
+            0 => {
+                let packed = le32(tracks.data, tracks.start + tracks.at)?
+                tracks.at += 4
+                polar(packed)
+            }
+            1 => {
+                let packed: u64 = 0
+                for byte in 0..5 { packed |= tracks.byte()?.to_u64() << (8 * byte) }
+                with_missing([twelfth(packed, 0), twelfth(packed, 12), twelfth(packed, 24)], packed >> 36 & 3, packed >> 38 & 1 == 1)
+            }
+            2 => {
+                let parts = [tracks.short()?, tracks.short()?, tracks.short()?]
+                let missing = parts[1] >> 14 & 2 | parts[0] >> 15
+                with_missing([fifteenth(parts[0]), fifteenth(parts[1]), fifteenth(parts[2])], missing.to_u64(), parts[2] >> 15 == 1)
+            }
+            _ => [tracks.decimal()?, tracks.decimal()?, tracks.decimal()?, tracks.decimal()?]
+        }
+        tracks.at = start + (tracks.at - start) * points
+    }
+    tracks.align(4)
+    .Some(turn)
+}
+
+/// From twelve bits.
+priv fn twelfth(packed: u64, from: u64) -> f32 { ((packed >> from & 0xFFF).to_f32() - 2047.0) * 0.000345436 }
+
+/// From fifteen.
+priv fn fifteenth(packed: u16) -> f32 { ((packed & 0x7FFF).to_f32() - 16383.0) * 0.000043161 }
+
+/// The parts of a turn have a length of one together, so files leave out the biggest.
+pub fn with_missing(parts: [f32; 3], missing: u64, negative: bool) -> [f32; 4] {
+    let rest = std.f32.sqrt(std.f32.max(1.0 - (parts[0] * parts[0] + parts[1] * parts[1] + parts[2] * parts[2]), 0.0))
+    let turn: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let next: u64 = 0
+    for at in 0..4 {
+        if at == missing {
+            turn[at] = if negative { -rest } else { rest }
+        } else {
+            turn[at] = parts[next]
+            next += 1
+        }
+    }
+    turn
+}
+
+/// A turn as a direction on a spiral, and the real part.
+pub fn polar(packed: u32) -> [f32; 4] {
+    let share = (packed >> 18 & 1023).to_f32() / 1023.0
+    let real = 1.0 - share * share
+    let spiral = (packed & 0x3_FFFF).to_f32()
+    let ring = std.f32.floor(std.f32.sqrt(spiral))
+    let around: f32 = if ring > 0.0 { std.f32.PI / 4.0 * (spiral - ring * ring) / ring } else { 0.0 }
+    let down = std.f32.PI / 2.0 / 511.0 * ring
+    let length = std.f32.sqrt(std.f32.max(1.0 - real * real, 0.0))
+    let (sin_down, cos_down) = std.f32.sin_cos(down)
+    let (sin_around, cos_around) = std.f32.sin_cos(around)
+    let turn: [f32; 4] = [sin_down * cos_around * length, sin_down * sin_around * length, cos_down * length, real]
+    for at in 0..4 { if packed >> (28 + at.to_u32()) & 1 == 1 { turn[at] = -turn[at] } }
+    turn
+}
