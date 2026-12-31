@@ -9,11 +9,14 @@ export function FigurePicture({
   name,
   picture,
   className,
+  wholeClassName,
   roundClassName,
 }: {
   name: string;
   picture: Picture;
   className?: string;
+  /** For the pictures of whole figures only. */
+  wholeClassName?: string;
   /** For the round ones only. */
   roundClassName?: string;
 }) {
@@ -26,7 +29,7 @@ export function FigurePicture({
           loading="lazy"
           draggable={false}
           // Out of the flow, because a tall picture would stretch the square.
-          className="absolute inset-0 size-full object-contain object-bottom"
+          className={cn("absolute inset-0 size-full object-contain", wholeClassName)}
         />
       </span>
     );

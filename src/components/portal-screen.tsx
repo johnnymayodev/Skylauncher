@@ -285,6 +285,7 @@ function Standing({
               name={name}
               picture={picture}
               className="relative"
+              wholeClassName="object-bottom"
               roundClassName="border-[0.14rem] border-white bg-neutral-800 text-white"
             />
           </div>
