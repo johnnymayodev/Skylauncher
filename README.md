@@ -1,26 +1,25 @@
 # Skylauncher
 
-Desktop app for Windows (primary), macOS and Linux. Built with Tauri 2, React, TypeScript and Vite.
+Desktop app for Windows (primary), macOS and Linux. Written in [Blood](https://github.com/anomalyco/blood), with its own `ui` package for the window. There's no web page or browser in it, and it's a single program without an installer.
+
+It's only been used on Windows so far. The code for macOS and Linux compiles, but nobody has linked or run it there.
 
 ## Setup
 
-Requires [Bun](https://bun.sh), Rust, and the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
-
-```sh
-bun install
-```
+Requires Blood 0.0.28, the version in `package.blood`, and [Clang](https://releases.llvm.org) 19 or later. On Windows it also needs `lld-link`, which comes with Clang, and the MSVC Build Tools with the Windows SDK. The packages in `package.blood` are all Blood's own.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `bun run dev` | Run the app with hot reload |
-| `bun run build` | Build the release app and installers for the current OS |
-| `bun run build --no-bundle` | Build only the release executable |
-| `bun run build:quick` | Build an executable for testing in `src-tauri/target/quick`, much faster after the first time |
-| `bun run typecheck` | Type-check the frontend |
+| `blood build skylauncher.main -o build/skylauncher.exe` | Build the app. The first time takes most of a minute, and about 10 seconds after a change |
+| `blood check --all-errors` | Check the types and ownership |
+| `blood lint` | Look for mistakes. It may give advice, but there should be no warnings |
+| `blood test` | Run all the tests. `blood test 'skylauncher.portal.*'` runs only those of one folder |
 
-Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` from `src-tauri/` to check the Rust code.
+Only one of these can run at a time in a copy of the repository.
+
+Add `--dev` to build without optimizing. Do that to compare if the app does something strange, because Clang 23.1.4 can get optimized loops wrong.
 
 ## Dolphin setup
 
@@ -28,7 +27,7 @@ Skylauncher runs games with the [Dolphin](https://dolphin-emu.org) emulator, whi
 
 **Open Dolphin** brings Dolphin to the front if the chosen copy is already open. On Linux it always starts Dolphin again, because there's no way to do this that works on every desktop.
 
-Finding, checking and starting Dolphin happens in `src-tauri/src/dolphin.rs`. The frontend never sends file paths; it only asks for the actions in `src-tauri/src/commands.rs`.
+Finding, checking and starting Dolphin happens in `src/dolphin.blood`.
 
 ### Game library
 
@@ -40,7 +39,7 @@ The Library shows the five Skylanders games for the original Wii: Spyro's Advent
 - The covers are in `src/assets/covers`, all 900×1200. They come from [IGDB](https://www.igdb.com). It only has small ones for Spyro's Adventure and Swap Force, so the fine detail in those comes from larger official pictures on [LaunchBox](https://gamesdb.launchbox-app.com) and the [Skylanders Wiki](https://skylanders.fandom.com). `imaginators.jpg` isn't used yet.
 - Users can choose their own cover instead. Skylauncher keeps a copy in `covers` in its config folder.
 
-`src-tauri/src/library.rs` looks for the games, `games.rs` has the list of them, `disc.rs` reads the files, `covers.rs` keeps the covers that users choose and `user_folder.rs` finds Dolphin's settings.
+`src/library.blood` looks for the games, `games.blood` has the list of them, `disc.blood` reads the files, `covers.blood` keeps the covers that users choose and `user_folder.blood` finds Dolphin's settings.
 
 ## Skylauncher portal
 
@@ -60,11 +59,11 @@ The Skylauncher portal is a virtual Portal of Power. Users place, swap and remov
 - A figure's file has a number for its character, so its name doesn't matter. There are pictures for the 32 characters of Spyro's Adventure and five of their Dark and Legendary versions. Other figures show their initials, and so does every figure if there's no copy of the game or no `DolphinTool.exe`.
 - **Make pictures** in Settings replaces the portraits with pictures of the whole figures, made from the 3D models in the user's copy of the game. That gives 37 pictures: the 32 characters, Dark Spyro and four Legendary versions. It also makes a 3D model of each, which is what stands on the 3D portal. Only Spyro's Adventure works for now.
 - Skylauncher keeps those pictures and models (`.glb` files) in `figures` in its local data folder (`%LOCALAPPDATA%\com.skylauncher.desktop` on Windows). While it makes them, it unpacks about 1 GB of the game into its cache folder, and removes that afterwards. It doesn't start if the drive has less than 1 GB free. **Remove pictures** in Settings deletes them.
-- The Portal screen shows the portal that came with the game that's running, or with the last one that ran. Skylauncher reads the game's ID from Dolphin's window title. If the user has turned off **Show Active Title in Window Title** in Dolphin, it can't tell, and the portal stays as it was.
-- The portal from Spyro's Adventure is in 3D, and Giants shows it too. Users turn it by dragging or with the arrow keys, and a double-click turns it back. Figures without a model stand on it as flat pictures. If the PC can't show WebGL 2, it's a picture like the others.
+- The Portal screen shows the portal that came with the game that's running, or with the last one that ran, which is `lastGame` in `settings.json`. Skylauncher reads the game's ID from Dolphin's window title. If the user has turned off **Show Active Title in Window Title** in Dolphin, it can't tell, and the portal stays as it was.
+- The portal from Spyro's Adventure is in 3D, and Giants shows it too. Users turn it by dragging or with the arrow keys, and a double-click turns it back. Figures without a model stand on it as flat pictures. Skylauncher draws it on the processor, because Blood's `ui` can't draw 3D. While it moves in a big window it's a little less sharp, so that it stays smooth.
 - The 3D portal is `src/assets/portals/spyros-adventure.glb`, made from a 3D scan of the real one in [Skylanders-Models](https://github.com/TheDevAtlas/Skylanders-Models). The scan has a million triangles and this has 24,000. Its sizes are in meters, and the middle of the surface that figures stand on is at zero. That repository doesn't have a license or say who made the scan.
-- The 3D figures stand on the bases of the real ones: a sculpted part for each of the eight elements, on plastic in the color of the game that the figure came with. Both come from the numbers in the figure's file, and only the characters of Spyro's Adventure have them for now. The bases in `src/assets/bases` are Skylauncher's own, not from a game or a scan. `scripts/figure-bases.js` makes them: `bun scripts/figure-bases.js fire`.
-- The pictures of the portals are in `src/assets/portals`, with the background and cable cut away. Each has a second picture ending in `-light`: only the parts that light up, in gray, which the app gives the color that the game sets. `src/components/portal.tsx` also has where figures stand on each one. `original.webp` is the one from Spyro's Adventure, rendered from its 3D model. Giants doesn't have one of its own.
+- The 3D figures stand on the bases of the real ones: a sculpted part for each of the eight elements, on plastic in the color of the game that the figure came with. Both come from the numbers in the figure's file, and only the characters of Spyro's Adventure have them for now. The bases in `src/assets/bases` are Skylauncher's own, not from a game or a scan. The program in `src/bases` makes them: `blood run --release skylauncher.bases.main -- fire`.
+- The pictures of the portals are in `src/assets/portals`, with the background and cable cut away. Each has a second picture ending in `-light`: only the parts that light up, in gray, which the app gives the color that the game sets. `src/app/portal_screen.blood` also has where figures stand on each one.
 - The other portal pictures come from the [Nintendo Wiki](https://nintendo.fandom.com) (Swap Force and Trap Team) and the [Skylanders Wiki](https://skylanders.fandom.com) (SuperChargers). **Don't add pictures from shops or individual creators**: use game databases, or read them from the user's own game.
 
 ### Games in Dolphin
@@ -95,26 +94,31 @@ A PC has one copy of this driver, shared by every program that uses it. Skylaunc
 
 While the driver is installed, any program on the PC can plug in virtual USB devices without administrator permission. The setup step says so. Keep that warning if you change the text.
 
-To move to another driver version, update `installer` in `src-tauri/src/driver/mod.rs`, then test installing, using and removing it on a real PC.
+To move to another driver version, update the installer in `src/driver/driver.blood`, then test installing, using and removing it on a real PC.
 
 ### Code
 
 | Where | What it does |
 | --- | --- |
-| `src-tauri/src/portal/` | The portal, its figures, and offering it as a USB device over USB/IP on `127.0.0.1` |
-| `src-tauri/src/driver/` | Installing, removing and using the USB driver |
-| `src-tauri/src/games.rs` | Turning the portal on and off for games, in Dolphin's settings |
-| `src-tauri/src/figures.rs`, `catalog.rs` | Finding, creating and importing figure files, and the Spyro's Adventure catalog. The frontend gets IDs, never paths |
-| `src-tauri/src/pictures.rs`, `lzma.rs` | Reading the figures' pictures from the game, and unpacking its files |
-| `src-tauri/src/models/`, `dolphin_tool.rs` | Making pictures and 3D models of whole figures from the game's models, and running `DolphinTool.exe` |
-| `src/components/figure-picture.tsx` | Showing the figures' pictures |
-| `src/components/portal-3d.tsx`, `src/lib/portal-scene.ts`, `src/lib/glb.ts` | The 3D portal: turning it, drawing it, and reading model files |
-| `src/components/portal-screen.tsx`, `portal-setup.tsx`, `add-figures.tsx` | The Portal screen, the setup step, and adding or importing figures |
-| `src/components/settings-screen.tsx`, `settings-layout.tsx` | The Settings screen, and the sections and rows it's made of |
+| `src/main.blood` | Starts the app, and chooses what it uses from the computer |
+| `src/app/` | The window: its screens, what they show, and the work that they start. `look.blood` has the colors and the parts that screens are made of |
+| `src/scene/` | The 3D portal: reading model files and drawing them |
+| `src/portal/` | The portal, its figures, and offering it as a USB device over USB/IP on `127.0.0.1` |
+| `src/driver/` | Installing, removing and using the USB driver |
+| `src/games.blood`, `ini.blood` | Turning the portal on and off for games, in Dolphin's settings |
+| `src/figures.blood`, `catalog.blood` | Finding, creating and importing figure files, and the Spyro's Adventure catalog |
+| `src/pictures.blood`, `lzma.blood` | Reading the figures' pictures from the game, and unpacking its files |
+| `src/models/`, `dolphin_tool.blood` | Making pictures and 3D models of whole figures from the game's models, and running `DolphinTool.exe` |
+| `src/bases/` | Making the bases in `src/assets/bases` |
+| `src/assets/` | The pictures and models that are part of the program. `assets.c` puts them in it, because Blood can't |
+| `src/windows/`, `src/system/` | What Skylauncher needs from Windows, and from macOS and Linux |
+
+The parts that touch the computer are services, so tests replace them with their own. Tests are next to the code, in files that end in `_tests.blood`. The ones in `src/app` use the screens without a window.
 
 To see the locked state on your own PC, start the driver with the security setting `D:P(A;;GA;;;SY)(A;;GA;;;BA)` on its device, `ROOT\USB\0000`, and clear the setting afterwards.
 
-`cargo test` never installs or removes the driver. It skips three tests that need real files:
+`blood test` never installs or removes the driver. It skips three tests that need real files:
 
-- To check a downloaded driver installer against the pinned hash and signature, set `SKYLAUNCHER_DRIVER_INSTALLER` to its path and run `cargo test -- --ignored installer`.
-- To make the pictures from a real copy of Spyro's Adventure, set `SKYLAUNCHER_GAMES` to the folder with the game, `SKYLAUNCHER_GAME` to the game's file and `SKYLAUNCHER_DOLPHIN` to `Dolphin.exe`, then run `cargo test --release -- --ignored real_game`. To look at the pictures, run only `every_picture` or `every_portrait` with `SKYLAUNCHER_PICTURES` set to an empty folder outside the repository.
+- To check a downloaded driver installer against the pinned hash and signature, set `SKYLAUNCHER_DRIVER_INSTALLER` to its path and run `blood test 'skylauncher.windows.the real installer passes both checks'`.
+- To make the pictures from a real copy of Spyro's Adventure, set `SKYLAUNCHER_GAME` to the game's file, `SKYLAUNCHER_DOLPHIN` to `Dolphin.exe` and `SKYLAUNCHER_PICTURES` to an empty folder outside the repository, then run `blood test --release 'skylauncher.models.makes every picture from the real game'`.
+- To read the portraits, set the first two and run `blood test --release 'skylauncher.pictures.reads every portrait from the real game'`. It saves them if `SKYLAUNCHER_PORTRAITS` is set to a folder.

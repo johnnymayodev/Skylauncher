@@ -4,7 +4,9 @@ See [README.md](README.md) for setup, commands and checks.
 
 ## Building
 
-Use `bun run build:quick` when Johnny asks for an exe to try, or when you need one for testing. It makes `src-tauri/target/quick/skylauncher.exe`. Only use `bun run build` for a version that will be shared or released, or when Johnny asks for the full build.
+Run `blood build skylauncher.main -o build/skylauncher.exe` when Johnny asks for an exe to try, when you need one for testing, and for a version that will be shared or released. There's no separate quick build, because this only takes about 10 seconds after a change.
+
+Before you say that something is done, run `blood check --all-errors`, `blood lint` and `blood test`.
 
 ## Testing in the real game
 
