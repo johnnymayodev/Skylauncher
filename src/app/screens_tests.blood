@@ -40,6 +40,8 @@ priv struct Screen {
     s: State
     w: ui.Scene<Msg>
     sh: ui.FakeShell
+    /// Whether the keyboard was used last.
+    by_keyboard: bool
 }
 
 /// Puts Dolphin in this folder, with its settings beside it.
@@ -79,7 +81,7 @@ priv fn Screen.settle(mut a: Screen, b: Backend) needs {
         a.s.arrange_stage()
         a.w.invalidate()
         let _ = a.w.step_with(a.s, mut a.sh, ui.OutlineText {}, draw)
-        after_drawing(mut a.w, mut a.s, true)
+        after_drawing(mut a.w, mut a.s, a.by_keyboard)
     }
 }
 
@@ -87,7 +89,7 @@ priv fn open(b: Backend, width: f32, height: f32) -> Screen needs {
     skylauncher.system.System, skylauncher.driver.Computer, skylauncher.portal.Socket, skylauncher.assets.Embedded,
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Threads, std.tasks.Tasks,
 } {
-    let a = Screen { s: State.new(.None), w: ui.Scene.open<Msg>(64, width, height), sh: ui.FakeShell {} }
+    let a = Screen { s: State.new(.None), w: ui.Scene.open<Msg>(64, width, height), sh: ui.FakeShell {}, by_keyboard: true }
     a.s.width = width
     a.s.height = height
     a.s.now = 10.0
@@ -290,8 +292,12 @@ test "a question closes with Escape or a click elsewhere" {
         a.settle(b)
         assert !a.says("Swap or remove Spyro?")
         assert a.is_focused(.Card(join(collection(folder), "Spyro.sky")))
+        // The mouse gives it keyboard focus too, but doesn't show that.
+        a.by_keyboard = false
         assert a.click("Spyro: On the portal")
         a.settle(b)
+        assert a.is_focused(.QuestionSwap)
+        assert a.w.eph.pointer_focus
         assert a.s.press_around(a.w, a.s.in_front(), 1.0, 1.0)
         a.settle(b)
         assert !a.says("Swap or remove Spyro?")

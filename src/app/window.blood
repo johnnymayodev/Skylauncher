@@ -359,12 +359,12 @@ priv fn give_focus(mut w: ui.Scene<Msg>, mut s: State, by_keyboard: bool) {
     let is_field = spot is .SearchBox | .CatalogSearch
     for id in spot.ids() {
         if w.rect_of(id) is .None { continue }
-        if is_field || by_keyboard {
-            w.input_with(mut s, .Focus { id }, draw, { mut s, move msg, move c =>
-                update(mut s, move msg)
-                c
-            })
-        }
+        w.input_with(mut s, .Focus { id }, draw, { mut s, move msg, move c =>
+            update(mut s, move msg)
+            c
+        })
+        // Only those who use the keyboard need to see where its focus is.
+        if !by_keyboard && !is_field { w.eph.pointer_focus = true }
         break
     }
     s.focus_next = .None

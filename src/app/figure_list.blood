@@ -296,12 +296,16 @@ priv fn Look.arrow(l: Look, mut v: ui.View<Msg>, anchor: ui.Rect, at: Beside) {
     let left = (anchor.x + anchor.w / 2.0 - across / 2.0).clamp(at.left + 8.0, l.width - across - 16.0)
     let (top, bottom) = if at.is_below { (at.away - height + 1.0, 0.0f32) } else { (0.0f32, at.away - height + 1.0) }
     v.col("arrow", ui.Box { style: layer, h: .Fill, justify: if at.is_below { .Start } else { .End }, pad: ui.Insets { left, top, right: 0.0, bottom } }) { mut v =>
-        let clip = v.style(ui.Style { clip_children: true })
-        let tip = v.style(ui.Style { rotation: 45.0, bg: .Some(l.background), border_w: 1.0, border: .Some(l.border) })
-        let inside = (across - side) / 2.0
-        v.col("clip", ui.Box { style: clip, w: .Fixed { pt: across }, h: .Fixed { pt: height }, justify: if at.is_below { .Start } else { .End }, pad: ui.Insets.all(inside) }) { mut v =>
-            v.rect("tip", ui.Box { style: tip, w: .Fixed { pt: side }, h: .Fixed { pt: side } })
-        }
+        let (tip, foot) = if at.is_below { (0.7f32, height) } else { (height - 0.7, 0.0f32) }
+        let points = [ui.canvas.Pt { x: 0.0, y: foot }, ui.canvas.Pt { x: across / 2.0, y: tip }, ui.canvas.Pt { x: across, y: foot }]
+        let line = ui.canvas.StrokeStyle.plain(l.border)
+        let inside = l.background
+        v.canvas_static_styled("tip", ui.Size { w: across, h: height }, layer, { mut c =>
+            c.set_overlay(true)
+            c.tri_solid(points[0], points[1], points[2], inside, 0)
+            c.line(points[0], points[1], line)
+            c.line(points[1], points[2], line)
+        })
         v.decorative()
     }
 }
