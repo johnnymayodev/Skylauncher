@@ -48,6 +48,7 @@ The Skylauncher portal is a virtual Portal of Power. Users place, swap and remov
 
 ### Using it
 
+- Clicking a figure places it. Clicking one that's on the portal, there or in the list, asks whether to swap or remove it. Dragging a figure onto the portal or off it does the same, with an outline of where it will go; nothing changes until the user lets go, and Escape cancels. Dragging anything else on the 3D portal turns it. If the figures folder changes, figures from the old one stay on the portal, and are listed under it so they can still be removed.
 - Figures are `.sky` files. By default Skylauncher keeps them in `collection` in its config folder; users can add Spyro's Adventure figures from a built-in list, import existing `.sky` files, export individual figures or the whole collection, remove figures (with confirmation), or choose another folder (and folders inside it count too). A chosen folder is saved in `settings.json`.
 - The game saves progress straight to the figure's file, so users should keep a backup. It saves in its own time, about 20 seconds after collecting gold in Spyro's Adventure. Progress it hasn't saved is lost when the figure is removed, as with a real portal.
 - The user turns the portal on for each Skylanders game in Settings. After that it doesn't matter how or when they open Dolphin, and they can plug the portal in while the game runs. A game that was already running when it was turned on needs a restart, but Dolphin doesn't. Settings says so if the user changes the game that's running.

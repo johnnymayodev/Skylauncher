@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, ReactNode, Ref } from "react";
 import original from "@/assets/portals/original.webp";
 import originalLight from "@/assets/portals/original-light.webp";
 import superchargers from "@/assets/portals/superchargers.webp";
@@ -68,13 +68,14 @@ export function isOriginal(game: string | null) {
 
 /**
  * The portal that came with a game, or else the original one, lit when it can be used.
- * Decorative: the text says the same. `children` stand on top of it.
+ * Its pictures are decorative: the text says the same. `children` stand on top of it.
  */
 export function Portal({
   game,
   lit,
   color,
   className,
+  ref,
   children,
 }: {
   game: string | null;
@@ -83,13 +84,14 @@ export function Portal({
   color?: [red: number, green: number, blue: number] | null;
   /** Can use `--portal-aspect`, the picture's width divided by its height. */
   className?: string;
+  ref?: Ref<HTMLDivElement>;
   children?: ReactNode;
 }) {
   const look = LOOKS[game ?? ""] ?? ORIGINAL;
   const shape = `url("${look.light}")`;
   return (
     <div
-      aria-hidden
+      ref={ref}
       className={cn("relative aspect-(--portal-aspect)", className)}
       style={
         {
