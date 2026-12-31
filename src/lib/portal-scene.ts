@@ -5,6 +5,8 @@ export type Stander = {
   key: string;
   /** The address of its model, if it has one. */
   model: string | null;
+  /** What its model stands on: the address of that model, and the color of its plastic. */
+  base: { model: string; color: number[] } | null;
   /** Draws a flat picture of it, for when there's no model or it can't be loaded. */
   picture: () => Promise<HTMLCanvasElement>;
 };
@@ -17,6 +19,12 @@ const SURFACE_RADIUS = 0.0579;
 const FIGURE_HEIGHT = 0.072;
 /** How tall most of the game's characters are, in the game's own unit. */
 const USUAL_HEIGHT = 2.6;
+/** From the middle to the side of the base that a figure stands on, when it's alone. */
+const BASE_RADIUS = 0.0225;
+/** How much of its size is left for a figure on a base, which is a part of its height. */
+const ON_BASE = 0.8;
+/** How many places there are on each side of `Base.heights`. */
+const PLACES = 64;
 
 /** Half of the angle that the view takes in, from top to bottom, as a slope. */
 const VIEW = Math.tan((13 * Math.PI) / 180);
@@ -26,14 +34,19 @@ const VERTEX = `#version 300 es
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec3 normal;
 layout(location = 2) in vec2 place;
+layout(location = 3) in vec4 dye;
 uniform mat4 camera, model;
 out vec3 at, facing;
 out vec2 spot;
+out vec4 dyed;
+out float up;
 void main() {
   vec4 world = model * vec4(position, 1.0);
   at = world.xyz;
   facing = mat3(model) * normal;
   spot = place;
+  dyed = dye;
+  up = position.y;
   gl_Position = camera * world;
 }`;
 
@@ -41,6 +54,8 @@ const FRAGMENT = `#version 300 es
 precision highp float;
 in vec3 at, facing;
 in vec2 spot;
+in vec4 dyed;
+in float up;
 uniform int kind;
 uniform sampler2D picture, glow;
 uniform vec3 color, light, eye;
@@ -48,11 +63,42 @@ uniform float lit, cutoff, strength;
 out vec4 result;
 
 const int PORTAL = 0, SURFACE = 1, FIGURE = 2, FLAT = 3, SHADOW = 4;
+const int MOUND = 5, PLASTIC = 6;
+
+const vec3 SUN = vec3(-0.45, 0.8, 0.65);
+
+/** How much a shiny surface reflects something bright in that direction. */
+float shine(vec3 n, vec3 toEye, vec3 toLight, float sharp) {
+  return pow(max(0.0, dot(n, normalize(normalize(toLight) + toEye))), sharp);
+}
 
 void main() {
   if (kind == SHADOW) {
     float edge = clamp(1.0 - length(spot * 2.0 - 1.0), 0.0, 1.0);
     result = vec4(0.0, 0.0, 0.0, strength * edge * edge * (3.0 - 2.0 * edge));
+    return;
+  }
+  vec3 toEye = normalize(eye - at);
+  vec3 n = normalize(facing);
+  if (kind == MOUND || kind == PLASTIC) {
+    float day = max(0.0, dot(n, normalize(SUN)));
+    float edge = pow(1.0 - max(0.0, dot(n, toEye)), 3.0);
+    vec3 shown;
+    if (kind == PLASTIC) {
+      // You can see through it: it's bright at the bottom, where the light comes out, and
+      // darker under the mound. It's cut in facets.
+      float high = smoothstep(0.25, 0.95, up / 0.15);
+      float facet = 0.5 + 0.5 * sin(atan(n.x, n.z) * 9.0 + at.x * 260.0);
+      shown = color * mix(1.12, 0.42, high * (0.45 + 0.55 * facet)) * (0.75 + 0.35 * day);
+      shown += shine(n, toEye, SUN, 40.0) * 0.35 + color * edge * 0.25;
+      shown += color * light * lit * 0.55 * (1.0 - clamp(up / 0.15, 0.0, 1.0));
+    } else {
+      shown = dyed.rgb * (0.5 + 0.68 * day + 0.3 * edge);
+      shown += shine(n, toEye, SUN, mix(10.0, 70.0, dyed.a)) * 0.55 * dyed.a;
+      shown += shine(n, toEye, vec3(0.7, 0.5, 0.4), 50.0) * 0.18 * dyed.a;
+      shown += dyed.rgb * light * lit * 0.5 * exp(-max(0.0, at.y - 0.003) * 160.0);
+    }
+    result = vec4(min(shown, 1.0), 1.0);
     return;
   }
   vec4 base = texture(picture, spot);
@@ -65,10 +111,8 @@ void main() {
   base.rgb *= color;
 
   // The same light as the pictures from src-tauri/src/models/draw.rs.
-  vec3 toEye = normalize(eye - at);
-  vec3 n = normalize(facing);
   if (dot(n, toEye) < 0.0) n = -n;
-  float day = 0.6 + 0.6 * max(0.0, dot(n, normalize(vec3(-0.45, 0.8, 0.65))));
+  float day = 0.6 + 0.6 * max(0.0, dot(n, normalize(SUN)));
   float edge = pow(1.0 - max(0.0, dot(n, toEye)), 3.0);
   float middle = length(at.xz) / ${SURFACE_RADIUS};
 
@@ -92,7 +136,7 @@ void main() {
   result = vec4(min(shown, 1.0), 1.0);
 }`;
 
-const KINDS = { portal: 0, surface: 1, figure: 2, flat: 3, shadow: 4 };
+const KINDS = { portal: 0, surface: 1, figure: 2, flat: 3, shadow: 4, mound: 5, plastic: 6 };
 
 /** A part of a model that the graphics card has. */
 type Loaded = {
@@ -110,13 +154,29 @@ type Model = {
   parts: Loaded[];
   /** What's in its middle, where its weight is. */
   center: [x: number, z: number];
-  bottom: number;
+  /** How high the ground is that it stands on. */
+  ground: number;
+  /** From the ground to its top. */
   height: number;
   /** How far it reaches from there to any side. */
   reach: number;
+  feet: Feet;
 };
 
-type Body = { model: Model } | { flat: WebGLTexture; aspect: number };
+/** Where a model touches the ground. */
+type Feet = { x: number; z: number; reach: number; places: [x: number, z: number][] };
+
+/** Its radius is about one, and it stands on zero. */
+type Base = {
+  mound: Loaded[];
+  plastic: Loaded[];
+  /** How high its top is at places in a square around it, in rows. */
+  heights: Float32Array;
+};
+
+type Body =
+  | { model: Model; base: Base | null; color: number[] }
+  | { flat: WebGLTexture; aspect: number };
 
 type Placed = {
   key: string;
@@ -126,7 +186,15 @@ type Placed = {
   goal: Spot;
 };
 
-type Spot = { x: number; y: number; z: number; size: number };
+type Spot = {
+  x: number;
+  y: number;
+  z: number;
+  size: number;
+  /** The radius of its base, and how high the figure stands on it. */
+  base: number;
+  lift: number;
+};
 
 let portal: Promise<Shape[]> | null = null;
 
@@ -140,6 +208,7 @@ export class PortalScene {
   private readonly watcher: ResizeObserver;
   private readonly still = matchMedia("(prefers-reduced-motion: reduce)");
   private readonly models = new Map<string, Promise<Model>>();
+  private readonly bases = new Map<string, Promise<Base | null>>();
   private portal: Loaded[] = [];
   private placed: Placed[] = [];
   private frame = 0;
@@ -248,7 +317,7 @@ export class PortalScene {
         key: stander.key,
         body: null,
         now: null,
-        goal: { x: 0, y: 0, z: 0, size: 0 },
+        goal: { x: 0, y: 0, z: 0, size: 0, base: 0, lift: 0 },
       };
       void this.body(stander).then((body) => {
         if (this.closed) return;
@@ -321,7 +390,7 @@ export class PortalScene {
     return this.uniforms.get(name) ?? null;
   }
 
-  private async body({ model, picture }: Stander): Promise<Body> {
+  private async body({ model, base, picture }: Stander): Promise<Body> {
     if (model !== null) {
       let loading = this.models.get(model);
       if (!loading) {
@@ -329,13 +398,35 @@ export class PortalScene {
         this.models.set(model, loading);
       }
       try {
-        return { model: await loading };
+        const [figure, under] = await Promise.all([loading, base && this.base(base.model)]);
+        return { model: figure, base: under, color: base?.color ?? [] };
       } catch {
         // The picture will do.
       }
     }
     const drawn = await picture();
     return { flat: this.texture(drawn, true), aspect: drawn.width / drawn.height };
+  }
+
+  /** `null` if it can't be loaded, and then the figure stands on the portal itself. */
+  private base(url: string) {
+    let loading = this.bases.get(url);
+    if (!loading) {
+      loading = loadModel(url).then(
+        (shapes) => {
+          const parts = (mound: boolean) =>
+            this.closed
+              ? []
+              : shapes
+                  .filter(({ colors }) => (colors !== null) === mound)
+                  .map((shape) => this.part(shape));
+          return { mound: parts(true), plastic: parts(false), heights: tops(shapes) };
+        },
+        () => null,
+      );
+      this.bases.set(url, loading);
+    }
+    return loading;
   }
 
   private model(shapes: Shape[]): Model {
@@ -361,19 +452,29 @@ export class PortalScene {
         reach = Math.max(reach, away);
       }
     }
+    // The game's own ground is at zero. Tails and the like can hang below the feet, so the
+    // lowest point is only right for those that float above it.
+    const ground = Math.max(least[1], 0);
     return {
       parts: this.closed ? [] : shapes.map((shape) => this.part(shape)),
       center,
-      bottom: least[1],
-      height: most[1] - least[1],
+      ground,
+      height: most[1] - ground,
       reach,
+      feet: feet(shapes, ground, most[1] - ground),
     };
   }
 
   private part(shape: Shape): Loaded {
     const { gl } = this;
     return {
-      shape: this.shape(shape.positions, shape.normals, shape.places, shape.triangles),
+      shape: this.shape(
+        shape.positions,
+        shape.normals,
+        shape.places,
+        shape.triangles,
+        shape.colors,
+      ),
       corners: shape.triangles.length,
       size: shape.triangles instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT,
       picture: shape.texture ? this.texture(shape.texture) : this.white,
@@ -389,16 +490,18 @@ export class PortalScene {
     normals: Float32Array<ArrayBuffer>,
     places: Float32Array<ArrayBuffer> | null,
     triangles: Uint16Array<ArrayBuffer> | Uint32Array<ArrayBuffer>,
+    colors: Uint8Array<ArrayBuffer> | null = null,
   ) {
     const { gl } = this;
     const shape = gl.createVertexArray();
     gl.bindVertexArray(shape);
-    for (const [index, data] of [positions, normals, places].entries()) {
+    for (const [index, data] of [positions, normals, places, colors].entries()) {
       if (!data) continue;
       gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(index);
-      gl.vertexAttribPointer(index, index === 2 ? 2 : 3, gl.FLOAT, false, 0, 0);
+      if (index === 3) gl.vertexAttribPointer(index, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+      else gl.vertexAttribPointer(index, index === 2 ? 2 : 3, gl.FLOAT, false, 0, 0);
     }
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STATIC_DRAW);
@@ -430,19 +533,32 @@ export class PortalScene {
       const { x, z, space } = spots[index];
       if (!figure.body) continue;
       const tall = Math.min(FIGURE_HEIGHT, space * 3.2);
-      let size;
+      let [size, base, lift] = [0, 0, 0];
       if ("model" in figure.body) {
         const { height, reach } = figure.body.model;
         // Halfway between what fits and the same scale for all, so that they look like they
         // belong together. Wings and tails may go over the edge of the spot.
         const fits = Math.min(tall / height, (space * 1.5) / reach);
         size = Math.sqrt(fits * (tall / USUAL_HEIGHT));
+        if (figure.body.base) {
+          const { feet } = figure.body.model;
+          size *= ON_BASE;
+          base = Math.min(BASE_RADIUS * (tall / FIGURE_HEIGHT), space * 0.97);
+          // Those that stand wide get a wider base, and if that's not enough they get smaller.
+          const wider = (feet.reach * size) / (base * 0.8);
+          if (wider > 1) {
+            const most = Math.min(wider, 1.22, (space * 0.97) / base);
+            base *= most;
+            size *= Math.min(1, (1.15 * most) / wider);
+          }
+          lift = standOn(figure.body.base.heights, feet, size / base) * base;
+        }
       } else {
         size = Math.min(tall * 0.75, space * 1.4);
       }
-      figure.goal = { x, y: 0, z, size };
+      figure.goal = { x, y: 0, z, size, base, lift };
       // New ones come from just above it.
-      figure.now ??= this.still.matches ? { ...figure.goal } : { x, y: 0.035, z, size };
+      figure.now ??= this.still.matches ? { ...figure.goal } : { ...figure.goal, y: 0.035 };
     }
     this.draw();
   }
@@ -483,11 +599,15 @@ export class PortalScene {
     const room = { height: 0, reach: 0 };
     for (const { body, now, goal } of this.placed) {
       if (!body || !now) continue;
-      for (const part of ["x", "y", "z", "size"] as const) {
+      for (const part of ["x", "y", "z", "size", "base", "lift"] as const) {
         now[part] = closer(now[part], goal[part], 13, part === "size" ? goal.size * 0.002 : 5e-5);
       }
-      const { height, reach } = "model" in body ? body.model : { height: 1, reach: 0.5 };
-      room.height = Math.max(room.height, goal.size * height);
+      let { height, reach } = "model" in body ? body.model : { height: 1, reach: 0.5 };
+      if ("model" in body && body.base) {
+        const { center, feet } = body.model;
+        reach += Math.hypot(center[0] - feet.x, center[1] - feet.z);
+      }
+      room.height = Math.max(room.height, goal.size * height + goal.lift);
       room.reach = Math.max(room.reach, goal.size * reach + Math.hypot(goal.x, goal.z));
     }
     this.room = {
@@ -527,22 +647,30 @@ export class PortalScene {
     // What the portal stands on is in the way of nothing.
     this.shadow(0, PORTAL_BOTTOM - 0.001, 0, PORTAL_RADIUS * 1.2, 0.6);
     const [sin, cos] = [Math.sin(this.turn), Math.cos(this.turn)];
-    this.parts(this.portal, turned(sin, cos, 1, 0, 0, 0), false);
+    this.parts(this.portal, turned(sin, cos, 1, 0, 0, 0), ({ glows }) =>
+      glows ? KINDS.surface : KINDS.portal,
+    );
 
     const standing = this.placed.flatMap(({ body, now }) => {
       if (!body || !now) return [];
       const x = now.x * cos + now.z * sin;
       const z = now.z * cos - now.x * sin;
-      return [{ body, x, y: now.y, z, size: now.size }];
+      return [{ ...now, body, x, z }];
     });
-    for (const { body, x, y, z, size } of standing) {
+    for (const { body, x, y, z, size, base } of standing) {
       const wide = "model" in body ? Math.min(body.model.reach, body.model.height * 0.45) : 0.4;
-      this.shadow(x, 0.0004, z, size * wide * 1.25, 0.5 * clamp(1 - y * 20, 0, 1));
+      this.shadow(x, 0.0004, z, base * 1.35 || size * wide * 1.25, 0.5 * clamp(1 - y * 20, 0, 1));
     }
-    for (const { body, x, y, z, size } of standing) {
+    for (const { body, x, y, z, size, base, lift } of standing) {
       if (!("model" in body)) continue;
-      const { parts, center, bottom } = body.model;
-      const [left, front] = [center[0] * size, center[1] * size];
+      const { parts, center, ground, feet } = body.model;
+      if (body.base) {
+        const place = turned(sin, cos, base, x, y, z);
+        this.parts(body.base.mound, place, () => KINDS.mound);
+        this.parts(body.base.plastic, place, () => KINDS.plastic, body.color);
+      }
+      const [middleX, middleZ] = body.base ? [feet.x, feet.z] : center;
+      const [left, front] = [middleX * size, middleZ * size];
       this.parts(
         parts,
         turned(
@@ -550,10 +678,10 @@ export class PortalScene {
           cos,
           size,
           x - (left * cos + front * sin),
-          y - bottom * size,
+          y + lift - ground * size,
           z - (front * cos - left * sin),
         ),
-        true,
+        () => KINDS.figure,
       );
     }
     // Flat ones always face the view, and have soft edges, so the closest comes last.
@@ -577,13 +705,17 @@ export class PortalScene {
     if (moving) this.draw();
   }
 
-  private parts(parts: Loaded[], place: number[], figure: boolean) {
+  private parts(
+    parts: Loaded[],
+    place: number[],
+    kind: (part: Loaded) => number,
+    color?: number[],
+  ) {
     const { gl } = this;
     gl.uniformMatrix4fv(this.at("model"), false, place);
     for (const part of parts) {
-      const kind = figure ? KINDS.figure : part.glows ? KINDS.surface : KINDS.portal;
-      gl.uniform1i(this.at("kind"), kind);
-      gl.uniform3fv(this.at("color"), part.color);
+      gl.uniform1i(this.at("kind"), kind(part));
+      gl.uniform3fv(this.at("color"), color ?? part.color);
       gl.uniform1f(this.at("cutoff"), part.cutoff);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, part.glow);
@@ -612,6 +744,80 @@ export class PortalScene {
     gl.depthMask(true);
     gl.disable(gl.BLEND);
   }
+}
+
+/** Where a model that's this tall touches the ground. */
+function feet(shapes: Shape[], ground: number, tall: number): Feet {
+  const places: Feet["places"] = [];
+  for (const { positions } of shapes) {
+    for (let at = 0; at < positions.length; at += 3) {
+      const up = (positions[at + 1] - ground) / tall;
+      if (up > -0.035 && up < 0.05) places.push([positions[at], positions[at + 2]]);
+    }
+  }
+  const sorted = (values: number[]) => values.sort((a, b) => a - b);
+  // Without the few that are the furthest out, such as the tip of a tail.
+  const middle = (axis: 0 | 1) => {
+    const all = sorted(places.map((place) => place[axis]));
+    return (part(all, 0.04) + part(all, 0.96)) / 2;
+  };
+  const [x, z] = [middle(0), middle(1)];
+  const away = sorted(places.map((place) => Math.hypot(place[0] - x, place[1] - z)));
+  return { x, z, reach: part(away, 0.85), places };
+}
+
+/** How high something is on a base, from the part of the feet that are on top of it. */
+function standOn(heights: Float32Array, feet: Feet, size: number) {
+  const under = feet.places
+    .map(([x, z]) => {
+      const [column, row] = [toPlace((x - feet.x) * size), toPlace((z - feet.z) * size)];
+      const inside = Math.min(column, row) >= 0 && Math.max(column, row) < PLACES;
+      return inside ? heights[Math.floor(row) * PLACES + Math.floor(column)] : 0;
+    })
+    .filter((height) => height > 0.3)
+    .sort((a, b) => a - b);
+  // Some toes sink in a little, so that the others don't float.
+  return part(under, 0.45) || 0.6;
+}
+
+/** How high the top of a base is at each place, for `Base.heights`. */
+function tops(shapes: Shape[]) {
+  const heights = new Float32Array(PLACES * PLACES);
+  for (const { positions, triangles } of shapes) {
+    for (let at = 0; at < triangles.length; at += 3) {
+      const [a, b, c] = [0, 1, 2].map((corner) => {
+        const from = triangles[at + corner] * 3;
+        return [toPlace(positions[from]), toPlace(positions[from + 2]), positions[from + 1]];
+      });
+      const area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+      if (area === 0) continue;
+      // Every place whose middle is in the triangle.
+      const from = (axis: number) => Math.ceil(Math.min(a[axis], b[axis], c[axis]) - 0.5);
+      const to = (axis: number) => Math.floor(Math.max(a[axis], b[axis], c[axis]) - 0.5);
+      for (let row = from(1); row <= to(1); row++) {
+        for (let column = from(0); column <= to(0); column++) {
+          const [x, z] = [column + 0.5 - a[0], row + 0.5 - a[1]];
+          const toB = (x * (c[1] - a[1]) - (c[0] - a[0]) * z) / area;
+          const toC = ((b[0] - a[0]) * z - x * (b[1] - a[1])) / area;
+          if (toB < 0 || toC < 0 || toB + toC > 1) continue;
+          const height = a[2] + (b[2] - a[2]) * toB + (c[2] - a[2]) * toC;
+          const place = row * PLACES + column;
+          heights[place] = Math.max(heights[place], height);
+        }
+      }
+    }
+  }
+  return heights;
+}
+
+/** Where something is in a row of `Base.heights`, which goes a bit past the base's sides. */
+function toPlace(position: number) {
+  return (position / 1.1 + 1) * (PLACES / 2);
+}
+
+/** The value that this part of the others are below, or zero if there are none. */
+function part(sorted: number[], below: number) {
+  return sorted[Math.floor(sorted.length * below)] ?? 0;
 }
 
 /** Spots for a number of figures, and how much space each has around it. */

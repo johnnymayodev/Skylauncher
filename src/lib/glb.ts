@@ -4,6 +4,8 @@ export type Shape = {
   normals: Float32Array<ArrayBuffer>;
   /** Where each corner is on the textures. */
   places: Float32Array<ArrayBuffer> | null;
+  /** Each corner's own color. The fourth part is how shiny it is. */
+  colors: Uint8Array<ArrayBuffer> | null;
   triangles: Uint16Array<ArrayBuffer> | Uint32Array<ArrayBuffer>;
   color: number[];
   texture: ImageBitmap | null;
@@ -34,13 +36,15 @@ type Description = {
   images?: { bufferView: number; mimeType: string }[];
 };
 
-const PARTS: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3 };
+const PARTS: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
 const FLOAT = 5126;
+const UNSIGNED_BYTE = 5121;
 const UNSIGNED_SHORT = 5123;
 
 /**
  * Loads a model in the binary form of glTF. It only reads files that Skylauncher made: the
- * portal in src/assets/portals, and figures from src-tauri/src/models/glb.rs.
+ * portal in src/assets/portals, the bases in src/assets/bases, and figures from
+ * src-tauri/src/models/glb.rs.
  */
 export async function loadModel(url: string): Promise<Shape[]> {
   const response = await fetch(url);
@@ -57,6 +61,7 @@ export async function loadModel(url: string): Promise<Shape[]> {
     const from = start + (about.bufferViews[bufferView].byteOffset ?? 0);
     const length = count * PARTS[type];
     if (componentType === FLOAT) return new Float32Array(file, from, length);
+    if (componentType === UNSIGNED_BYTE) return new Uint8Array(file, from, length);
     return componentType === UNSIGNED_SHORT
       ? new Uint16Array(file, from, length)
       : new Uint32Array(file, from, length);
@@ -86,6 +91,10 @@ export async function loadModel(url: string): Promise<Shape[]> {
         places:
           "TEXCOORD_0" in attributes
             ? (numbers(attributes.TEXCOORD_0) as Float32Array<ArrayBuffer>)
+            : null,
+        colors:
+          "COLOR_0" in attributes
+            ? (numbers(attributes.COLOR_0) as Uint8Array<ArrayBuffer>)
             : null,
         triangles: numbers(indices) as Shape["triangles"],
         color: baseColorFactor?.slice(0, 3) ?? [1, 1, 1],

@@ -19,6 +19,15 @@ export type PlacedFigure = {
   name: string;
   character: number;
   model: string;
+  /** What the real figure stands on, if that's known. */
+  base: FigureBase | null;
+};
+
+/** Mirrors `Base` in src-tauri/src/models/base.rs. */
+export type FigureBase = {
+  element: "air" | "earth" | "fire" | "water" | "magic" | "tech" | "life" | "undead";
+  /** The game whose color its plastic has. */
+  plastic: "spyrosAdventure" | "giants" | "swapForce" | "trapTeam" | "elite";
 };
 
 /** Mirrors `FigureLibrary` in src-tauri/src/figures.rs. */

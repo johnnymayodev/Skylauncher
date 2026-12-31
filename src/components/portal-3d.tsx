@@ -1,9 +1,23 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import spyrosAdventure from "@/assets/portals/spyros-adventure.glb?url";
 import { initials } from "@/components/figure-picture";
-import type { FigurePictures, Picture, PlacedFigure } from "@/lib/portal";
+import type { FigureBase, FigurePictures, Picture, PlacedFigure } from "@/lib/portal";
 import { PortalScene } from "@/lib/portal-scene";
 import { cn } from "@/lib/utils";
+
+/** By element. */
+const BASES = import.meta.glob<string>("/src/assets/bases/*.glb", {
+  query: "?url",
+  import: "default",
+  eager: true,
+});
+const PLASTIC: Record<FigureBase["plastic"], number[]> = {
+  spyrosAdventure: [0.62, 0.86, 0.08],
+  giants: [1, 0.5, 0.04],
+  swapForce: [0.05, 0.56, 0.93],
+  trapTeam: [0.9, 0.1, 0.12],
+  elite: [0.85, 0.62, 0.18],
+};
 
 /** Pixels on each side of the flat pictures. */
 const PICTURE = 512;
@@ -61,7 +75,15 @@ export function Portal3D({
     const picture = pictures(figure);
     // The address changes when the pictures are ready or made again.
     const key = `${slot} ${id} ${picture === null ? "" : (picture?.model ?? picture?.url)}`;
-    return { key, model: picture?.model ?? null, picture: () => flat(figure.name, picture) };
+    return {
+      key,
+      model: picture?.model ?? null,
+      base: figure.base && {
+        model: BASES[`/src/assets/bases/${figure.base.element}.glb`],
+        color: PLASTIC[figure.base.plastic],
+      },
+      picture: () => flat(figure.name, picture),
+    };
   });
   const latest = useRef(standers);
   useEffect(() => {

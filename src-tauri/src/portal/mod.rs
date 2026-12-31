@@ -29,7 +29,7 @@ use crate::{
     driver::{self, Attachment},
     figures::figure_id,
     files, lock,
-    models::picture_name,
+    models::{Base, picture_name},
 };
 
 /// Light can fade through many colours a second, so the app is told at most this often.
@@ -93,6 +93,8 @@ pub struct PlacedFigure {
     character: u16,
     /// The name of its picture in `models`, if one was made.
     model: String,
+    /// What the real figure stands on, if that's known.
+    base: Option<Base>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -158,6 +160,7 @@ impl PortalService {
                     name: files::stem(figure.path()),
                     character: figure.character(),
                     model: picture_name(figure.character(), figure.version()),
+                    base: Base::of_figure(figure.character(), figure.version()),
                 })
                 .collect(),
             save_error: portal.save_error().map(str::to_owned),
