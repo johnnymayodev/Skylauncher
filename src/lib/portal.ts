@@ -82,6 +82,8 @@ export type FigureFile = {
   character: number | null;
   /** The name of its picture in `ModelStatus`, if one was made. */
   model: string | null;
+  /** What the real figure stands on, if that's known. */
+  base: FigureBase | null;
 };
 
 /** Mirrors `ModelStatus` in src-tauri/src/models/mod.rs. */

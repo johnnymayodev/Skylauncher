@@ -1,17 +1,20 @@
 import { Popover } from "@base-ui/react/popover";
 import {
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent,
+  type Ref,
   type RefObject,
 } from "react";
 import spyrosAdventure from "@/assets/portals/spyros-adventure.glb?url";
 import { SwapOrRemove } from "@/components/figure-button";
+import { CLICK, type Bounded, type Grab, type ShownFigure } from "@/components/figure-drag";
 import { initials } from "@/components/figure-picture";
-import type { FigureBase, FigurePictures, Picture, PlacedFigure } from "@/lib/portal";
+import type { FigureBase, FigurePictures, Picture } from "@/lib/portal";
 import { PortalScene } from "@/lib/portal-scene";
 import { cn } from "@/lib/utils";
 
@@ -32,12 +35,10 @@ const PLASTIC: Record<FigureBase["plastic"], number[]> = {
 /** Pixels on each side of the flat pictures. */
 const PICTURE = 512;
 
-/** How many pixels the pointer can move in a click. Anything more turns the portal. */
-const CLICK = 4;
-
 /**
- * The portal from Spyro's Adventure in 3D, with the figures on it. Users can turn it, and
- * click a figure to swap or remove it. The keyboard's way to do that is the list of figures.
+ * The portal from Spyro's Adventure in 3D, with the figures on it. Users can turn it, click a
+ * figure to swap or remove it, and drag figures off it. The keyboard's way to do that is the
+ * list of figures.
  * `onFail` is called when this PC can't show it.
  */
 export function Portal3D({
@@ -50,13 +51,15 @@ export function Portal3D({
   searchBox,
   onSwap,
   onTakeOff,
+  onGrab,
   onFail,
   className,
+  ref,
 }: {
   lit: boolean;
   /** The light's color, if a game has set one. */
   color: [red: number, green: number, blue: number] | null;
-  figures: PlacedFigure[];
+  figures: ShownFigure[];
   pictures: FigurePictures;
   /** The slot of the figure that's being swapped, which stays outlined. */
   swappingSlot: number | undefined;
@@ -65,19 +68,24 @@ export function Portal3D({
   searchBox: RefObject<HTMLInputElement | null>;
   onSwap: (slot: number) => void;
   onTakeOff: (slot: number) => void;
+  onGrab: Grab;
   onFail: () => void;
   className?: string;
+  /** Where the portal is, without the empty space around it. */
+  ref: Ref<Bounded>;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [scene, setScene] = useState<PortalScene | null>(null);
   const [turned, setTurned] = useState(0);
   const pointer = useRef<{ x: number; y: number; time: number } | null>(null);
-  /** Where the pointer went down, until it has moved too far for a click. */
-  const pressed = useRef<{ x: number; y: number } | null>(null);
+  /** Where the pointer went down, and on which figure, until it's moved too far for a click. */
+  const pressed = useRef<{ x: number; y: number; key: string | null } | null>(null);
   /** The key of the figure that the pointer is over. */
   const [over, setOver] = useState<string | null>(null);
   /** The key of the figure that was clicked. */
   const [askingKey, setAskingKey] = useState<string | null>(null);
+  // Such as when a figure is dragged from the list.
+  if (askingKey !== null && disabled) setAskingKey(null);
 
   useEffect(() => {
     let scene: PortalScene;
@@ -92,6 +100,14 @@ export function Portal3D({
     return () => scene.close();
   }, [onFail]);
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      getBoundingClientRect: () => scene?.bounds ?? box.current!.getBoundingClientRect(),
+    }),
+    [scene],
+  );
+
   // The theme's color is in CSS, so it's read from there, and again when the theme changes.
   const hue = color?.join(" ");
   useEffect(() => {
@@ -103,7 +119,8 @@ export function Portal3D({
     return () => dark.removeEventListener("change", set);
   }, [scene, lit, hue]);
 
-  const standers = figures.map(({ slot, id, ...figure }) => {
+  const standers = figures.map(({ isPreview, ...placed }) => {
+    const { slot, id, ...figure } = placed;
     const picture = pictures(figure);
     // The address changes when the pictures are ready or made again.
     const key = `${slot} ${id} ${picture === null ? "" : (picture?.model ?? picture?.url)}`;
@@ -117,13 +134,15 @@ export function Portal3D({
         color: PLASTIC[figure.base.plastic],
       },
       picture: () => flat(figure.name, picture),
+      isPreview,
+      placed,
     };
   });
   const latest = useRef(standers);
   useEffect(() => {
     latest.current = standers;
   });
-  const keys = standers.map(({ key }) => key).join("\n");
+  const keys = standers.map(({ key, isPreview }) => `${key} ${isPreview}`).join("\n");
   useEffect(() => scene?.setFigures(latest.current), [scene, keys]);
 
   // Looked up each time, so removing the figure also closes the question.
@@ -162,15 +181,15 @@ export function Portal3D({
     pointer.current = { x, y, time };
   };
   const release = (event: PointerEvent) => {
-    if (!pointer.current || !scene) return;
-    scene.release((event.timeStamp - pointer.current.time) / 1000);
-    pointer.current = null;
-    setTurned(scene.turned);
+    if (pointer.current && scene) {
+      scene.release((event.timeStamp - pointer.current.time) / 1000);
+      pointer.current = null;
+      setTurned(scene.turned);
+    }
     const start = pressed.current;
     pressed.current = null;
     if (!start || event.type !== "pointerup") return;
-    const clicked = disabled ? null : scene.figureAt(start.x, start.y);
-    setAskingKey(clicked === askingKey ? null : clicked);
+    setAskingKey(start.key === askingKey ? null : start.key);
   };
   const press = (event: KeyboardEvent) => {
     const step = { ArrowLeft: -15, ArrowDown: -15, ArrowRight: 15, ArrowUp: 15 }[event.key];
@@ -200,10 +219,23 @@ export function Portal3D({
         )}
         onPointerDown={(event) => {
           if (event.button !== 0 || !scene) return;
-          event.currentTarget.setPointerCapture(event.pointerId);
-          pointer.current = { x: event.clientX, y: event.clientY, time: event.timeStamp };
-          pressed.current = { x: event.clientX, y: event.clientY };
+          const { clientX: x, clientY: y } = event;
+          // It stops turning, so that a figure doesn't slide away from the pointer.
           scene.hold();
+          const key = disabled ? null : scene.figureAt(x, y);
+          pressed.current = { x, y, key };
+          const figure = standers.find((stander) => stander.key === key);
+          if (figure) {
+            scene.release(Infinity);
+            const onStart = () => {
+              pressed.current = null;
+              setAskingKey(null);
+            };
+            onGrab(event, figure.placed, onStart, scene.boundsOf(figure.key));
+            return;
+          }
+          event.currentTarget.setPointerCapture(event.pointerId);
+          pointer.current = { x, y, time: event.timeStamp };
         }}
         onPointerMove={move}
         onPointerUp={release}

@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, ReactNode, Ref } from "react";
 import original from "@/assets/portals/original.webp";
 import originalLight from "@/assets/portals/original-light.webp";
 import superchargers from "@/assets/portals/superchargers.webp";
@@ -75,6 +75,7 @@ export function Portal({
   lit,
   color,
   className,
+  ref,
   children,
 }: {
   game: string | null;
@@ -83,12 +84,14 @@ export function Portal({
   color?: [red: number, green: number, blue: number] | null;
   /** Can use `--portal-aspect`, the picture's width divided by its height. */
   className?: string;
+  ref?: Ref<HTMLDivElement>;
   children?: ReactNode;
 }) {
   const look = LOOKS[game ?? ""] ?? ORIGINAL;
   const shape = `url("${look.light}")`;
   return (
     <div
+      ref={ref}
       className={cn("relative aspect-(--portal-aspect)", className)}
       style={
         {

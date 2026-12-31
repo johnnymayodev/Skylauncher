@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::{
     catalog, files, lock,
-    models::picture_name,
+    models::{Base, picture_name},
     portal::{CHARACTER_AT, FIGURE_SIZE, VERSION_AT},
 };
 
@@ -85,6 +85,8 @@ pub struct FigureFile {
     character: Option<u16>,
     /// The name of its picture in `models`, if one was made.
     model: Option<String>,
+    /// What the real figure stands on, if that's known.
+    base: Option<Base>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -159,6 +161,7 @@ impl KnownFigures {
                     usable: fs::metadata(path).is_ok_and(|file| file.len() == FIGURE_SIZE as u64),
                     character: who.map(|(character, _)| character),
                     model: who.map(|(character, version)| picture_name(character, version)),
+                    base: who.and_then(|(character, version)| Base::of_figure(character, version)),
                 }
             })
             .collect();
@@ -482,6 +485,8 @@ mod tests {
                 ("spyro", None, true, Some("16-legendary")),
             ]
         );
+        assert_eq!(figures[0].base, None);
+        assert_eq!(figures[2].base, Base::of_figure(16, 0x2403));
         assert_eq!(known.path(&figures[1].id), Ok(hot_dog));
         assert!(known.path("../../secret").is_err());
     }

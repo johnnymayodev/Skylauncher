@@ -9,6 +9,8 @@ export type Stander = {
   base: { model: string; color: number[] } | null;
   /** Draws a flat picture of it, for when there's no model or it can't be loaded. */
   picture: () => Promise<HTMLCanvasElement>;
+  /** Whether only its outline shows. */
+  isPreview: boolean;
 };
 
 // Everything is in meters, with the middle of the surface that figures stand on at zero.
@@ -25,6 +27,8 @@ const BASE_RADIUS = 0.0225;
 const ON_BASE = 0.8;
 /** How many places there are on each side of `Base.heights`. */
 const PLACES = 64;
+/** How high above the portal figures are when they appear, before they come down. */
+const ABOVE = 0.035;
 
 /** Half of the angle that the view takes in, from top to bottom, as a slope. */
 const VIEW = Math.tan((13 * Math.PI) / 180);
@@ -228,6 +232,7 @@ type Placed = {
   /** Where it is, how high above the surface, and how big. */
   now: Spot | null;
   goal: Spot;
+  isPreview: boolean;
 };
 
 type Spot = {
@@ -380,12 +385,17 @@ export class PortalScene {
     const before = new Map(this.placed.map((figure) => [figure.key, figure]));
     this.placed = standers.map((stander) => {
       const known = before.get(stander.key);
-      if (known) return known;
+      if (known) {
+        if (known.isPreview && !stander.isPreview && known.now) known.now.y = ABOVE;
+        known.isPreview = stander.isPreview;
+        return known;
+      }
       const figure: Placed = {
         key: stander.key,
         body: null,
         now: null,
         goal: { x: 0, y: 0, z: 0, size: 0, base: 0, lift: 0 },
+        isPreview: stander.isPreview,
       };
       void this.body(stander).then((body) => {
         if (this.closed) return;
@@ -484,14 +494,32 @@ export class PortalScene {
     const flat = "flat" in body;
     const side = flat ? (now.size * body.aspect) / 2 : now.base || now.size * body.model.reach * 0.6;
     const top = flat ? now.size * Math.cos(this.tilt) : now.lift + now.size * body.model.height;
-    const { camera } = look(this.tilt, this.canvas.width / this.canvas.height, this.room);
-    const bounds = this.canvas.getBoundingClientRect();
-    const places = [
+    return this.around([
       [x - side, 0, z],
       [x + side, 0, z],
       [x, 0, z + (flat ? 0 : side)],
       [x, top, z],
-    ].map(([x, y, z]) => {
+    ]);
+  }
+
+  /** Where the portal itself is in the window. */
+  get bounds() {
+    if (this.portal.length === 0) return this.parent.getBoundingClientRect();
+    return this.around(
+      [PORTAL_BOTTOM, 0.008].flatMap((y) =>
+        Array.from({ length: 16 }, (_, step) => {
+          const angle = (step * Math.PI) / 8;
+          return [Math.sin(angle) * PORTAL_RADIUS, y, Math.cos(angle) * PORTAL_RADIUS];
+        }),
+      ),
+    );
+  }
+
+  /** The part of the window around these places. */
+  private around(all: number[][]) {
+    const { camera } = look(this.tilt, this.canvas.width / this.canvas.height, this.room);
+    const bounds = this.canvas.getBoundingClientRect();
+    const places = all.map(([x, y, z]) => {
       const [across, up, , away] = [0, 1, 2, 3].map(
         (row) => camera[row] * x + camera[row + 4] * y + camera[row + 8] * z + camera[row + 12],
       );
@@ -680,8 +708,7 @@ export class PortalScene {
         size = Math.min(tall * 0.75, space * 1.4);
       }
       figure.goal = { x, y: 0, z, size, base, lift };
-      // New ones come from just above it.
-      figure.now ??= this.still.matches ? { ...figure.goal } : { ...figure.goal, y: 0.035 };
+      figure.now ??= { ...figure.goal, y: figure.isPreview || this.still.matches ? 0 : ABOVE };
     }
     this.draw();
   }
@@ -766,7 +793,9 @@ export class PortalScene {
 
   private drawOutline() {
     const { gl, canvas, mask } = this;
-    const chosen = this.placed.map(({ key, body }) => body !== null && this.outlined.has(key));
+    const chosen = this.placed.map(
+      ({ key, body, isPreview }) => body !== null && (isPreview || this.outlined.has(key)),
+    );
     if (!chosen.includes(true)) return;
     const { width, height } = canvas;
     gl.bindFramebuffer(gl.FRAMEBUFFER, mask.buffer);
@@ -826,8 +855,8 @@ export class PortalScene {
       glows ? KINDS.surface : KINDS.portal,
     );
 
-    const standing = this.placed.flatMap(({ body, now }, index) => {
-      if (!body || !now) return [];
+    const standing = this.placed.flatMap(({ body, now, isPreview }, index) => {
+      if (!body || !now || (isPreview && !marks)) return [];
       const x = now.x * cos + now.z * sin;
       const z = now.z * cos - now.x * sin;
       return [{ ...now, body, x, z, number: index + 1 }];

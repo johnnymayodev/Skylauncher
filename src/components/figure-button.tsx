@@ -1,6 +1,6 @@
 import { Button as ButtonPrimitive } from "@base-ui/react/button";
 import { Popover } from "@base-ui/react/popover";
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 
 /** Places a figure, or if it's on the portal already, asks whether to swap or remove it. */
@@ -13,6 +13,7 @@ export function FigureButton({
   onChoose,
   onSwap,
   onTakeOff,
+  onGrab,
   className,
   children,
 }: {
@@ -25,10 +26,14 @@ export function FigureButton({
   onChoose?: () => void;
   onSwap: () => void;
   onTakeOff: () => void;
+  /** Called when it's pressed, which could be a drag. That's when to call `onStart`. */
+  onGrab?: (event: PointerEvent, onStart: () => void) => void;
   className: string;
   children: ReactNode;
 }) {
   const [asking, setAsking] = useState(false);
+  // Such as when another figure is dragged.
+  if (asking && disabled) setAsking(false);
   return (
     // The button stays the same one when the figure is placed or removed, so it keeps focus.
     <Popover.Root
@@ -46,6 +51,9 @@ export function FigureButton({
         aria-haspopup={isPlaced ? "dialog" : undefined}
         aria-expanded={isPlaced ? asking : undefined}
         className={className}
+        onPointerDown={(event) => {
+          if (!disabled) onGrab?.(event, () => setAsking(false));
+        }}
       >
         {children}
       </Popover.Trigger>
