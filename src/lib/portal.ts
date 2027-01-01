@@ -179,6 +179,30 @@ export function useSkylauncherPortal() {
   };
 }
 
+/** Mirrors `RemoteStatus` in src-tauri/src/remote/mod.rs. */
+export type RemoteStatus = {
+  /** The address for the phone, with the key. */
+  url: string;
+  /** That address as a QR code, row by row. `true` is dark. */
+  code: boolean[][];
+  phones: number;
+};
+
+/** The page that a phone's browser controls the portal from. */
+export function usePhoneRemote() {
+  /** `null` while it's off. */
+  const { value: status, error: loadError } =
+    useLive<RemoteStatus | null>("remote_status", "remote-changed");
+  const { busy, error, run } = useCommands();
+  return {
+    status,
+    busy,
+    error: error ?? loadError,
+    start: () => run(() => invoke("start_remote")),
+    stop: () => run(() => invoke("stop_remote")),
+  };
+}
+
 export type PlayPortal = ReturnType<typeof usePlayPortal>;
 
 /** Whether Play gets the portal ready too, or only starts the game. */

@@ -13,6 +13,7 @@ import {
   type ShownFigure,
 } from "@/components/figure-drag";
 import { FigurePicture } from "@/components/figure-picture";
+import { PhoneRemote } from "@/components/phone-remote";
 import { isOriginal, Portal } from "@/components/portal";
 import { Portal3D } from "@/components/portal-3d";
 import { Button } from "@/components/ui/button";
@@ -171,15 +172,18 @@ export function PortalScreen({
           >
             Portal
           </h1>
-          {state.connection === "connected" ? (
-            <Button variant="secondary" onClick={portal.unplug} disabled={busy}>
-              Unplug
-            </Button>
-          ) : (
-            <Button onClick={portal.plugIn} disabled={state.connection === "connecting" || busy}>
-              Plug in
-            </Button>
-          )}
+          <div className="flex flex-wrap justify-end gap-2">
+            <PhoneRemote />
+            {state.connection === "connected" ? (
+              <Button variant="secondary" onClick={portal.unplug} disabled={busy}>
+                Unplug
+              </Button>
+            ) : (
+              <Button onClick={portal.plugIn} disabled={state.connection === "connecting" || busy}>
+                Plug in
+              </Button>
+            )}
+          </div>
         </div>
         <Connection
           state={state}

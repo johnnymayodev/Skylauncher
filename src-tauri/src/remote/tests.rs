@@ -1,0 +1,182 @@
+use std::{
+    io::{BufRead, BufReader},
+    net::Shutdown,
+    sync::mpsc::Receiver,
+};
+
+use super::*;
+
+/// A remote on this computer only, which answers with the request's method and path.
+fn started() -> (Remote, Receiver<usize>) {
+    let remote = Remote::default();
+    let (counted, counts) = mpsc::channel();
+    remote
+        .start(
+            Ipv4Addr::LOCALHOST.into(),
+            |request| match request.path.as_str() {
+                "/api/state" => Response::json(&"first"),
+                "/api/refuse" => Response::error(409, "The portal is full."),
+                _ => Response::json(&(&request.method, &request.path, request.body.len())),
+            },
+            move |phones| counted.send(phones).unwrap(),
+        )
+        .unwrap();
+    (remote, counts)
+}
+
+fn address(remote: &Remote) -> SocketAddr {
+    lock(&remote.0).as_ref().unwrap().address
+}
+
+fn key(remote: &Remote) -> String {
+    let url = remote.status().unwrap().url;
+    url.split_once("?k=").unwrap().1.into()
+}
+
+/// Sends a request and returns the whole answer.
+fn send(remote: &Remote, request: &str) -> String {
+    let mut stream = TcpStream::connect(address(remote)).unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+#[test]
+fn the_page_is_free_to_read_but_everything_else_needs_the_key() {
+    let (remote, _counts) = started();
+    let key = key(&remote);
+    assert_eq!(key.len(), 32);
+
+    let page = send(&remote, "GET / HTTP/1.1\r\nHost: pc\r\n\r\n");
+    assert!(page.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(page.contains("Referrer-Policy: no-referrer\r\n"));
+    assert!(page.ends_with("</html>\n"));
+    // The key isn't in it: the phone has it from the QR code.
+    assert!(!page.contains(&key));
+
+    for request in [
+        "GET /api/figures HTTP/1.1\r\n\r\n".to_owned(),
+        "GET /api/figures?k= HTTP/1.1\r\n\r\n".to_owned(),
+        format!("GET /api/figures?k={}0 HTTP/1.1\r\n\r\n", &key[..31]),
+        format!("GET /api/events?k={key}0 HTTP/1.1\r\n\r\n"),
+        format!("POST /?k={}x HTTP/1.1\r\n\r\n", &key[..31]),
+    ] {
+        let answer = send(&remote, &request);
+        assert!(
+            answer.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+            "{request}"
+        );
+        assert!(answer.ends_with(r#"{"error":"Scan the code in Skylauncher again."}"#));
+    }
+
+    let answer = send(
+        &remote,
+        &format!("GET /api/figures?other=1&k={key} HTTP/1.1\r\n\r\n"),
+    );
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(answer.ends_with(r#"["GET","/api/figures",0]"#));
+    remote.stop();
+}
+
+#[test]
+fn requests_carry_their_body_and_errors_carry_their_message() {
+    let (remote, _counts) = started();
+    let key = key(&remote);
+    let answer = send(
+        &remote,
+        &format!("POST /api/place?k={key} HTTP/1.1\r\ncontent-LENGTH: 11\r\n\r\n{{\"id\":\"ab\"}}"),
+    );
+    assert!(answer.ends_with(r#"["POST","/api/place",11]"#));
+
+    let answer = send(
+        &remote,
+        &format!("POST /api/refuse?k={key} HTTP/1.1\r\n\r\n"),
+    );
+    assert!(answer.starts_with("HTTP/1.1 409 Error\r\n"));
+    assert!(answer.ends_with(r#"{"error":"The portal is full."}"#));
+
+    // Too much to be a figure's ID, and not a request at all.
+    let long = format!(
+        "POST /api/place?k={key} HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+        MAX_BODY + 1
+    );
+    assert!(send(&remote, &long).starts_with("HTTP/1.1 400 "));
+    assert!(send(&remote, "hello\r\n\r\n").starts_with("HTTP/1.1 400 "));
+    remote.stop();
+}
+
+#[test]
+fn phones_get_the_state_first_and_then_every_change_until_it_stops() {
+    let (remote, counts) = started();
+    assert_eq!(remote.status().unwrap().phones, 0);
+    let mut stream = TcpStream::connect(address(&remote)).unwrap();
+    write!(
+        stream,
+        "GET /api/events?k={} HTTP/1.1\r\n\r\n",
+        key(&remote)
+    )
+    .unwrap();
+    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+    let mut next = || lines.next().unwrap().unwrap();
+
+    assert_eq!(next(), "HTTP/1.1 200 OK");
+    assert_eq!(next(), "Content-Type: text/event-stream");
+    while !next().is_empty() {}
+    assert_eq!(next(), r#"data: "first""#);
+    assert_eq!(next(), "");
+    assert_eq!(counts.recv(), Ok(1));
+    assert_eq!(remote.status().unwrap().phones, 1);
+
+    remote.publish(&["Spyro"]);
+    assert_eq!(next(), r#"data: ["Spyro"]"#);
+    assert_eq!(next(), "");
+
+    // A phone that left is forgotten at the next change.
+    stream.shutdown(Shutdown::Both).unwrap();
+    remote.publish(&"second");
+    remote.publish(&"third");
+    assert_eq!(counts.recv(), Ok(0));
+    assert_eq!(remote.status().unwrap().phones, 0);
+    remote.stop();
+}
+
+#[test]
+fn stopping_ends_every_connection_and_a_new_start_has_a_new_key() {
+    let (remote, _counts) = started();
+    let (old_address, old_key) = (address(&remote), key(&remote));
+    let mut stream = TcpStream::connect(old_address).unwrap();
+    write!(stream, "GET /api/events?k={old_key} HTTP/1.1\r\n\r\n").unwrap();
+    let mut first = [0; 15];
+    stream.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"HTTP/1.1 200 OK");
+
+    remote.stop();
+    assert_eq!(remote.status(), None);
+    // The rest of what it had sent, and then the end.
+    let mut rest = String::new();
+    stream.read_to_string(&mut rest).unwrap();
+    assert!(rest.ends_with("data: \"first\"\n\n"));
+    remote.publish(&"nobody is listening");
+
+    remote
+        .start(
+            Ipv4Addr::LOCALHOST.into(),
+            |_| Response::not_found(),
+            |_| {},
+        )
+        .unwrap();
+    assert_ne!(key(&remote), old_key);
+    remote.stop();
+}
+
+#[test]
+fn the_address_in_the_code_is_the_one_it_answers_on() {
+    let (remote, _counts) = started();
+    let status = remote.status().unwrap();
+    let address = address(&remote);
+    assert!(address.ip().is_loopback());
+    assert!(status.url.starts_with(&format!("http://{address}/?k=")));
+    assert_eq!(Some(status.code), qr::encode(&status.url));
+    remote.stop();
+}

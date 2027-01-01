@@ -57,6 +57,17 @@ The Skylauncher portal is a virtual Portal of Power. Users place, swap and remov
 - The user turns the portal on for each Skylanders game in Settings. After that it doesn't matter how or when they open Dolphin, and they can plug the portal in while the game runs. A game that was already running when it was turned on needs a restart, but Dolphin doesn't. Settings says so if the user changes the game that's running.
 - A Dolphin save state brings back the game as it was, including which portal it was using, so the game may not see this one after loading an older state. If that happens, start the game normally and make a new state. Saves made inside the game aren't affected.
 
+### Phone remote
+
+An early version, to try the idea. **Use your phone** on the Portal screen starts a small web server and shows a QR code. The page it leads to places, swaps and removes figures from the phone's browser, and follows what happens on the PC.
+
+- It's off until the user turns it on, and stops with **Turn off** or when Skylauncher closes.
+- Everyone on the network can reach it, so the address has a random key, new each time it's turned on. Only the page itself can be read without the key. A phone gets what the Portal screen gets: figures by ID and the portal's state, never paths.
+- It's plain HTTP on the PC's address on the local network, at whatever port is free. The phone has to be on the same network. The first time, Windows asks whether Skylauncher may be reached from the network.
+- Set `SKYLAUNCHER_REMOTE_HOST=127.0.0.1` to try it in a browser on the same PC, without that question.
+- Pictures are the ones Skylauncher has: the made ones, or the portraits once the Portal screen has read them.
+- `src-tauri/src/remote/` has the server and the page (`page.html`, with no build step), `qr.rs` makes the code, and `commands.rs` answers the phone's requests.
+
 ### Pictures
 
 - At first, the figures' pictures are the round portraits from Spyro's Adventure. Skylauncher reads them from the user's own copy of the game, with the `DolphinTool.exe` that comes with Dolphin, and only keeps them in memory. **Never commit pictures from a game.**

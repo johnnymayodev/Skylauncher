@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Skylauncher portal</title>
+    <style>
+      /* The same colors as the app, in src/index.css. */
+      :root {
+        color-scheme: light dark;
+        --background: light-dark(#ffffff, #000000);
+        --foreground: light-dark(#000000, #ffffff);
+        --muted: light-dark(#e2e4e8, #26282b);
+        --muted-foreground: light-dark(#5c6066, #a0a4ab);
+        --border: light-dark(#dcdfe3, #2a2c30);
+        --primary: light-dark(#0b62d6, #4a9eff);
+        --primary-foreground: light-dark(#ffffff, #000000);
+        --destructive: light-dark(#b42318, #ff8a75);
+        /* The color the game has set, while it has set one. */
+        --light: var(--border);
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+
+      body {
+        background: var(--background);
+        color: var(--foreground);
+        font: 1rem/1.45 system-ui, sans-serif;
+        -webkit-tap-highlight-color: transparent;
+        padding: 0 max(1rem, env(safe-area-inset-right)) calc(2rem + env(safe-area-inset-bottom))
+          max(1rem, env(safe-area-inset-left));
+      }
+
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+
+      button {
+        border: 0;
+        background: none;
+        padding: 0;
+        touch-action: manipulation;
+      }
+
+      :focus-visible {
+        outline: 3px solid var(--primary);
+        outline-offset: 2px;
+      }
+
+      .muted {
+        color: var(--muted-foreground);
+      }
+
+      /* Stays in view, so the portal is there to see while the list scrolls. */
+      .top {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        margin: 0 -1rem;
+        padding: max(1rem, env(safe-area-inset-top)) 1rem 1rem;
+        background: var(--background);
+        border-bottom: 1px solid var(--border);
+      }
+
+      h1 {
+        font-size: 1.5rem;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+
+      h2 {
+        font-size: 1.125rem;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+
+      .portal {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 0.75rem;
+        min-height: 7.5rem;
+        margin-top: 0.875rem;
+        padding: 0.75rem;
+        border: 2px solid var(--light);
+        border-radius: 1.25rem;
+        box-shadow:
+          0 0 1.75rem -0.5rem var(--light),
+          inset 0 0 1.5rem -0.75rem var(--light);
+        list-style: none;
+      }
+
+      .portal p {
+        max-width: 16rem;
+        text-align: center;
+        text-wrap: balance;
+      }
+
+      .portal button {
+        display: grid;
+        justify-items: center;
+        gap: 0.25rem;
+        width: 6rem;
+        border-radius: 0.75rem;
+        padding: 0.25rem;
+        font-size: 0.8125rem;
+        font-weight: 500;
+        line-height: 1.25;
+        overflow-wrap: anywhere;
+      }
+
+      .portal .picture {
+        width: 4.5rem;
+      }
+
+      .portal [aria-pressed="true"] .picture {
+        outline: 2px solid var(--primary);
+        outline-offset: 3px;
+      }
+
+      .picture {
+        display: grid;
+        place-items: center;
+        aspect-ratio: 1;
+        border-radius: 50%;
+        font-weight: 600;
+        font-size: 1.25rem;
+      }
+
+      .picture.initials {
+        background: var(--muted);
+        color: var(--muted-foreground);
+      }
+
+      .picture img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+      }
+
+      .heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        min-height: 2.75rem;
+        margin-top: 1rem;
+      }
+
+      .secondary {
+        min-height: 2.75rem;
+        padding: 0 1rem;
+        border-radius: 0.5rem;
+        background: var(--muted);
+        font-weight: 500;
+        font-size: 0.9375rem;
+      }
+
+      input[type="search"] {
+        width: 100%;
+        height: 2.75rem;
+        margin-top: 0.5rem;
+        padding: 0 0.875rem;
+        border: 1px solid var(--border);
+        border-radius: 0.5rem;
+        background: transparent;
+      }
+
+      input::placeholder {
+        color: var(--muted-foreground);
+      }
+
+      .figures {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(6rem, 1fr));
+        gap: 0.5rem;
+        margin-top: 0.75rem;
+        padding: 0;
+        list-style: none;
+      }
+
+      .figures button {
+        display: grid;
+        justify-items: center;
+        align-content: start;
+        gap: 0.125rem;
+        width: 100%;
+        height: 100%;
+        padding: 0.625rem 0.375rem;
+        border-radius: 0.75rem;
+        font-size: 0.875rem;
+        font-weight: 500;
+        line-height: 1.3;
+        text-align: center;
+        overflow-wrap: anywhere;
+      }
+
+      .figures button:active:not([aria-disabled="true"]) {
+        background: var(--muted);
+      }
+
+      .figures .picture {
+        width: min(100%, 5rem);
+        margin-bottom: 0.375rem;
+      }
+
+      .figures small {
+        font-size: 0.75rem;
+        font-weight: 400;
+        color: var(--muted-foreground);
+      }
+
+      .figures .placed .picture {
+        outline: 2px solid var(--primary);
+        outline-offset: 3px;
+      }
+
+      .figures .placed small {
+        color: var(--primary);
+      }
+
+      [aria-disabled="true"] {
+        opacity: 0.5;
+      }
+
+      .alert {
+        margin-top: 0.75rem;
+        color: var(--destructive);
+      }
+
+      dialog {
+        width: 100%;
+        max-width: 100%;
+        margin: auto 0 0;
+        padding: 1.25rem 1rem calc(1.25rem + env(safe-area-inset-bottom));
+        border: 0;
+        border-top: 1px solid var(--border);
+        border-radius: 1rem 1rem 0 0;
+        background: var(--background);
+        color: var(--foreground);
+      }
+
+      dialog::backdrop {
+        background: rgb(0 0 0 / 0.6);
+      }
+
+      dialog button {
+        display: block;
+        width: 100%;
+        min-height: 3rem;
+        margin-top: 0.625rem;
+        border-radius: 0.5rem;
+        background: var(--muted);
+        font-weight: 500;
+      }
+
+      dialog .primary {
+        background: var(--primary);
+        color: var(--primary-foreground);
+      }
+
+      dialog .quiet {
+        background: none;
+        color: var(--muted-foreground);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="top">
+      <h1>Portal</h1>
+      <p id="status" role="status" class="muted">Connecting to Skylauncher…</p>
+      <ul id="portal" class="portal" aria-label="On the portal"></ul>
+    </div>
+
+    <p id="error" role="alert" class="alert" hidden></p>
+
+    <main id="collection" hidden>
+      <div class="heading">
+        <h2 id="heading">Your figures</h2>
+        <button id="cancel" class="secondary" hidden>Cancel</button>
+      </div>
+      <input id="search" type="search" placeholder="Search" aria-label="Search your figures" />
+      <p id="none" class="muted" style="margin-top: 1rem" hidden></p>
+      <ul id="figures" class="figures" aria-labelledby="heading"></ul>
+    </main>
+
+    <dialog id="sheet" aria-labelledby="sheet-name">
+      <h2 id="sheet-name"></h2>
+      <button id="sheet-swap" class="primary">Swap for another figure</button>
+      <button id="sheet-remove">Take off the portal</button>
+      <button id="sheet-cancel" class="quiet">Cancel</button>
+    </dialog>
+
+    <script>
+      const key = new URLSearchParams(location.search).get("k") ?? "";
+      const address = (path) => `${path}?k=${encodeURIComponent(key)}`;
+      const find = (id) => document.getElementById(id);
+
+      /** The portal, as `PortalState` in src-tauri/src/portal/mod.rs. `null` until it's known. */
+      let state = null;
+      /** The figures in the folder, as `FigureFile` in src-tauri/src/figures.rs. */
+      let figures = null;
+      /** The slot of the figure that the next one replaces. */
+      let swappingSlot = null;
+      /** The slot that the sheet is about. */
+      let sheetSlot = null;
+      let busy = false;
+      /** Why the PC can't be heard from, if it can't. */
+      let trouble = null;
+
+      /** The pictures that Skylauncher doesn't have, which aren't asked for again. */
+      const missing = new Set();
+
+      function initials(name) {
+        const words = name.match(/[\p{L}\p{N}]+/gu) ?? [];
+        return words
+          .slice(0, 2)
+          .map((word) => [...word][0])
+          .join("")
+          .toUpperCase();
+      }
+
+      /** The figure's picture, or its initials if Skylauncher has none. Decorative. */
+      function picture({ name, character, model }) {
+        const box = document.createElement("span");
+        box.className = "picture";
+        box.ariaHidden = "true";
+        const useInitials = () => {
+          box.classList.add("initials");
+          box.textContent = initials(name);
+        };
+        const source = `/picture/${character}/${model}`;
+        if (character == null || model == null || missing.has(source)) {
+          useInitials();
+          return box;
+        }
+        const image = document.createElement("img");
+        image.alt = "";
+        image.loading = "lazy";
+        image.draggable = false;
+        image.onerror = () => {
+          missing.add(source);
+          useInitials();
+        };
+        image.src = address(source);
+        box.append(image);
+        return box;
+      }
+
+      function showError(message) {
+        find("error").hidden = message === null;
+        find("error").textContent = message ?? "";
+      }
+
+      async function ask(path, body) {
+        const response = await fetch(address(path), {
+          method: body ? "POST" : "GET",
+          body: body && JSON.stringify(body),
+        });
+        const answer = await response.json();
+        if (!response.ok) throw new Error(answer.error);
+        return answer;
+      }
+
+      /** Changes the portal. The answer is its new state. */
+      async function change(path, body) {
+        if (busy) return false;
+        busy = true;
+        showError(null);
+        try {
+          state = await ask(path, body);
+          navigator.vibrate?.(12);
+          return true;
+        } catch (cause) {
+          // Only the PC's own messages are written for people.
+          showError(cause instanceof TypeError ? "Your PC can't be reached." : cause.message);
+          return false;
+        } finally {
+          busy = false;
+          render();
+        }
+      }
+
+      async function choose(id) {
+        if (swappingSlot === null) return change("/api/place", { id });
+        if (await change("/api/swap", { slot: swappingSlot, id })) {
+          swappingSlot = null;
+          render();
+        }
+      }
+
+      async function lookForFigures() {
+        try {
+          figures = await ask("/api/figures");
+          render();
+        } catch {
+          // The status line says so if the PC can't be reached.
+        }
+      }
+
+      function status() {
+        if (trouble) return trouble;
+        if (!state) return "Connecting to Skylauncher…";
+        if (state.connection !== "connected") {
+          return "Not plugged in, so games can't see it. Plug it in from Skylauncher on your PC.";
+        }
+        return state.inGame ? "A game is using the portal." : "Plugged in. No game is using it yet.";
+      }
+
+      function render() {
+        find("status").textContent = status();
+        const placed = state?.figures ?? [];
+        // Looked up each time, so that taking the figure off also ends the swap.
+        const swapping = placed.find(({ slot }) => slot === swappingSlot);
+        if (!swapping) swappingSlot = null;
+
+        const portal = find("portal");
+        const light = state?.connection === "connected" ? state.light : null;
+        portal.style.setProperty("--light", light ? `rgb(${light.join(" ")})` : "");
+        portal.replaceChildren(
+          ...placed.map((figure) => {
+            const item = document.createElement("li");
+            const button = document.createElement("button");
+            button.ariaLabel = `${figure.name}: Swap or take off`;
+            button.ariaPressed = String(figure.slot === swappingSlot);
+            button.append(picture(figure), figure.name);
+            button.onclick = () => openSheet(figure);
+            item.append(button);
+            return item;
+          }),
+        );
+        if (placed.length === 0) {
+          const hint = document.createElement("p");
+          hint.className = "muted";
+          hint.textContent = state ? "Tap a figure to put it on the portal." : "";
+          portal.append(hint);
+        }
+
+        find("collection").hidden = figures === null;
+        find("heading").textContent = swapping ? `Swap ${swapping.name} for…` : "Your figures";
+        find("cancel").hidden = !swapping;
+        const wanted = find("search").value.trim().toLowerCase();
+        const found = (figures ?? []).filter(({ name, group }) =>
+          `${name} ${group ?? ""}`.toLowerCase().includes(wanted),
+        );
+        find("none").hidden = found.length > 0;
+        find("none").textContent =
+          figures?.length === 0
+            ? "No figures yet. Add some in Skylauncher on your PC."
+            : `No figures match "${find("search").value.trim()}".`;
+        find("figures").replaceChildren(
+          ...found.map((figure) => {
+            const onPortal = placed.find(({ id }) => id === figure.id);
+            const status = !figure.usable ? "Not a figure file" : onPortal ? "On the portal" : null;
+            const note = status ?? figure.group;
+            const item = document.createElement("li");
+            const button = document.createElement("button");
+            if (onPortal) button.className = "placed";
+            const disabled = !figure.usable || (onPortal && swapping);
+            button.ariaDisabled = String(Boolean(disabled));
+            button.ariaLabel = status
+              ? `${figure.name}: ${status}`
+              : `${swapping ? "Swap in" : "Place"} ${figure.name}`;
+            button.append(picture(figure.usable ? figure : { name: figure.name }), figure.name);
+            if (note) {
+              const small = document.createElement("small");
+              small.textContent = note;
+              button.append(small);
+            }
+            button.onclick = () => {
+              if (disabled) return;
+              if (onPortal) openSheet(onPortal);
+              else void choose(figure.id);
+            };
+            item.append(button);
+            return item;
+          }),
+        );
+      }
+
+      function openSheet(figure) {
+        sheetSlot = figure.slot;
+        find("sheet-name").textContent = figure.name;
+        find("sheet").showModal();
+      }
+
+      find("sheet-swap").onclick = () => {
+        swappingSlot = sheetSlot;
+        find("sheet").close();
+        render();
+      };
+      find("sheet-remove").onclick = () => {
+        find("sheet").close();
+        void change("/api/remove", { slot: sheetSlot });
+      };
+      find("sheet-cancel").onclick = () => find("sheet").close();
+      // A tap beside the sheet closes it too.
+      find("sheet").onclick = (event) => {
+        if (event.target === find("sheet")) find("sheet").close();
+      };
+      find("cancel").onclick = () => {
+        swappingSlot = null;
+        render();
+      };
+      find("search").oninput = render;
+
+      const news = new EventSource(address("/api/events"));
+      news.onmessage = ({ data }) => {
+        state = JSON.parse(data);
+        trouble = null;
+        // One that was added on the PC since the last look.
+        const known = new Set((figures ?? []).map(({ id }) => id));
+        if (state.figures.some(({ id }) => !known.has(id))) void lookForFigures();
+        render();
+      };
+      news.onerror = async () => {
+        trouble = "Looking for your PC…";
+        render();
+        try {
+          await ask("/api/state");
+        } catch (cause) {
+          // A new code has a new key, and this one won't work again.
+          if (!(cause instanceof TypeError)) {
+            news.close();
+            trouble = "This page has stopped working. Scan the code in Skylauncher again.";
+            state = null;
+            figures = null;
+            render();
+          }
+        }
+      };
+      // Figures may have been added while the phone was showing something else.
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) void lookForFigures();
+      });
+      void lookForFigures();
+      render();
+    </script>
+  </body>
+</html>

@@ -29,6 +29,9 @@ pub const CHARACTERS: [u16; 37] = [
     404, 28, 416, 419, 430,
 ];
 
+/// What every picture's `data:` URL starts with.
+const DATA_URL: &str = "data:image/png;base64,";
+
 /// By character number, as `data:` URLs.
 pub type Pictures = HashMap<u16, String>;
 
@@ -58,6 +61,14 @@ impl FigurePictures {
             .unwrap_or_default();
         *read = Some((disc, pictures.clone()));
         pictures
+    }
+
+    /// A character's portrait as a PNG file, if the disc has been read and has one.
+    pub fn portrait(&self, character: u16) -> Option<Vec<u8>> {
+        let read = lock(&self.0);
+        let (_, pictures) = read.as_ref()?;
+        let encoded = pictures.get(&character)?.strip_prefix(DATA_URL)?;
+        STANDARD.decode(encoded).ok()
     }
 }
 
@@ -130,7 +141,7 @@ impl Portrait {
 
     fn data_url(&self) -> Option<String> {
         let file = png(Self::SIDE, Self::SIDE, &self.0)?;
-        Some(format!("data:image/png;base64,{}", STANDARD.encode(file)))
+        Some(format!("{DATA_URL}{}", STANDARD.encode(file)))
     }
 }
 

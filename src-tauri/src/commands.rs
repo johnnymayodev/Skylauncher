@@ -13,7 +13,7 @@ use std::{
     thread,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, Runtime, State, UriSchemeContext, UriSchemeResponder,
     WebviewWindow,
@@ -38,6 +38,7 @@ use crate::{
     models::{self, FigureModels, ModelStatus},
     pictures::{self, FigurePictures, Pictures},
     portal::{PortalService, PortalState},
+    remote::{self, Remote, RemoteStatus, Request as RemoteRequest, Response as RemoteResponse},
     settings::Settings,
     user_folder::{Places, UserFolder},
 };
@@ -252,6 +253,7 @@ pub fn start_portal(app: &AppHandle) {
     let watched = app.clone();
     thread::spawn(move || {
         watched.state::<PortalService>().watch(|state| {
+            watched.state::<Remote>().publish(&state);
             let _ = watched.emit("portal-changed", state);
         });
     });
@@ -777,4 +779,109 @@ pub fn swap_figure(
 #[tauri::command(async)]
 pub fn remove_figure(portal: State<PortalService>, slot: usize) -> Result<(), String> {
     portal.remove(slot)
+}
+
+/// The phone remote's address and QR code, or `None` while it's off.
+#[tauri::command]
+pub fn remote_status(remote: State<Remote>) -> Option<RemoteStatus> {
+    remote.status()
+}
+
+/// Lets phones on the network use the portal, from the page that the QR code leads to.
+/// Changes are sent as `remote-changed` events.
+#[tauri::command(async)]
+pub fn start_remote(app: AppHandle, remote: State<Remote>) -> Result<(), String> {
+    // For trying it without a network, or without Windows asking about its firewall.
+    let host = match std::env::var("SKYLAUNCHER_REMOTE_HOST") {
+        Ok(host) => host
+            .parse()
+            .map_err(|_| "SKYLAUNCHER_REMOTE_HOST isn't an address.")?,
+        Err(_) => remote::network_address()?,
+    };
+    let (answering, counting) = (app.clone(), app.clone());
+    remote.start(
+        host,
+        move |request| remote_answer(&answering, request),
+        move |_| remote_changed(&counting),
+    )?;
+    remote_changed(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn stop_remote(app: AppHandle, remote: State<Remote>) {
+    remote.stop();
+    remote_changed(&app);
+}
+
+fn remote_changed(app: &AppHandle) {
+    let _ = app.emit("remote-changed", app.state::<Remote>().status());
+}
+
+/// What a phone sends to change the portal.
+#[derive(Deserialize)]
+struct RemoteChange {
+    slot: Option<usize>,
+    id: Option<String>,
+}
+
+/// Answers a phone. It gets no more than the Portal screen does: figures by ID, never
+/// paths, and nothing about the PC.
+fn remote_answer(app: &AppHandle, request: &RemoteRequest) -> RemoteResponse {
+    let portal = app.state::<PortalService>();
+    let known = app.state::<KnownFigures>();
+    let change = || {
+        serde_json::from_slice::<RemoteChange>(&request.body)
+            .map_err(|_| String::from("That request can't be read."))
+    };
+    let result = match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/api/state") => Ok(()),
+        ("GET", "/api/figures") => {
+            return match figures_folder(app).map(|folder| known.look(folder)) {
+                Ok(FigureLibrary::Ready { figures, .. }) => RemoteResponse::json(&figures),
+                Ok(FigureLibrary::Unavailable { .. }) => RemoteResponse::json(&[(); 0]),
+                Err(error) => RemoteResponse::error(500, &error),
+            };
+        }
+        ("POST", "/api/place") => change().and_then(|change| {
+            let id = change.id.ok_or("That request can't be read.")?;
+            portal.place(&known.path(&id)?)
+        }),
+        ("POST", "/api/swap") => change().and_then(|change| {
+            let (Some(slot), Some(id)) = (change.slot, change.id) else {
+                return Err("That request can't be read.".into());
+            };
+            portal.swap(slot, &known.path(&id)?)
+        }),
+        ("POST", "/api/remove") => change()
+            .and_then(|change| portal.remove(change.slot.ok_or("That request can't be read.")?)),
+        ("GET", path) => {
+            return path
+                .strip_prefix("/picture/")
+                .and_then(|name| remote_picture(app, name))
+                .map_or_else(RemoteResponse::not_found, RemoteResponse::picture);
+        }
+        _ => return RemoteResponse::not_found(),
+    };
+    match result {
+        Ok(()) => RemoteResponse::json(&portal.state()),
+        Err(error) => RemoteResponse::error(409, &error),
+    }
+}
+
+/// The picture for `<character>/<model>`: of the whole figure if the user has made those,
+/// or else the portrait from the game.
+fn remote_picture(app: &AppHandle, name: &str) -> Option<Vec<u8>> {
+    let (character, model) = name.split_once('/')?;
+    let folder = models_folder(app).ok()?;
+    // A version that has no picture of its own looks like the usual one.
+    [model, model.split('-').next()?]
+        .into_iter()
+        .filter_map(|name| models::made_file(&folder, name))
+        .filter(|(_, kind)| *kind == models::Kind::Picture)
+        .find_map(|(file, _)| fs::read(file).ok())
+        .or_else(|| {
+            app.state::<FigurePictures>()
+                .portrait(character.parse().ok()?)
+        })
 }

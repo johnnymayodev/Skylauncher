@@ -19,6 +19,8 @@ mod pictures;
 mod portal;
 #[cfg(windows)]
 mod processes;
+mod qr;
+mod remote;
 mod settings;
 #[cfg(test)]
 mod test_support;
@@ -47,6 +49,7 @@ fn main() {
         .manage(figures::KnownFigures::default())
         .manage(pictures::FigurePictures::default())
         .manage(models::FigureModels::default())
+        .manage(remote::Remote::default())
         .register_asynchronous_uri_scheme_protocol("figures", commands::serve_figure_model)
         .invoke_handler(tauri::generate_handler![
             commands::dolphin_status,
@@ -87,6 +90,9 @@ fn main() {
             commands::place_figure,
             commands::swap_figure,
             commands::remove_figure,
+            commands::remote_status,
+            commands::start_remote,
+            commands::stop_remote,
         ])
         .setup(|app| {
             commands::start_portal(app.handle());
@@ -97,6 +103,7 @@ fn main() {
         .expect("failed to run Skylauncher")
         .run(|app, event| {
             if let RunEvent::Exit = event {
+                app.state::<remote::Remote>().stop();
                 app.state::<portal::PortalService>().disconnect();
             }
         });
