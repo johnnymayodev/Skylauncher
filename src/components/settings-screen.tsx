@@ -10,6 +10,7 @@ import {
   useFigureLibrary,
   type Driver,
   type FigureModels,
+  type PlayPortal,
   type PortalGames,
 } from "@/lib/portal";
 
@@ -20,6 +21,7 @@ export function SettingsScreen({
   goToGames,
   models,
   driver,
+  playPortal,
   onSetUpPortal,
 }: {
   dolphin: Dolphin;
@@ -31,6 +33,7 @@ export function SettingsScreen({
   models: FigureModels;
   /** `null` on computers that can't have the portal. */
   driver: Driver | null;
+  playPortal: PlayPortal;
   onSetUpPortal: () => void;
 }) {
   return (
@@ -73,6 +76,21 @@ export function SettingsScreen({
               <FigurePictures models={models} />
             </SettingsSection>
             <SettingsSection title="Portal">
+              <SettingsRow
+                toggle
+                title="Plug in the portal when you press Play"
+                description="Also makes the game use it. When this is off, Play only starts the game and leaves the portal as it is."
+                error={playPortal.error}
+                control={
+                  playPortal.on !== null && (
+                    <Switch
+                      checked={playPortal.on}
+                      readOnly={playPortal.busy}
+                      onCheckedChange={(checked) => void playPortal.set(checked)}
+                    />
+                  )
+                }
+              />
               <PortalDriver driver={driver} onSetUp={onSetUpPortal} />
             </SettingsSection>
           </>

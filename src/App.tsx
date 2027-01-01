@@ -11,6 +11,7 @@ import {
   useDriver,
   useFigureModels,
   useFigurePictures,
+  usePlayPortal,
   usePortalGames,
   useSkylauncherPortal,
 } from "@/lib/portal";
@@ -21,6 +22,7 @@ export function App() {
   const [lastGame, rememberGame] = useLastGame(running);
   const driver = useDriver();
   const portal = useSkylauncherPortal();
+  const playPortal = usePlayPortal();
   // Hidden until it's known, so that it never shows up only to go away.
   const portalSupported =
     driver.error !== null ||
@@ -67,8 +69,13 @@ export function App() {
             dolphin={dolphin}
             dolphinOpen={running?.open === true}
             runningGame={running?.game ?? null}
+            lastGame={lastGame}
             covers={covers}
-            portalGames={portalSupported && showGames ? games : null}
+            // Nothing to warn about if the user doesn't want the portal with their games.
+            missingPortal={
+              portalSupported && !portalReady && playPortal.on === true ? driver : null
+            }
+            onSetUpPortal={() => setView("portal")}
             selected={selectedGame}
             onSelect={setSelectedGame}
             onPlayed={(id, result) => {
@@ -109,6 +116,7 @@ export function App() {
             goToGames={choosingGames}
             models={models}
             driver={portalSupported ? driver : null}
+            playPortal={playPortal}
             onSetUpPortal={() => setView("portal")}
           />
         )}

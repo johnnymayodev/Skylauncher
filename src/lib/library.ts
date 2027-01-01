@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import giants from "@/assets/covers/giants.jpg";
 import spyrosAdventure from "@/assets/covers/spyros-adventure.jpg";
 import superchargers from "@/assets/covers/superchargers.jpg";
@@ -20,26 +20,34 @@ export type LibraryGame = { id: string; name: string; found: boolean };
 export function useGameLibrary(dolphinOpen: boolean) {
   /** `null` until the first answer. */
   const [library, setLibrary] = useState<GameLibrary | null>(null);
-  const { error, run } = useCommands();
+  const [error, setError] = useState<string | null>(null);
+
+  const lastLook = useRef(0);
+
+  const look = useCallback(async () => {
+    // A slow answer from before must not replace a newer one.
+    const id = ++lastLook.current;
+    try {
+      const found = await invoke<GameLibrary>("game_library");
+      if (id !== lastLook.current) return;
+      setLibrary(found);
+      // Not any sooner, so that a message doesn't go away and come back each time.
+      setError(null);
+    } catch (cause) {
+      // Commands reject with a message written for the user.
+      if (id === lastLook.current) setError(String(cause));
+    }
+  }, []);
 
   useEffect(() => {
-    let stopped = false;
-    const look = () =>
-      run(async () => {
-        const found = await invoke<GameLibrary>("game_library");
-        if (!stopped) setLibrary(found);
-      });
     void look();
     // Games may have been added or moved while another window was in use.
     window.addEventListener("focus", look);
-    return () => {
-      stopped = true;
-      window.removeEventListener("focus", look);
-    };
+    return () => window.removeEventListener("focus", look);
     // Dolphin saves its folders as it closes, which can be after this window has focus.
-  }, [run, dolphinOpen]);
+  }, [look, dolphinOpen]);
 
-  return { library, error };
+  return { library, error, look };
 }
 
 /** By game ID, as in `GAMES` in src-tauri/src/games.rs. */
@@ -57,7 +65,14 @@ export type GameCovers = ReturnType<typeof useGameCovers>;
 export function useGameCovers() {
   /** The user's own, by game ID. */
   const [own, setOwn] = useState<Record<string, string | undefined>>({});
+  /** The game that `error` is about, or `null` if it's about all of them. */
+  const [changedGame, setChangedGame] = useState<string | null>(null);
   const { busy, error, run } = useCommands();
+
+  const change = (id: string, work: () => Promise<void>) => {
+    setChangedGame(id);
+    return run(work);
+  };
 
   useEffect(() => {
     void run(async () => setOwn(await invoke("own_covers")));
@@ -65,16 +80,16 @@ export function useGameCovers() {
 
   return {
     busy,
-    error,
+    errorFor: (id: string) => (changedGame === null || changedGame === id ? error : null),
     picture: (id: string) => own[id] ?? COVERS[id],
     isOwn: (id: string) => own[id] !== undefined,
     choose: (id: string) =>
-      run(async () => {
+      change(id, async () => {
         const picture = await invoke<string | null>("choose_cover", { id });
         if (picture) setOwn((all) => ({ ...all, [id]: picture }));
       }),
     reset: (id: string) =>
-      run(async () => {
+      change(id, async () => {
         await invoke("reset_cover", { id });
         setOwn((all) => ({ ...all, [id]: undefined }));
       }),

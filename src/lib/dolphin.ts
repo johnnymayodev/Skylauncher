@@ -23,13 +23,19 @@ export function useDolphin() {
   /** `null` until the first check finishes. */
   const [status, setStatus] = useState<DolphinStatus | null>(null);
   const [pending, setPending] = useState<DolphinAction | null>("check");
-  const [launchingGame, setLaunchingGame] = useState<string | null>(null);
+  /** The game that `pending` or `error` is about, if they're about one. */
+  const [actionGame, setActionGame] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [opened, setOpened] = useState(false);
 
   const run = useCallback(
-    async (action: DolphinAction, work: () => Promise<void>) => {
+    async (
+      action: DolphinAction,
+      work: () => Promise<void>,
+      game: string | null = null,
+    ) => {
       setPending(action);
+      setActionGame(game);
       setError(null);
       setOpened(false);
       try {
@@ -59,7 +65,7 @@ export function useDolphin() {
   return {
     status,
     pending,
-    launchingGame,
+    actionGame,
     error,
     opened,
     check,
@@ -84,16 +90,18 @@ export function useDolphin() {
       }),
     play: async (id: string) => {
       let result: PlayResult | null = null;
-      setLaunchingGame(id);
-      await run("play", async () => {
-        try {
-          result = await invoke<PlayResult>("play_game", { id });
-        } finally {
-          setLaunchingGame(null);
-          // The saved copy may have been moved or deleted since the last check.
-          setStatus(await invoke<DolphinStatus>("dolphin_status"));
-        }
-      });
+      await run(
+        "play",
+        async () => {
+          try {
+            result = await invoke<PlayResult>("play_game", { id });
+          } finally {
+            // The saved copy may have been moved or deleted since the last check.
+            setStatus(await invoke<DolphinStatus>("dolphin_status"));
+          }
+        },
+        id,
+      );
       return result;
     },
     getDolphin: () =>

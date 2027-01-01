@@ -41,6 +41,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(dolphin::GameLauncher::default())
         .manage(portal::PortalService::default())
         .manage(driver::DriverChange::default())
         .manage(figures::KnownFigures::default())
@@ -53,6 +54,8 @@ fn main() {
             commands::choose_dolphin,
             commands::open_dolphin,
             commands::play_game,
+            commands::play_uses_portal,
+            commands::set_play_uses_portal,
             commands::running_dolphin,
             commands::open_dolphin_download_page,
             commands::driver_status,

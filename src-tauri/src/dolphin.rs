@@ -5,13 +5,14 @@ use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
     process::{Child, Command},
-    thread,
+    sync::{Mutex, MutexGuard, TryLockError},
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use serde::Serialize;
 
-use crate::games::GAMES;
+use crate::{games::GAMES, lock};
 
 pub const FLATPAK_ID: &str = "org.DolphinEmu.dolphin-emu";
 
@@ -309,47 +310,135 @@ pub fn open(path: &Path, platform: Platform) -> Result<(), String> {
     if let Some(window) = open_window(path, WINDOW_WAIT) {
         return bring_to_front(&window);
     }
-    spawn(command(path, None, platform))
+    let mut child = spawn(command(path, None, platform))?;
+    // Reap the process when Dolphin closes, so it doesn't linger as a zombie on Unix.
+    thread::spawn(move || child.wait());
+    Ok(())
 }
 
-/// Which Skylanders game this copy of Dolphin is running, if any.
-pub fn running_game(path: &Path) -> Option<&'static str> {
-    #[cfg(windows)]
-    {
-        let ids = running_copies(path);
-        crate::windows::find_title(&ids, game_in_title)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        None
-    }
+/// What an open Dolphin is playing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunningGame {
+    /// By its ID in `GAMES`.
+    Skylanders(&'static str),
+    Other,
 }
 
-/// Brings this copy of Dolphin's window for `game_id` to the front. Returns `Ok(false)` if
-/// this copy is no longer open.
-pub fn focus_game(path: &Path, game_id: &str) -> Result<bool, String> {
-    #[cfg(windows)]
-    {
-        let ids = running_copies(path);
-        let window =
-            crate::windows::find_by_title(&ids, |title| game_in_title(title) == Some(game_id))
-                .or_else(|| crate::windows::frontmost(&ids));
-        match window {
-            Some(window) => bring_to_front(&window).map(|()| true),
-            None => Ok(false),
+/// Starts games, one at a time. It remembers the one it started, because Dolphin's window
+/// only says which game it's running once that has loaded, and not at all if the user has
+/// turned that off.
+#[derive(Default)]
+pub struct GameLauncher {
+    starting: Mutex<()>,
+    launched: Mutex<Option<LaunchedGame>>,
+}
+
+struct LaunchedGame {
+    id: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    process: u32,
+    /// Ends when Dolphin closes, which it does when the game ends.
+    watcher: JoinHandle<()>,
+}
+
+impl GameLauncher {
+    /// Keeps any other game from starting until the result is dropped.
+    pub fn begin(&self) -> Result<MutexGuard<'_, ()>, String> {
+        match self.starting.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => Err("A game is already starting.".into()),
         }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = (path, game_id);
-        Ok(false)
-    }
-}
 
-/// Starts `game` directly in Dolphin, closing Dolphin when the game ends.
-pub fn launch_game(path: &Path, game: &Path, platform: Platform) -> Result<(), String> {
-    spawn(command(path, Some(game), platform))
+    /// Starts `disc` directly in Dolphin, closing Dolphin when the game ends.
+    pub fn launch(
+        &self,
+        path: &Path,
+        id: &'static str,
+        disc: &Path,
+        platform: Platform,
+    ) -> Result<(), String> {
+        self.start(id, command(path, Some(disc), platform))
+    }
+
+    fn start(&self, id: &'static str, command: Command) -> Result<(), String> {
+        let mut child = spawn(command)?;
+        let process = child.id();
+        let watcher = thread::spawn(move || drop(child.wait()));
+        *lock(&self.launched) = Some(LaunchedGame {
+            id,
+            process,
+            watcher,
+        });
+        Ok(())
+    }
+
+    /// The game that Skylauncher started, and its process, for as long as that's open.
+    fn launched(&self) -> Option<(&'static str, u32)> {
+        lock(&self.launched)
+            .as_ref()
+            .filter(|game| !game.watcher.is_finished())
+            .map(|game| (game.id, game.process))
+    }
+
+    /// The game that any copy of Dolphin is running, however it was opened.
+    pub fn running_game(&self) -> Option<RunningGame> {
+        game_in_windows(&all_copies())
+            .or_else(|| self.launched().map(|(id, _)| RunningGame::Skylanders(id)))
+    }
+
+    /// Looks at every copy of Dolphin, however it was opened.
+    pub fn running(&self) -> RunningDolphin {
+        let copies = all_copies();
+        let launched = self.launched().map(|(id, _)| id);
+        RunningDolphin {
+            open: !copies.is_empty() || launched.is_some(),
+            game: match game_in_windows(&copies) {
+                Some(RunningGame::Skylanders(id)) => Some(id),
+                _ => launched,
+            },
+        }
+    }
+
+    /// Brings the Dolphin that's running the game to the front. Returns `Ok(false)` if it
+    /// has closed.
+    pub fn focus(&self, id: &str) -> Result<bool, String> {
+        #[cfg(windows)]
+        {
+            let deadline = Instant::now() + WINDOW_WAIT;
+            loop {
+                let process = self
+                    .launched()
+                    .filter(|(launched, _)| *launched == id)
+                    .map(|(_, process)| process);
+                let window = crate::windows::find_by_title(&all_copies(), |title| {
+                    game_in_title(title) == Some(id)
+                })
+                .or_else(|| crate::windows::frontmost(&[process?]));
+                if let Some(window) = window {
+                    return bring_to_front(&window).map(|()| true);
+                }
+                if process.is_none() {
+                    return Ok(false);
+                }
+                if Instant::now() >= deadline {
+                    return Err(
+                        "Dolphin is still opening or closing this game. Try again in a moment."
+                            .into(),
+                    );
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        #[cfg(not(windows))]
+        match self.launched() {
+            Some((launched, _)) if launched == id => {
+                Err("This game is already open in Dolphin.".into())
+            }
+            _ => Ok(false),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -430,14 +519,15 @@ fn command(path: &Path, game: Option<&Path>, platform: Platform) -> Command {
     command
 }
 
-/// Starts Dolphin and leaves it running. Fails if it can't start, or if it exits with
+/// Starts Dolphin and leaves it running. The caller has to wait for it to end. Fails if it can't start, or if it exits with
 /// an error straight away, which is how a missing system library shows up.
-fn spawn(mut command: Command) -> Result<(), String> {
-    let child = command
+fn spawn(mut command: Command) -> Result<Child, String> {
+    let mut child = command
         .spawn()
         .map_err(|error| format!("Dolphin couldn't be opened: {error}"))?;
-    watch_startup(child, STARTUP_WATCH)
-        .map_err(|error| format!("Dolphin's status couldn't be checked: {error}"))?
+    watch_startup(&mut child, STARTUP_WATCH)
+        .map_err(|error| format!("Dolphin's status couldn't be checked: {error}"))??;
+    Ok(child)
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -447,24 +537,36 @@ pub struct RunningDolphin {
     game: Option<&'static str>,
 }
 
-/// Looks at every copy of Dolphin, however it was opened.
-pub fn running() -> RunningDolphin {
+/// The process IDs of every copy. Nothing can look for them on other systems yet.
+fn all_copies() -> Vec<u32> {
     #[cfg(windows)]
     {
-        let ids: Vec<u32> = crate::processes::running()
+        crate::processes::running()
             .unwrap_or_default()
             .into_iter()
             .filter(|it| it.name.eq_ignore_ascii_case("Dolphin.exe"))
             .map(|it| it.id)
-            .collect();
-        RunningDolphin {
-            open: !ids.is_empty(),
-            game: crate::windows::find_title(&ids, game_in_title),
-        }
+            .collect()
     }
-    // Only the portal needs to know, and it isn't available elsewhere yet.
     #[cfg(not(windows))]
-    RunningDolphin::default()
+    Vec::new()
+}
+
+/// The game that the windows of these processes name, with Skylanders games first.
+fn game_in_windows(processes: &[u32]) -> Option<RunningGame> {
+    #[cfg(windows)]
+    {
+        crate::windows::find_title(processes, game_in_title)
+            .map(RunningGame::Skylanders)
+            .or_else(|| {
+                crate::windows::find_title(processes, id_in_title).map(|_| RunningGame::Other)
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = processes;
+        None
+    }
 }
 
 /// Dolphin ends the game's window title with its name and ID, such as
@@ -472,16 +574,26 @@ pub fn running() -> RunningDolphin {
 /// that off, and then there's no telling.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn game_in_title(title: &str) -> Option<&'static str> {
-    let (_, id) = title.trim_end().strip_suffix(')')?.rsplit_once('(')?;
-    // Three letters for the game, one for the region and two for the publisher.
-    let code = id.get(..3).filter(|_| id.len() == 6)?;
+    let id = id_in_title(title)?;
     GAMES
         .into_iter()
         .map(|(known, _)| known)
-        .find(|known| *known == code)
+        .find(|known| id.starts_with(known))
 }
 
-fn watch_startup(mut child: Child, watch_for: Duration) -> io::Result<Result<(), String>> {
+/// The ID of any game: three letters for the game, one for the region and two for the
+/// publisher. KDE's file manager has the same file name, but not this kind of title.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn id_in_title(title: &str) -> Option<String> {
+    let (start, id) = title.trim_end().strip_suffix(')')?.rsplit_once('(')?;
+    let is_id = id.len() == 6
+        && id
+            .bytes()
+            .all(|it| it.is_ascii_uppercase() || it.is_ascii_digit());
+    (start.starts_with("Dolphin") && is_id).then(|| id.into())
+}
+
+fn watch_startup(child: &mut Child, watch_for: Duration) -> io::Result<Result<(), String>> {
     let deadline = Instant::now() + watch_for;
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait()? {
@@ -496,8 +608,6 @@ fn watch_startup(mut child: Child, watch_for: Duration) -> io::Result<Result<(),
         }
         thread::sleep(Duration::from_millis(50));
     }
-    // Reap the process when Dolphin closes, so it doesn't linger as a zombie on Unix.
-    thread::spawn(move || child.wait());
     Ok(Ok(()))
 }
 
@@ -528,6 +638,62 @@ mod tests {
         ] {
             assert_eq!(game_in_title(title), game, "{title}");
         }
+    }
+
+    #[test]
+    fn finds_other_games_in_a_window_title() {
+        for (title, is_game) in [
+            (
+                "Dolphin 2612 | JIT64 SC | Direct3D 11 | HLE | Wii Sports (RSPE01)",
+                true,
+            ),
+            ("Dolphin 2612", false),
+            ("Dolphin 2612 | JIT64 SC | Direct3D 11 | HLE", false),
+            ("Photos (BACKUP)", false),
+            ("Dolphin 2612 (folder)", false),
+        ] {
+            assert_eq!(id_in_title(title).is_some(), is_game, "{title}");
+        }
+    }
+
+    /// A program that runs for about as many seconds.
+    fn runs_for(seconds: u32) -> Command {
+        let mut command;
+        if cfg!(windows) {
+            command = Command::new("ping");
+            command.args(["-n", &(seconds + 1).to_string(), "127.0.0.1"]);
+        } else {
+            command = Command::new("sleep");
+            command.arg(seconds.to_string());
+        }
+        command.stdout(std::process::Stdio::null());
+        command
+    }
+
+    #[test]
+    fn a_launched_game_counts_as_running_until_it_closes() {
+        let launcher = GameLauncher::default();
+        assert_eq!(launcher.launched(), None);
+
+        launcher.start("SSP", runs_for(4)).unwrap();
+        assert_eq!(launcher.launched().map(|(id, _)| id), Some("SSP"));
+        assert!(launcher.running().open);
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while launcher.launched().is_some() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(launcher.launched(), None);
+        assert_eq!(launcher.focus("SSP"), Ok(false));
+    }
+
+    #[test]
+    fn only_one_game_starts_at_a_time() {
+        let launcher = GameLauncher::default();
+        let first = launcher.begin().unwrap();
+        assert!(launcher.begin().is_err());
+        drop(first);
+        assert!(launcher.begin().is_ok());
     }
 
     fn extract_windows_copy(folder: PathBuf) -> PathBuf {
@@ -739,8 +905,9 @@ mod tests {
     #[test]
     fn an_immediate_failure_is_reported() {
         let watch_for = Duration::from_secs(10);
-        assert!(watch_startup(exits_with("3"), watch_for).unwrap().is_err());
-        assert!(watch_startup(exits_with("0"), watch_for).unwrap().is_ok());
+        let watch = |code| watch_startup(&mut exits_with(code), watch_for).unwrap();
+        assert!(watch("3").is_err());
+        assert!(watch("0").is_ok());
     }
 
     #[cfg(windows)]
@@ -766,12 +933,16 @@ mod tests {
         .unwrap_err();
         assert!(error.starts_with("Dolphin couldn't be opened"), "{error}");
 
-        let error = launch_game(
-            &dir.path().join("Dolphin.exe"),
-            &dir.path().join("game.wbfs"),
-            Platform::Windows,
-        )
-        .unwrap_err();
+        let launcher = GameLauncher::default();
+        let error = launcher
+            .launch(
+                &dir.path().join("Dolphin.exe"),
+                "SSP",
+                &dir.path().join("game.wbfs"),
+                Platform::Windows,
+            )
+            .unwrap_err();
+        assert_eq!(launcher.launched(), None);
         assert!(error.starts_with("Dolphin couldn't be opened"), "{error}");
     }
 

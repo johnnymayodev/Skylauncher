@@ -19,6 +19,8 @@ pub struct Settings {
     pub figures_folder: Option<PathBuf>,
     /// Whether the user has unplugged the portal. It's plugged in otherwise.
     pub portal_unplugged: bool,
+    /// Whether Play only starts the game. It gets the portal ready for it otherwise.
+    pub play_without_portal: bool,
     pub driver_restart: Option<PendingRestart>,
     /// The driver that Skylauncher installed, as `Installed::recorded_at`. Any other copy
     /// belongs to someone else.
@@ -81,12 +83,14 @@ mod tests {
         fs::write(dir.path().join(FILE_NAME), r#"{ "dolphinPath": "here" }"#).unwrap();
         Settings::update(dir.path(), |s| s.figures_folder = Some("figures".into())).unwrap();
         Settings::update(dir.path(), |s| s.portal_unplugged = true).unwrap();
+        Settings::update(dir.path(), |s| s.play_without_portal = true).unwrap();
         assert_eq!(
             Settings::load(dir.path()),
             Settings {
                 dolphin_path: Some("here".into()),
                 figures_folder: Some("figures".into()),
                 portal_unplugged: true,
+                play_without_portal: true,
                 driver_restart: None,
                 own_driver: None,
             }

@@ -24,7 +24,9 @@ use tauri_plugin_dialog::DialogExt;
 use crate::{
     catalog::{self, CatalogFigure},
     covers::{self, OwnCovers},
-    dolphin::{self, DolphinStatus, Platform, RunningDolphin, SearchLocations},
+    dolphin::{
+        self, DolphinStatus, GameLauncher, Platform, RunningDolphin, RunningGame, SearchLocations,
+    },
     driver::{self, Change, Computer, DriverChange, DriverStatus, Prompt, Step, ThisComputer},
     figures::{
         self, CreatedFigure, ExportedFigures, FigureLibrary, FiguresFolder, ImportedFigures,
@@ -140,35 +142,42 @@ pub fn open_dolphin(app: AppHandle) -> Result<(), String> {
     dolphin::open(&usable_dolphin(&app)?, Platform::current())
 }
 
-/// Launches a game directly in Dolphin, automatically enabling and plugging in the
-/// Skylauncher portal when its driver is ready.
+/// Launches a game directly in Dolphin. Also turns on and plugs in the Skylauncher portal if
+/// its driver is ready, unless the user wants Play to leave the portal alone. Never while a
+/// game is running or starting.
 #[tauri::command(async)]
 pub fn play_game(
     app: AppHandle,
+    launcher: State<GameLauncher>,
     portal: State<PortalService>,
     id: &str,
 ) -> Result<PlayResult, String> {
     let (id, name) = games::game(id)?;
+    let _starting = launcher.begin()?;
     let dolphin = usable_dolphin(&app)?;
     let folder = user_folder(&app, &dolphin)?;
 
-    let portal_usable = matches!(
-        driver_status(app.clone()),
-        Ok(DriverStatus::Ready { .. } | DriverStatus::Locked { .. })
-    );
+    let with_portal = play_uses_portal(app.clone())?
+        && matches!(
+            driver_status(app.clone()),
+            Ok(DriverStatus::Ready { .. } | DriverStatus::Locked { .. })
+        );
 
-    if let Some(running) = dolphin::running_game(&dolphin) {
-        if running != id {
-            let other = games::game(running).map_or("Another Skylanders game", |(_, name)| name);
+    if let Some(running) = launcher.running_game() {
+        if running != RunningGame::Skylanders(id) {
+            let other = match running {
+                RunningGame::Skylanders(other) => games::game(other)?.1,
+                RunningGame::Other => "Another game",
+            };
             return Err(format!(
                 "{other} is already running in Dolphin. Close it first to play {name}."
             ));
         }
-        if portal_usable && !portal.is_connected() {
+        if with_portal && !portal.is_connected() {
             portal.connect(Prompt::Allowed)?;
             set_portal_unplugged(&app, false)?;
         }
-        if dolphin::focus_game(&dolphin, id)? {
+        if launcher.focus(id)? {
             return Ok(PlayResult {
                 portal_games: None,
                 portal_ready: false,
@@ -183,7 +192,7 @@ pub fn play_game(
     )?
     .ok_or_else(|| format!("{name} isn't in Dolphin's game folders."))?;
 
-    let portal_games = if portal_usable {
+    let portal_games = if with_portal {
         portal.connect(Prompt::Allowed)?;
         set_portal_unplugged(&app, false)?;
         let settings = GameSettings::open(folder)?;
@@ -193,16 +202,29 @@ pub fn play_game(
         None
     };
 
-    dolphin::launch_game(&dolphin, &disc, Platform::current())?;
+    launcher.launch(&dolphin, id, &disc, Platform::current())?;
     Ok(PlayResult {
         portal_games,
-        portal_ready: portal_usable,
+        portal_ready: with_portal,
+    })
+}
+
+/// Whether Play gets the portal ready too.
+#[tauri::command(async)]
+pub fn play_uses_portal(app: AppHandle) -> Result<bool, String> {
+    Ok(!Settings::load(&config_dir(&app)?).play_without_portal)
+}
+
+#[tauri::command(async)]
+pub fn set_play_uses_portal(app: AppHandle, uses_portal: bool) -> Result<(), String> {
+    Settings::update(&config_dir(&app)?, |settings| {
+        settings.play_without_portal = !uses_portal;
     })
 }
 
 #[tauri::command(async)]
-pub fn running_dolphin() -> RunningDolphin {
-    dolphin::running()
+pub fn running_dolphin(launcher: State<GameLauncher>) -> RunningDolphin {
+    launcher.running()
 }
 
 #[tauri::command(async)]
