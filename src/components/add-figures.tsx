@@ -11,24 +11,10 @@ import type {
   ImportedFigures,
 } from "@/lib/portal";
 
-const ELEMENTS: { id: Element; label: string }[] = [
-  { id: "air", label: "Air" },
-  { id: "earth", label: "Earth" },
-  { id: "fire", label: "Fire" },
-  { id: "water", label: "Water" },
-  { id: "magic", label: "Magic" },
-  { id: "tech", label: "Tech" },
-  { id: "life", label: "Life" },
-  { id: "undead", label: "Undead" },
-  { id: "light", label: "Light" },
-  { id: "dark", label: "Dark" },
-  { id: "kaos", label: "Kaos" },
+/** Shown with a capital letter, which CSS adds. */
+const ELEMENTS: Element[] = [
+  "air", "earth", "fire", "water", "magic", "tech", "life", "undead", "light", "dark", "kaos",
 ];
-
-const ELEMENT_LABELS = Object.fromEntries(ELEMENTS.map(({ id, label }) => [id, label])) as Record<
-  Element,
-  string
->;
 
 /** Summarizes an import result into a status message and an optional warning for skipped files. */
 export function describeImport({ added, alreadyHere, skipped }: ImportedFigures) {
@@ -133,7 +119,7 @@ export function AddFigures({
   const found = (catalog ?? []).filter(
     (figure) =>
       (elements.size === 0 || elements.has(figure.element)) &&
-      (`${figure.name} ${ELEMENT_LABELS[figure.element]}`.toLowerCase().includes(wanted)),
+      `${figure.name} ${figure.element}`.toLowerCase().includes(wanted),
   );
 
   return (
@@ -174,16 +160,16 @@ export function AddFigures({
               onChange={(event) => setSearch(event.target.value)}
               className="h-9 w-full rounded-md border bg-transparent px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring"
             />
-            {ELEMENTS.map(({ id, label }) => (
+            {ELEMENTS.map((id) => (
               <Button
                 key={id}
                 size="sm"
                 variant="secondary"
                 aria-pressed={elements.has(id)}
-                className="aria-pressed:bg-foreground aria-pressed:text-background aria-pressed:hover:not-aria-disabled:bg-foreground/85"
+                className="capitalize aria-pressed:bg-foreground aria-pressed:text-background aria-pressed:hover:not-aria-disabled:bg-foreground/85"
                 onClick={() => toggleElement(id)}
               >
-                {label}
+                {id}
               </Button>
             ))}
           </div>
@@ -247,8 +233,8 @@ export function AddFigures({
                       <span className="mt-2 text-sm leading-snug font-medium wrap-anywhere">
                         {figure.name}
                       </span>
-                      <span className="text-xs leading-snug text-muted-foreground">
-                        {ELEMENT_LABELS[figure.element]}
+                      <span className="text-xs leading-snug text-muted-foreground capitalize">
+                        {figure.element}
                       </span>
                     </ButtonPrimitive>
                   </li>

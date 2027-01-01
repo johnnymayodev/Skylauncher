@@ -315,7 +315,8 @@ impl Computer for ThisComputer {
     fn download_installer(&self) -> Result<PathBuf, String> {
         let installer = self.downloads.join(installer::FILE_NAME);
         // Still here if the user said no to the permission prompt last time.
-        if has_pinned_hash(&installer).unwrap_or(false) {
+        let hash = open_locked(&installer).and_then(|mut file| sha256(&mut file));
+        if hash.is_ok_and(|hash| hash == installer::SHA256) {
             return Ok(installer);
         }
         let explain = |error: String| format!("The driver couldn't be downloaded: {error}");
@@ -411,10 +412,6 @@ fn open_locked(path: &Path) -> io::Result<File> {
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .open(path)
-}
-
-fn has_pinned_hash(path: &Path) -> io::Result<bool> {
-    Ok(sha256(&mut open_locked(path)?)? == installer::SHA256)
 }
 
 fn sha256(file: &mut File) -> io::Result<String> {
@@ -545,7 +542,7 @@ impl Process {
             return Err(io::Error::last_os_error());
         }
         let deadline = Instant::now() + timeout;
-        while has_children(id)? {
+        while processes::running()?.iter().any(|it| it.parent == id) {
             if Instant::now() > deadline {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "it didn't finish"));
             }
@@ -553,11 +550,6 @@ impl Process {
         }
         Ok(())
     }
-}
-
-/// Whether any running process was started by the one with this ID.
-fn has_children(id: u32) -> io::Result<bool> {
-    Ok(processes::running()?.iter().any(|it| it.parent == id))
 }
 
 impl Drop for Process {

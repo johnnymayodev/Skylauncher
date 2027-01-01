@@ -23,7 +23,7 @@ use serde::Serialize;
 pub use device::Light;
 use device::Portal;
 use figure::Figure;
-pub use figure::{BLOCK_SIZE, CHARACTER_AT, FIGURE_SIZE, VERSION_AT};
+pub use figure::{BLOCK_SIZE, CHARACTER_AT, FIGURE_SIZE, VERSION_AT, replace_file};
 
 use crate::{
     driver::{self, Attachment, Prompt},

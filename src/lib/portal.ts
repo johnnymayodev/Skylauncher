@@ -76,11 +76,6 @@ export type ImportedFigures = {
   skipped: string[];
 };
 
-/** Mirrors `ExportedFigures` in src-tauri/src/figures.rs. */
-export type ExportedFigures = {
-  exported: number;
-};
-
 export type FigureFile = {
   id: string;
   name: string;
@@ -413,6 +408,7 @@ export function useFigureLibrary() {
       return next;
     },
     exportFigure: (id: string) => invoke<string | null>("export_figure", { id }),
-    exportAllFigures: () => invoke<ExportedFigures | null>("export_all_figures"),
+    /** How many were exported, or `null` if the user chose no folder. */
+    exportAllFigures: () => invoke<number | null>("export_all_figures"),
   };
 }

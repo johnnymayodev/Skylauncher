@@ -32,10 +32,7 @@ use crate::{
         self, DolphinStatus, GameLauncher, Platform, RunningDolphin, RunningGame, SearchLocations,
     },
     driver::{self, Change, Computer, DriverChange, DriverStatus, Prompt, Step, ThisComputer},
-    figures::{
-        self, CreatedFigure, ExportedFigures, FigureLibrary, FiguresFolder, ImportedFigures,
-        KnownFigures,
-    },
+    figures::{self, CreatedFigure, FigureLibrary, FiguresFolder, ImportedFigures, KnownFigures},
     files,
     games::{self, GameSettings, PortalGame},
     library::{self, GameLibrary},
@@ -516,9 +513,6 @@ pub fn import_figures(
                 .map_err(|error| format!("That file can't be used: {error}"))
         })
         .collect::<Result<_, _>>()?;
-    if paths.is_empty() {
-        return Ok(None);
-    }
     known.import(figures_folder(&app)?, &paths).map(Some)
 }
 
@@ -566,15 +560,9 @@ pub fn export_figure(
 }
 
 /// Copies every usable figure in the collection into a folder the user chooses. Returns
-/// `None` if they close the dialog.
+/// how many, or `None` if they close the dialog.
 #[tauri::command(async)]
-pub fn export_all_figures(
-    app: AppHandle,
-    window: WebviewWindow,
-    known: State<KnownFigures>,
-) -> Result<Option<ExportedFigures>, String> {
-    let target = figures_folder(&app)?;
-    let _ = known.look(target.clone());
+pub fn export_all_figures(app: AppHandle, window: WebviewWindow) -> Result<Option<usize>, String> {
     let picked = app
         .dialog()
         .file()
@@ -587,7 +575,7 @@ pub fn export_all_figures(
     let destination = folder
         .into_path()
         .map_err(|error| format!("That folder can't be used: {error}"))?;
-    figures::export_all(&target, &destination).map(Some)
+    figures::export_all(&figures_folder(&app)?, &destination).map(Some)
 }
 
 /// The characters' pictures, by the number in their figures. Empty without a copy of

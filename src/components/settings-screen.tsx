@@ -155,11 +155,9 @@ function FiguresFolder() {
     setExportNotice(null);
     setExportError(null);
     try {
-      const result = await exportAllFigures();
-      if (result) {
-        setExportNotice(
-          `Exported ${result.exported} ${result.exported === 1 ? "figure" : "figures"}.`,
-        );
+      const exported = await exportAllFigures();
+      if (exported !== null) {
+        setExportNotice(`Exported ${exported} ${exported === 1 ? "figure" : "figures"}.`);
       }
     } catch (cause) {
       setExportError(String(cause));

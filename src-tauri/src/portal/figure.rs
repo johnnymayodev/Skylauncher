@@ -67,7 +67,7 @@ impl Figure {
 
 /// Writes a complete copy beside the file and swaps it in, so that a crash or power cut
 /// leaves either the old figure or the new one, never half of each.
-fn replace_file(path: &Path, data: &[u8]) -> io::Result<()> {
+pub fn replace_file(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut temporary = OsString::from(path);
     temporary.push(".tmp");
     let result = (|| {
