@@ -14,6 +14,7 @@ mod havok;
 mod scene;
 mod space;
 mod texture;
+mod trap;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,22 +37,29 @@ pub use texture::each_pixel;
 
 use crate::{dolphin_tool, files, lock};
 
-/// The games that the pictures are made from, as in `library::GAMES`. The code can read
-/// the characters of Giants (`SKY`) and Trap Team (`SK8`) too, but their pictures haven't
-/// been checked yet.
-pub const GAMES: [&str; 1] = ["SSP"];
+/// The games that the pictures are made from, as in `library::GAMES`.
+pub const GAMES: [&str; 2] = ["SSP", TRAP_TEAM];
+/// Only its traps are used. The code can read its characters and those of Giants (`SKY`)
+/// too, but their pictures haven't been checked yet.
+const TRAP_TEAM: &str = "SK8";
+/// The numbers that traps have as characters. Each is an element, and the last is Kaos.
+const TRAPS: std::ops::RangeInclusive<u16> = 210..=KAOS_TRAP;
+const KAOS_TRAP: u16 = 220;
 /// The folder with the characters, on the discs.
 const FOLDER: &str = "character";
 /// Goes up when the pictures or models get better, so that users can make them again.
 const VERSION: u32 = 2;
 const RECORD: &str = "made.json";
-/// What the files from a disc and the new pictures need while they're being made.
-const SPACE_NEEDED: u64 = 1 << 30;
+/// What the files from a disc and the new pictures need while they're being made. Trap Team
+/// has the most, almost 1 GB.
+const SPACE_NEEDED: u64 = 3 << 29;
 
 /// Which picture a figure has. Some characters have a figure with other colors too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Model {
     character: u16,
+    /// Traps of the same element have different shapes. For everything else it's zero.
+    shape: u8,
     colors: Colors,
 }
 
@@ -68,21 +76,55 @@ impl Model {
     fn of_figure(character: u16, version: u16) -> Self {
         /// Marks figures in other colors that the games show too.
         const OTHER_COLORS: u16 = 0x0400;
+        let [shape, _] = version.to_le_bytes();
+        if TRAPS.contains(&character) {
+            let shape = match (character, shape) {
+                // The Life Toucan has another number in the game's files.
+                (217, 1) => 3,
+                _ => shape,
+            };
+            let is_legendary = version & OTHER_COLORS != 0 && character != KAOS_TRAP;
+            return Self::trap(character, shape, is_legendary);
+        }
         let (character, colors) = match character {
             // The first of them had characters of their own.
             28 => (16, Colors::Special),
             404 | 416 | 419 | 430 => (character - 400, Colors::Legendary),
             _ if version & OTHER_COLORS == 0 => (character, Colors::Usual),
-            _ => match version & 0xFF {
+            _ => match shape {
                 2 => (character, Colors::Special),
                 3 => (character, Colors::Legendary),
                 _ => (character, Colors::Usual),
             },
         };
-        Self { character, colors }
+        Self::of_character(character, colors)
     }
 
-    /// From the name of a file on a disc, like `016_Spyro_Legendary`.
+    fn of_character(character: u16, colors: Colors) -> Self {
+        Self {
+            character,
+            shape: 0,
+            colors,
+        }
+    }
+
+    fn trap(character: u16, shape: u8, is_legendary: bool) -> Self {
+        Self {
+            character,
+            shape,
+            colors: if is_legendary {
+                Colors::Legendary
+            } else {
+                Colors::Usual
+            },
+        }
+    }
+
+    fn is_trap(self) -> bool {
+        TRAPS.contains(&self.character)
+    }
+
+    /// From the name of a file on a disc, like `016_Spyro_Legendary` or `Crystal_211_06`.
     fn of_file(name: &str) -> Option<Self> {
         const SPECIAL: [&str; 11] = [
             "Alt",
@@ -107,6 +149,15 @@ impl Model {
             "Repose2014",
         ];
         let mut words = name.split('_');
+        if let Some(trap) = name.strip_prefix("Crystal_") {
+            let (character, shape) = trap.split_once('_')?;
+            let character = character.parse().ok().filter(|it| TRAPS.contains(it))?;
+            let (shape, is_legendary) = match shape.strip_suffix("_Legendary") {
+                Some(shape) => (shape, true),
+                None => (shape, false),
+            };
+            return Some(Self::trap(character, shape.parse().ok()?, is_legendary));
+        }
         let number: u16 = words.next()?.parse().ok()?;
         let words: Vec<_> = words.collect();
         let has = |word: &str| words.iter().any(|it| it.eq_ignore_ascii_case(word));
@@ -129,7 +180,7 @@ impl Model {
         } else {
             Colors::Usual
         };
-        Some(Self { character, colors })
+        Some(Self::of_character(character, colors))
     }
 
     /// Also the name of the picture's file.
@@ -139,7 +190,11 @@ impl Model {
             Colors::Special => "-special",
             Colors::Legendary => "-legendary",
         };
-        format!("{}{colors}", self.character)
+        if self.is_trap() {
+            format!("{}-{}{colors}", self.character, self.shape)
+        } else {
+            format!("{}{colors}", self.character)
+        }
     }
 }
 
@@ -170,6 +225,15 @@ pub fn picture_name(character: u16, version: u16) -> String {
 struct Record {
     version: u32,
     games: Vec<String>,
+}
+
+impl Record {
+    fn read(folder: &Path) -> Self {
+        fs::read(folder.join(RECORD))
+            .ok()
+            .and_then(|record| serde_json::from_slice(&record).ok())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -214,10 +278,7 @@ pub struct FigureModels(Mutex<Option<Progress>>);
 impl FigureModels {
     /// `found` says which games Dolphin has.
     pub fn status(&self, folder: &Path, found: &[&str]) -> ModelStatus {
-        let record = fs::read(folder.join(RECORD))
-            .ok()
-            .and_then(|record| serde_json::from_slice::<Record>(&record).ok())
-            .unwrap_or_default();
+        let record = Record::read(folder);
         let names = |extension| {
             let mut paths = Vec::new();
             let _ = files::find(folder, 0, &[extension], &mut paths);
@@ -262,20 +323,27 @@ impl FigureModels {
     ) -> Result<(), String> {
         let first = discs
             .first()
-            .ok_or("Spyro's Adventure isn't in Dolphin's game folders.")?;
+            .ok_or("Neither Spyro's Adventure nor Trap Team is in Dolphin's game folders.")?;
         let tool = dolphin_tool::beside(dolphin).ok_or(
             "This copy of Dolphin doesn't have DolphinTool.exe, which Skylauncher needs to \
              read your games. Get Dolphin again from its website.",
         )?;
         if free.is_some_and(|free| free < SPACE_NEEDED) {
             return Err(
-                "This needs 1 GB of free space on your PC. Free some up, then try again.".into(),
+                "This needs 1.5 GB of free space on your PC. Free some up, then try again.".into(),
             );
         }
         let _working = self.start(first.0, &changed)?;
         let new = temporary.join("pictures");
         let _ = fs::remove_dir_all(temporary);
-        let result = self.make_all(discs, &tool, &new, &temporary.join("disc"), &changed);
+        let result = self.make_all(
+            discs,
+            &tool,
+            folder,
+            &new,
+            &temporary.join("disc"),
+            &changed,
+        );
         let result = result.and_then(|()| {
             replace_folder(folder, &new)
                 .map_err(|error| format!("The pictures couldn't be saved: {error}"))
@@ -304,6 +372,7 @@ impl FigureModels {
         &self,
         discs: &[(&'static str, PathBuf)],
         tool: &Path,
+        folder: &Path,
         new: &Path,
         temporary: &Path,
         changed: &(impl Fn() + Sync),
@@ -320,7 +389,9 @@ impl FigureModels {
             report(0, 0);
             let from_disc = dolphin_tool::with_files(tool, disc, FOLDER, temporary, |files| {
                 let mut wanted = characters(files);
-                wanted.retain(|model, _| !made.contains(model));
+                wanted.retain(|model, _| {
+                    !made.contains(model) && (*game != TRAP_TEAM || model.is_trap())
+                });
                 Some(make_pictures(&wanted, new, report))
             })
             .unwrap_or_default();
@@ -336,10 +407,7 @@ impl FigureModels {
                     .into(),
             );
         }
-        let record = Record {
-            version: VERSION,
-            games,
-        };
+        let record = keep_others(folder, new, games).map_err(not_saved)?;
         let record = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
         fs::write(new.join(RECORD), record).map_err(not_saved)
     }
@@ -364,6 +432,35 @@ impl Drop for Working<'_> {
     fn drop(&mut self) {
         *lock(&self.0.0) = None;
     }
+}
+
+/// Takes over what's in `folder` from games that couldn't be read now, such as one on a
+/// drive that isn't connected. `games` were read.
+fn keep_others(folder: &Path, new: &Path, mut games: Vec<String>) -> std::io::Result<Record> {
+    let old = Record::read(folder);
+    let count = games.len();
+    for game in old.games {
+        if !games.contains(&game) {
+            games.push(game);
+        }
+    }
+    if games.len() == count {
+        return Ok(Record {
+            version: VERSION,
+            games,
+        });
+    }
+    for file in fs::read_dir(folder)? {
+        let file = file?;
+        let to = new.join(file.file_name());
+        if !to.exists() {
+            fs::copy(file.path(), to)?;
+        }
+    }
+    Ok(Record {
+        version: old.version,
+        games,
+    })
 }
 
 fn replace_folder(folder: &Path, new: &Path) -> std::io::Result<()> {
@@ -418,7 +515,7 @@ fn make_pictures(
                 {
                     let saved = fs::read(path)
                         .ok()
-                        .and_then(|file| Made::new(&file, model.character))
+                        .and_then(|file| Made::new(&file, **model))
                         .and_then(|made| made.save(folder, &model.name()).ok());
                     if saved.is_some() {
                         lock(&made).push(**model);
@@ -438,10 +535,14 @@ struct Made {
 }
 
 impl Made {
-    /// From a file with a character from a disc.
-    fn new(file: &[u8], character: u16) -> Option<Self> {
+    /// From a file with a character or a trap from a disc.
+    fn new(file: &[u8], model: Model) -> Option<Self> {
         let scene = scene::Scene::new(unpack_largest(file)?)?;
-        let parts = body::read(&scene, character)?;
+        let parts = if model.is_trap() {
+            trap::read(&scene)?
+        } else {
+            body::read(&scene, model.character)?
+        };
         let picture = draw::draw(&parts)?;
         Some(Self {
             png: png(picture.width, picture.height, &picture.pixels)?,
@@ -515,6 +616,10 @@ mod tests {
             (510, 0x3000, "505_Mini_Drobot"),
             (1010, 0x2402, "1010_MagnaCharge_Bot_Nitro"),
             (2012, 0x2403, "2012_NightShift_Top_Legendary"),
+            (210, 0x3008, "Crystal_210_08"),
+            (211, 0x3406, "Crystal_211_06_Legendary"),
+            (217, 0x3001, "Crystal_217_03"),
+            (220, 0x351F, "Crystal_220_31"),
         ] {
             assert_eq!(
                 Some(Model::of_figure(character, version)),
@@ -525,6 +630,8 @@ mod tests {
         assert_eq!(picture_name(416, 0), "16-legendary");
         assert_eq!(picture_name(28, 0), "16-special");
         assert_eq!(picture_name(3220, 0x4000), "3220");
+        assert_eq!(picture_name(210, 0x3008), "210-8");
+        assert_eq!(picture_name(211, 0x3406), "211-6-legendary");
     }
 
     #[test]
@@ -538,6 +645,9 @@ mod tests {
             "1012_BirdCopter",
             "1113_Thrasher_ALT",
             "CardGame_Deck_023",
+            "Crystal_210",
+            "Crystal_210_Base",
+            "Crystal_016_01",
             "016",
             "",
         ] {
@@ -611,7 +721,7 @@ mod tests {
         assert_eq!(status.making, None);
         assert!(!status.outdated && status.made_at > 0);
         let games = status.games.iter().map(|it| (it.id, it.found, it.used));
-        assert!(games.eq([("SSP", true, true)]));
+        assert!(games.eq([("SSP", true, true), ("SK8", false, false)]));
 
         models.remove(&folder).unwrap();
         models.remove(&folder).unwrap();
@@ -634,6 +744,35 @@ mod tests {
     }
 
     #[test]
+    fn pictures_from_a_game_that_is_gone_stay() {
+        let dir = TempDir::new();
+        let (folder, new) = (dir.path().join("figures"), dir.path().join("new"));
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&new).unwrap();
+        fs::write(folder.join(RECORD), r#"{"version":1,"games":["SSP"]}"#).unwrap();
+        for (folder, name) in [(&folder, "16"), (&folder, "210-8"), (&new, "210-8")] {
+            fs::write(
+                folder.join(format!("{name}.png")),
+                folder.to_string_lossy().as_bytes(),
+            )
+            .unwrap();
+        }
+
+        let record = keep_others(&folder, &new, vec!["SSP".into()]).unwrap();
+        assert_eq!((record.version, record.games.len()), (VERSION, 1));
+        assert!(!new.join("16.png").exists());
+
+        let record = keep_others(&folder, &new, vec!["SK8".into()]).unwrap();
+        assert_eq!(
+            (record.version, record.games),
+            (1, vec!["SK8".into(), "SSP".into()])
+        );
+        assert!(new.join("16.png").exists());
+        let kept = fs::read_to_string(new.join("210-8.png")).unwrap();
+        assert_eq!(kept, new.to_string_lossy());
+    }
+
+    #[test]
     fn work_happens_once_at_a_time() {
         let dir = TempDir::new();
         let models = FigureModels::default();
@@ -644,12 +783,12 @@ mod tests {
         assert!(models.start("SSP", &|| {}).is_ok());
     }
 
-    /// Set `SKYLAUNCHER_GAMES` to a folder with Spyro's Adventure, and
+    /// Set `SKYLAUNCHER_GAMES` to a folder with Spyro's Adventure and Trap Team, and
     /// `SKYLAUNCHER_DOLPHIN` to `Dolphin.exe`. The pictures go to `SKYLAUNCHER_PICTURES` if
     /// it's set.
     #[test]
-    #[ignore = "needs the real game"]
-    fn makes_every_picture_from_the_real_game() {
+    #[ignore = "needs the real games"]
+    fn makes_every_picture_from_the_real_games() {
         let path = |name| PathBuf::from(std::env::var_os(name).expect(name));
         let dir = TempDir::new();
         let mut files = Vec::new();
@@ -702,5 +841,8 @@ mod tests {
         let tried: usize = lock(&last).values().map(|(_, total)| total).sum();
         assert_eq!(status.pictures.len(), tried);
         assert_eq!(status.models, status.pictures);
+        for figure in crate::catalog::all() {
+            assert!(status.models.contains(&figure.model), "{}", figure.name);
+        }
     }
 }

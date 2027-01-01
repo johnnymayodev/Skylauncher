@@ -36,16 +36,21 @@ pub fn save(parts: &[Part]) -> Option<Vec<u8>> {
             "indices": file.add_triangles(part)?,
             "material": materials.len(),
         }));
-        materials.push(json!({
+        let mut material = json!({
             "pbrMetallicRoughness": {
                 "baseColorTexture": { "index": texture },
-                "baseColorFactor": [red, green, blue, 1.0],
+                "baseColorFactor": [red, green, blue, part.opacity.clamp(0.0, 1.0)],
                 "metallicFactor": 0.0,
             },
-            "alphaMode": "MASK",
-            "alphaCutoff": HOLE,
             "doubleSided": true,
-        }));
+        });
+        if part.opacity < 1.0 {
+            material["alphaMode"] = "BLEND".into();
+        } else {
+            material["alphaMode"] = "MASK".into();
+            material["alphaCutoff"] = HOLE.into();
+        }
+        materials.push(material);
     }
     if shapes.is_empty() {
         return None;
@@ -185,6 +190,7 @@ mod tests {
             triangles: vec![[0, 1, 2]],
             texture: Texture::new(&square, 8, 8).unwrap(),
             tint,
+            opacity: 1.0,
         }
     }
 
@@ -232,6 +238,22 @@ mod tests {
         let corners = bytes(view(&accessor(&shapes[1]["indices"])["bufferView"]));
         assert_eq!(corners, [0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]);
         assert!(bytes(view(&about["images"][1]["bufferView"])).starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn crystal_is_clear_and_the_rest_is_not() {
+        let crystal = Part {
+            opacity: 0.5,
+            ..part(0xF800, [1.0, 0.5, 0.0])
+        };
+        let file = save(&[crystal, part(0xF800, [1.0; 3])]).unwrap();
+        let size = u32::from_le_bytes(*file[12..].first_chunk().unwrap()) as usize;
+        let about: Value = serde_json::from_slice(&file[20..20 + size]).unwrap();
+        let materials = &about["materials"];
+        assert_eq!(materials[0]["alphaMode"], "BLEND");
+        let color = &materials[0]["pbrMetallicRoughness"]["baseColorFactor"];
+        assert_eq!(*color, json!([1.0, 0.5, 0.0, 0.5]));
+        assert_eq!(materials[1]["alphaMode"], "MASK");
     }
 
     #[test]

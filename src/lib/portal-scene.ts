@@ -9,13 +9,17 @@ export type Stander = {
   base: { model: string; color: number[] } | null;
   /** Draws a flat picture of it, for when there's no model or it can't be loaded. */
   picture: () => Promise<HTMLCanvasElement>;
+  /** Traps go into the portal's slot, if it has one that's free. */
+  isTrap: boolean;
   /** Whether only its outline shows. */
   isPreview: boolean;
 };
 
-// Everything is in meters, with the middle of the surface that figures stand on at zero.
-const PORTAL_RADIUS = 0.075;
-const PORTAL_BOTTOM = -0.046;
+/** Where the zero of a trap's model goes, in meters, so that it rests in the portal's slot. */
+export type TrapSlot = [x: number, y: number, z: number];
+
+// Everything is in meters, with the middle of the surface that figures stand on at zero. That
+// surface is as big on every portal.
 const SURFACE_RADIUS = 0.0579;
 /** How tall a figure is when it's alone. Real ones are about this size. */
 const FIGURE_HEIGHT = 0.072;
@@ -25,14 +29,22 @@ const USUAL_HEIGHT = 2.6;
 const BASE_RADIUS = 0.0225;
 /** How much of its size is left for a figure on a base, which is a part of its height. */
 const ON_BASE = 0.8;
+/** The game's unit for a trap as big as the real ones, whose stem is almost 12 mm wide. */
+const TRAP_SIZE = 0.0146;
+/** How much of a trap is inside the slot, in the game's unit. It's the same for all of them. */
+const STEM = 1.35;
 /** How many places there are on each side of `Base.heights`. */
 const PLACES = 64;
+/** For `outlineOf`: how many parts of its height a portal is measured in, and from how many sides. */
+const [PARTS, SIDES] = [8, 32];
 /** How high above the portal figures are when they appear, before they come down. */
 const ABOVE = 0.035;
 
 /** Half of the angle that the view takes in, from top to bottom, as a slope. */
 const VIEW = Math.tan((13 * Math.PI) / 180);
 const TILT = { start: 0.56, least: 0.12, most: 1.25 };
+/** How many pixels a PC without a graphics card of its own can draw and still turn it smoothly. */
+const SMOOTH = 1.4e6;
 
 const VERTEX = `#version 300 es
 layout(location = 0) in vec3 position;
@@ -69,7 +81,7 @@ uniform float mark;
 out vec4 result;
 
 const int PORTAL = 0, SURFACE = 1, FIGURE = 2, FLAT = 3, SHADOW = 4;
-const int MOUND = 5, PLASTIC = 6;
+const int MOUND = 5, PLASTIC = 6, CLEAR = 7, CRYSTAL = 8;
 
 const vec3 SUN = vec3(-0.45, 0.8, 0.65);
 
@@ -107,6 +119,23 @@ void show() {
     result = vec4(min(shown, 1.0), 1.0);
     return;
   }
+  if (kind == CRYSTAL) {
+    // Its texture is only gray. It's dark where you look straight into it, and light that
+    // comes in at the upper left comes out at the other side, in the crystal's own color.
+    if (dot(n, toEye) < 0.0) n = -n;
+    float edge = pow(1.0 - dot(n, toEye), 2.0);
+    float day = max(0.0, dot(n, normalize(SUN)));
+    float leaving = max(0.0, dot(n, normalize(vec3(0.5, -0.55, 0.5))));
+    vec3 deep = color * mix(color / max(max(color.r, color.g), color.b), vec3(1.0), 0.45);
+    vec3 shown = deep * (0.35 + 0.6 * day + 0.9 * leaving * leaving);
+    shown += mix(color, vec3(1.0), 0.35) * edge * 0.4;
+    // The slot's light runs up through it, but not through the gold that some have.
+    float glowing = lit * (0.3 + 0.8 * exp(-max(0.0, at.y - 0.014) * 34.0)) * step(strength, 0.99);
+    shown += (deep + 0.05) * glowing * (0.35 + 0.8 * edge + 0.4 * leaving);
+    float gleam = shine(n, toEye, SUN, 70.0) * 0.9 + shine(n, toEye, vec3(0.8, 0.45, 0.35), 40.0) * 0.3;
+    result = vec4(min(shown + gleam, 1.0), min(max(strength, 0.7) + 0.5 * edge + gleam, 1.0));
+    return;
+  }
   vec4 base = texture(picture, spot);
   if (kind == FLAT) {
     if (base.a < 0.02) discard;
@@ -123,17 +152,30 @@ void show() {
   float middle = length(at.xz) / ${SURFACE_RADIUS};
 
   vec3 shown;
+  if (kind == CLEAR) {
+    // The rim's light runs through it, and comes out where it's cracked and at the edge.
+    float bright = lit * base.a * (0.75 + 0.45 * smoothstep(0.2, 1.05, middle));
+    shown = mix(base.rgb * day, mix(light, vec3(1.0), 0.3 * base.r) * (0.5 + 0.6 * base.r), lit * 0.85);
+    float gleam = shine(n, toEye, SUN, 60.0) * 0.5 * base.r + edge * 0.3;
+    result = vec4(min(shown + gleam, 1.0), min(base.a + 0.35 * bright + gleam * 0.6, 1.0));
+    return;
+  }
   if (kind == SURFACE) {
     vec3 bright = mix(light, vec3(1.0), 0.62 * exp(-2.6 * middle * middle));
     shown = mix(base.rgb * (0.86 - 0.12 * middle), bright, lit * 0.94);
     // The rim is in the way of some of the light.
     shown *= 1.0 - 0.45 * smoothstep(0.88, 1.0, middle);
   } else if (kind == PORTAL) {
-    // It shines on the inside of the rim too.
-    float near = exp(-max(0.0, middle - 1.0) * 14.0) * step(-0.004, at.y);
+    // It shines on the inside of the rim too, and from there on a floor that's part of this.
+    float near = exp(-max(0.0, middle - 1.0) * 14.0) * smoothstep(-0.1, 1.0, middle) * step(-0.004, at.y);
     shown = base.rgb * (day * 0.95 + light * lit * near * 0.8);
     float mask = texture(glow, spot).r;
-    shown = mix(shown, mix(light, vec3(1.0), 0.12) * (0.55 + 0.6 * base.g), mask * lit);
+    // The light itself is bright, even where it comes out of something dark.
+    float strong = max(0.55 + 0.6 * base.g + 0.25 * dyed.a, 0.95 * smoothstep(0.85, 0.97, mask));
+    shown = mix(shown, mix(light, vec3(1.0), 0.12) * strong, mask * lit);
+    // Crystal and metal, which look different from every side.
+    float gleam = shine(n, toEye, SUN, 34.0) * 0.6 + shine(n, toEye, vec3(0.8, 0.5, 0.3), 22.0) * 0.3;
+    shown += dyed.a * (gleam + edge * 0.35) * mix(vec3(1.0), mix(light, vec3(1.0), 0.5), lit);
   } else {
     shown = base.rgb * (day + 0.25 * edge) * 1.1;
     float below = 0.5 - 0.5 * n.y;
@@ -184,7 +226,10 @@ void main() {
   result = vec4(vec3(1.0 - dark), all * (1.0 - texture(mask, spot).r));
 }`;
 
-const KINDS = { portal: 0, surface: 1, figure: 2, flat: 3, shadow: 4, mound: 5, plastic: 6 };
+const KINDS = {
+  ...{ portal: 0, surface: 1, figure: 2, flat: 3, shadow: 4 },
+  ...{ mound: 5, plastic: 6, clear: 7, crystal: 8 },
+};
 
 /** A part of a model that the graphics card has. */
 type Loaded = {
@@ -194,8 +239,20 @@ type Loaded = {
   picture: WebGLTexture;
   glow: WebGLTexture;
   color: number[];
+  opacity: number;
   glows: boolean;
   cutoff: number;
+  isClear: boolean;
+};
+
+/** How much room a portal takes up. */
+type Outline = {
+  /** Places on the outside of it. */
+  corners: number[][];
+  /** Whether it's about as wide from every side. */
+  isRound: boolean;
+  /** Where it stands: how far to the front its middle is, how high, and how far it reaches. */
+  ground: [front: number, y: number, wide: number, long: number];
 };
 
 type Model = {
@@ -232,6 +289,7 @@ type Placed = {
   /** Where it is, how high above the surface, and how big. */
   now: Spot | null;
   goal: Spot;
+  isTrap: boolean;
   isPreview: boolean;
 };
 
@@ -245,7 +303,8 @@ type Spot = {
   lift: number;
 };
 
-let portal: Promise<Shape[]> | null = null;
+/** By address. */
+const portals = new Map<string, Promise<Shape[]>>();
 
 /** The portal in 3D with figures on it. It only draws when something changes. */
 export class PortalScene {
@@ -268,6 +327,8 @@ export class PortalScene {
   private readonly models = new Map<string, Promise<Model>>();
   private readonly bases = new Map<string, Promise<Base | null>>();
   private portal: Loaded[] = [];
+  private outer: Outline = { corners: [], isRound: true, ground: [0, 0, 0, 0] };
+  private trapSlot: TrapSlot | null = null;
   private placed: Placed[] = [];
   private frame = 0;
   private last = 0;
@@ -281,8 +342,11 @@ export class PortalScene {
   private held = false;
   private lit = { now: 0, goal: 0 };
   private light = { now: [1, 1, 1], goal: [1, 1, 1] };
-  /** How high and how far out the figures are, which the view leaves room for. */
-  private room = { height: 0, reach: 0 };
+  /**
+   * How high and how far out the figures are, and how high and wide the trap in the slot is,
+   * which the view leaves room for.
+   */
+  private room = { height: 0, reach: 0, trap: 0, side: 0 };
 
   /** Throws if this PC can't draw it. `onFail` is for problems after that. */
   constructor(
@@ -306,6 +370,8 @@ export class PortalScene {
       this.uniforms.set(name, gl.getUniformLocation(program, name));
     }
     gl.uniform1i(this.at("glow"), 1);
+    // For models without colors of their own: nothing on them is shiny.
+    gl.vertexAttrib4f(3, 1, 1, 1, 0);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -349,14 +415,17 @@ export class PortalScene {
   }
 
   /** Shows the portal once it's loaded. The next time that's right away. */
-  async load(url: string) {
-    portal ??= loadModel(url);
+  async load(url: string, trapSlot: TrapSlot | null = null) {
+    this.trapSlot = trapSlot;
+    const loading = portals.get(url) ?? loadModel(url);
+    portals.set(url, loading);
     try {
-      const parts = await portal;
+      const parts = await loading;
       if (this.closed) return;
       this.portal = parts.map((part) => this.part(part));
+      this.outer = outlineOf(parts);
     } catch {
-      portal = null;
+      portals.delete(url);
       this.fail();
       return;
     }
@@ -386,7 +455,7 @@ export class PortalScene {
     this.placed = standers.map((stander) => {
       const known = before.get(stander.key);
       if (known) {
-        if (known.isPreview && !stander.isPreview && known.now) known.now.y = ABOVE;
+        if (known.isPreview && !stander.isPreview && known.now) known.now.y = known.goal.y + ABOVE;
         known.isPreview = stander.isPreview;
         return known;
       }
@@ -395,6 +464,7 @@ export class PortalScene {
         body: null,
         now: null,
         goal: { x: 0, y: 0, z: 0, size: 0, base: 0, lift: 0 },
+        isTrap: stander.isTrap,
         isPreview: stander.isPreview,
       };
       void this.body(stander).then((body) => {
@@ -494,30 +564,47 @@ export class PortalScene {
     const flat = "flat" in body;
     const side = flat ? (now.size * body.aspect) / 2 : now.base || now.size * body.model.reach * 0.6;
     const top = flat ? now.size * Math.cos(this.tilt) : now.lift + now.size * body.model.height;
+    // Only what sticks out of the slot can be seen.
+    const bottom = flat || figure !== this.inSlot ? 0 : now.size * STEM;
     return this.around([
-      [x - side, 0, z],
-      [x + side, 0, z],
-      [x, 0, z + (flat ? 0 : side)],
-      [x, top, z],
+      [x - side, now.y + bottom, z],
+      [x + side, now.y + bottom, z],
+      [x, now.y + bottom, z + (flat ? 0 : side)],
+      [x, now.y + top, z],
     ]);
   }
 
   /** Where the portal itself is in the window. */
   get bounds() {
     if (this.portal.length === 0) return this.parent.getBoundingClientRect();
-    return this.around(
-      [PORTAL_BOTTOM, 0.008].flatMap((y) =>
-        Array.from({ length: 16 }, (_, step) => {
-          const angle = (step * Math.PI) / 8;
-          return [Math.sin(angle) * PORTAL_RADIUS, y, Math.cos(angle) * PORTAL_RADIUS];
-        }),
-      ),
-    );
+    return this.around(this.corners());
+  }
+
+  /** The trap that's in the slot. */
+  private get inSlot() {
+    return this.trapSlot ? this.placed.find(({ isTrap }) => isTrap) : undefined;
+  }
+
+  /** The places on the outside of the portal and of the trap in it, as it's turned now. */
+  private corners() {
+    const { corners: portal, isRound } = this.outer;
+    const { trap, side } = this.room;
+    const [x, , z] = this.trapSlot ?? [0, 0, 0];
+    const ends = trap > 0 ? [-side, side] : [];
+    const corners = [
+      ...portal,
+      ...ends.flatMap((right) => ends.map((front) => [x + right, trap, z + front])),
+    ];
+    // A round one would get a bit bigger and smaller as its stones go by.
+    if (isRound) return corners;
+    const [sin, cos] = [Math.sin(this.turn), Math.cos(this.turn)];
+    return corners.map(([x, y, z]) => [x * cos + z * sin, y, z * cos - x * sin]);
   }
 
   /** The part of the window around these places. */
   private around(all: number[][]) {
-    const { camera } = look(this.tilt, this.canvas.width / this.canvas.height, this.room);
+    const aspect = this.canvas.width / this.canvas.height;
+    const { camera } = look(this.tilt, aspect, this.corners(), this.room);
     const bounds = this.canvas.getBoundingClientRect();
     const places = all.map(([x, y, z]) => {
       const [across, up, , away] = [0, 1, 2, 3].map(
@@ -631,8 +718,10 @@ export class PortalScene {
       picture: shape.texture ? this.texture(shape.texture) : this.white,
       glow: shape.glow ? this.texture(shape.glow) : this.white,
       color: shape.color,
+      opacity: shape.opacity,
       glows: shape.glows && !shape.glow,
       cutoff: shape.cutoff,
+      isClear: shape.isClear,
     };
   }
 
@@ -679,8 +768,19 @@ export class PortalScene {
 
   /** Gives every figure its spot. They get smaller as the portal fills up. */
   private arrange() {
-    const spots = spread(this.placed.length);
-    for (const [index, figure] of this.placed.entries()) {
+    const { trapSlot, inSlot } = this;
+    const standing = this.placed.filter((figure) => figure !== inSlot);
+    if (trapSlot && inSlot?.body) {
+      const isFlat = "flat" in inSlot.body;
+      const [x, y, z] = trapSlot;
+      // A flat one stands at the edge of the slot.
+      this.send(inSlot, {
+        ...{ x, y: isFlat ? y + STEM * TRAP_SIZE : y, z },
+        ...{ size: isFlat ? FIGURE_HEIGHT / 2 : TRAP_SIZE, base: 0, lift: 0 },
+      });
+    }
+    const spots = spread(standing.length);
+    for (const [index, figure] of standing.entries()) {
       const { x, z, space } = spots[index];
       if (!figure.body) continue;
       const tall = Math.min(FIGURE_HEIGHT, space * 3.2);
@@ -691,6 +791,7 @@ export class PortalScene {
         // belong together. Wings and tails may go over the edge of the spot.
         const fits = Math.min(tall / height, (space * 1.5) / reach);
         size = Math.sqrt(fits * (tall / USUAL_HEIGHT));
+        if (figure.isTrap) size = Math.min(size, TRAP_SIZE * (tall / FIGURE_HEIGHT));
         if (figure.body.base) {
           const { feet } = figure.body.model;
           size *= ON_BASE;
@@ -707,15 +808,23 @@ export class PortalScene {
       } else {
         size = Math.min(tall * 0.75, space * 1.4);
       }
-      figure.goal = { x, y: 0, z, size, base, lift };
-      figure.now ??= { ...figure.goal, y: figure.isPreview || this.still.matches ? 0 : ABOVE };
+      this.send(figure, { x, y: 0, z, size, base, lift });
     }
     this.draw();
   }
 
+  /** A new one comes down from above. */
+  private send(figure: Placed, goal: Spot) {
+    figure.goal = goal;
+    const above = figure.isPreview || this.still.matches ? 0 : ABOVE;
+    figure.now ??= { ...goal, y: goal.y + above };
+  }
+
   private resize() {
     const { canvas, parent } = this;
-    const scale = Math.min(devicePixelRatio, 2);
+    // Finer than the screen, so that small details stay sharp, unless that's too much to draw.
+    const fine = Math.sqrt(SMOOTH / (parent.clientWidth * parent.clientHeight));
+    const scale = clamp(fine, Math.min(devicePixelRatio, 2), 2);
     const width = Math.round(parent.clientWidth * scale);
     const height = Math.round(parent.clientHeight * scale);
     if (canvas.width !== width || canvas.height !== height) {
@@ -746,13 +855,19 @@ export class PortalScene {
     };
     this.lit.now = closer(this.lit.now, this.lit.goal, 6, 0.004);
     this.light.now = this.light.now.map((now, i) => closer(now, this.light.goal[i], 9, 0.004));
-    const room = { height: 0, reach: 0 };
-    for (const { body, now, goal } of this.placed) {
+    const room = { height: 0, reach: 0, trap: 0, side: this.room.side };
+    for (const figure of this.placed) {
+      const { body, now, goal } = figure;
       if (!body || !now) continue;
       for (const part of ["x", "y", "z", "size", "base", "lift"] as const) {
         now[part] = closer(now[part], goal[part], 13, part === "size" ? goal.size * 0.002 : 5e-5);
       }
       let { height, reach } = "model" in body ? body.model : { height: 1, reach: 0.5 };
+      if (figure === this.inSlot) {
+        room.trap = goal.y + goal.size * height;
+        room.side = goal.size * reach;
+        continue;
+      }
       if ("model" in body && body.base) {
         const { center, feet } = body.model;
         reach += Math.hypot(center[0] - feet.x, center[1] - feet.z);
@@ -763,6 +878,8 @@ export class PortalScene {
     this.room = {
       height: closer(this.room.height, room.height, 9, 2e-4),
       reach: closer(this.room.reach, room.reach, 9, 2e-4),
+      trap: closer(this.room.trap, room.trap, 9, 2e-4),
+      side: room.side,
     };
     if (this.goal) {
       this.turn = closer(this.turn, this.goal.turn, 11, 0.002);
@@ -837,7 +954,7 @@ export class PortalScene {
   /** Draws everything as it is now, or only a number from 0 to 255 in place of each figure. */
   private paint(marks: ((number: number) => number) | null) {
     const { gl, canvas, tilt } = this;
-    const { camera, eye } = look(tilt, canvas.width / canvas.height, this.room);
+    const { camera, eye } = look(tilt, canvas.width / canvas.height, this.corners(), this.room);
     const mark = (number: number) => gl.uniform1f(this.at("mark"), marks ? marks(number) : -1);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -849,23 +966,35 @@ export class PortalScene {
     // The portal can be in front of a figure, so it's drawn as a zero.
     gl.uniform1f(this.at("mark"), marks ? 0 : -1);
     // What the portal stands on is in the way of nothing.
-    if (!marks) this.shadow(0, PORTAL_BOTTOM - 0.001, 0, PORTAL_RADIUS * 1.2, 0.6);
     const [sin, cos] = [Math.sin(this.turn), Math.cos(this.turn)];
-    this.parts(this.portal, turned(sin, cos, 1, 0, 0, 0), ({ glows }) =>
-      glows ? KINDS.surface : KINDS.portal,
+    const [front, y, wide, long] = this.outer.ground;
+    if (!marks) this.shadow(front * sin, y - 0.001, front * cos, wide * 1.2, long * 1.2, 0.6);
+    const place = turned(sin, cos, 1, 0, 0, 0);
+    const [clear, solid] = [true, false].map((isClear) =>
+      this.portal.filter((part) => part.isClear === isClear),
     );
+    this.parts(solid, place, ({ glows }) => (glows ? KINDS.surface : KINDS.portal));
+    // A clear floor comes after what you can see through it, and before what stands on it.
+    if (!marks) gl.enable(gl.BLEND);
+    this.parts(clear, place, () => KINDS.clear);
+    gl.disable(gl.BLEND);
 
-    const standing = this.placed.flatMap(({ body, now, isPreview }, index) => {
+    const { inSlot } = this;
+    const standing = this.placed.flatMap((figure, index) => {
+      const { body, now, isTrap, isPreview } = figure;
       if (!body || !now || (isPreview && !marks)) return [];
       const x = now.x * cos + now.z * sin;
       const z = now.z * cos - now.x * sin;
-      return [{ ...now, body, x, z, number: index + 1 }];
+      return [{ ...now, body, x, z, number: index + 1, isTrap, isInSlot: figure === inSlot }];
     });
-    for (const { body, x, y, z, size, base } of marks ? [] : standing) {
+    for (const { body, x, y, z, size, base, isInSlot } of marks ? [] : standing) {
+      if (isInSlot) continue;
       const wide = "model" in body ? Math.min(body.model.reach, body.model.height * 0.45) : 0.4;
-      this.shadow(x, 0.0004, z, base * 1.35 || size * wide * 1.25, 0.5 * clamp(1 - y * 20, 0, 1));
+      const radius = base * 1.35 || size * wide * 1.25;
+      this.shadow(x, 0.0004, z, radius, radius, 0.5 * clamp(1 - y * 20, 0, 1));
     }
-    for (const { body, x, y, z, size, base, lift, number } of standing) {
+    const traps: (() => void)[] = [];
+    for (const { body, x, y, z, size, base, lift, number, isTrap, isInSlot } of standing) {
       if (!("model" in body)) continue;
       mark(number);
       const { parts, center, ground, feet } = body.model;
@@ -874,21 +1003,21 @@ export class PortalScene {
         this.parts(body.base.mound, place, () => KINDS.mound);
         this.parts(body.base.plastic, place, () => KINDS.plastic, body.color);
       }
-      const [middleX, middleZ] = body.base ? [feet.x, feet.z] : center;
+      const [middleX, middleZ] = isInSlot ? [0, 0] : body.base ? [feet.x, feet.z] : center;
       const [left, front] = [middleX * size, middleZ * size];
-      this.parts(
-        parts,
-        turned(
-          sin,
-          cos,
-          size,
-          x - (left * cos + front * sin),
-          y + lift - ground * size,
-          z - (front * cos - left * sin),
-        ),
-        () => KINDS.figure,
+      const place = turned(
+        sin,
+        cos,
+        size,
+        x - (left * cos + front * sin),
+        y + lift - (isInSlot ? 0 : ground * size),
+        z - (front * cos - left * sin),
       );
+      if (isTrap && !marks) traps.push(() => this.crystal(parts, place));
+      else this.parts(parts, place, () => KINDS.figure);
     }
+    // After everything that can be seen through them.
+    for (const draw of traps) draw();
     // Flat ones always face the view, and have soft edges, so the closest comes last.
     if (!marks) gl.enable(gl.BLEND);
     gl.uniform1i(this.at("kind"), KINDS.flat);
@@ -910,6 +1039,17 @@ export class PortalScene {
     gl.disable(gl.BLEND);
   }
 
+  /** Only the surface that's closest to the eye, because the inside of it would be a mess. */
+  private crystal(parts: Loaded[], place: number[]) {
+    const { gl } = this;
+    gl.colorMask(false, false, false, false);
+    this.parts(parts, place, () => KINDS.crystal);
+    gl.colorMask(true, true, true, true);
+    gl.enable(gl.BLEND);
+    this.parts(parts, place, () => KINDS.crystal);
+    gl.disable(gl.BLEND);
+  }
+
   private parts(
     parts: Loaded[],
     place: number[],
@@ -922,6 +1062,7 @@ export class PortalScene {
       gl.uniform1i(this.at("kind"), kind(part));
       gl.uniform3fv(this.at("color"), color ?? part.color);
       gl.uniform1f(this.at("cutoff"), part.cutoff);
+      gl.uniform1f(this.at("strength"), part.opacity);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, part.glow);
       gl.activeTexture(gl.TEXTURE0);
@@ -931,18 +1072,20 @@ export class PortalScene {
     }
   }
 
-  private shadow(x: number, y: number, z: number, radius: number, strength: number) {
+  /** `wide` is how far it reaches to the portal's sides, and `long` to its front and back. */
+  private shadow(x: number, y: number, z: number, wide: number, long: number, strength: number) {
     const { gl } = this;
+    const [sin, cos] = [Math.sin(this.turn), Math.cos(this.turn)];
     gl.enable(gl.BLEND);
     gl.depthMask(false);
     gl.uniform1i(this.at("kind"), KINDS.shadow);
     gl.uniform1f(this.at("strength"), strength);
     // The square, lying down.
     gl.uniformMatrix4fv(this.at("model"), false, [
-      ...[radius * 2, 0, 0, 0],
-      ...[0, 0, -radius * 2, 0],
+      ...[wide * 2 * cos, 0, wide * -2 * sin, 0],
+      ...[long * -2 * sin, 0, long * -2 * cos, 0],
       ...[0, 1, 0, 0],
-      ...[x, y, z + radius, 1],
+      ...[x + long * sin, y, z + long * cos, 1],
     ]);
     gl.bindVertexArray(this.square);
     gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
@@ -1071,6 +1214,51 @@ function spread(count: number) {
   ];
 }
 
+/** Measures a portal for the view. */
+function outlineOf(shapes: Shape[]): Outline {
+  const all = shapes.flatMap(({ positions }) =>
+    Array.from({ length: positions.length / 3 }, (_, corner) =>
+      Array.from(positions.subarray(corner * 3, corner * 3 + 3)),
+    ),
+  );
+  const [bottom, top] = all.reduce(
+    ([low, high], [, y]) => [Math.min(low, y), Math.max(high, y)],
+    [Infinity, -Infinity],
+  );
+  const tall = (top - bottom) / PARTS;
+  const ways = Array.from({ length: SIDES }, (_, side) => {
+    const angle = (side * 2 * Math.PI) / SIDES;
+    return [Math.sin(angle), Math.cos(angle)];
+  });
+  // In each part of its height, what reaches the furthest to each side.
+  const parts = Array.from({ length: PARTS }, () => ways.map(() => ({ far: -Infinity, x: 0, z: 0 })));
+  for (const [x, y, z] of all) {
+    const part = parts[Math.min(Math.floor((y - bottom) / tall), PARTS - 1)];
+    for (const [side, [right, front]] of ways.entries()) {
+      const far = x * right + z * front;
+      if (far > part[side].far) part[side] = { far, x, z };
+    }
+  }
+  const sides = ways.map((_, side) => Math.max(...parts.map((part) => part[side].far)));
+  const isRound = Math.max(...sides) < Math.min(...sides) * 1.15;
+  const corners = parts.flatMap((part, index) => {
+    const places = part.filter(({ far }) => far > -Infinity);
+    const radius = Math.max(...places.map(({ x, z }) => Math.hypot(x, z)));
+    const around = isRound ? ways.map(([x, z]) => ({ x: x * radius, z: z * radius })) : places;
+    return [index, index + 1].flatMap((end) =>
+      around.map(({ x, z }) => [x, bottom + end * tall, z]),
+    );
+  });
+  const low = corners.slice(0, corners.length / PARTS);
+  const [left, , back] = [0, 1, 2].map((axis) => Math.min(...low.map((corner) => corner[axis])));
+  const [right, , front] = [0, 1, 2].map((axis) => Math.max(...low.map((corner) => corner[axis])));
+  return {
+    corners,
+    isRound,
+    ground: [(front + back) / 2, bottom, (right - left) / 2, (front - back) / 2],
+  };
+}
+
 /** Turned around the middle, made bigger and moved. */
 function turned(sin: number, cos: number, size: number, x: number, y: number, z: number) {
   return [
@@ -1081,29 +1269,38 @@ function turned(sin: number, cos: number, size: number, x: number, y: number, z:
   ];
 }
 
-/** The closest view that has the whole portal in it, and the room for the figures. */
-function look(tilt: number, aspect: number, room: { height: number; reach: number }) {
+/**
+ * The closest view that has the whole portal in it, and the room for the figures. `portal` is
+ * the places on its outside.
+ */
+function look(
+  tilt: number,
+  aspect: number,
+  portal: number[][],
+  room: { height: number; reach: number },
+) {
   const [sin, cos] = [Math.sin(tilt), Math.cos(tilt)];
-  // How far away it must be for the top, the bottom and the sides to fit.
-  let [top, bottom, sides] = [-Infinity, -Infinity, -Infinity];
-  const rings = [
-    { radius: PORTAL_RADIUS, y: PORTAL_BOTTOM },
-    { radius: PORTAL_RADIUS, y: 0.008 },
+  // How far away it must be for the top, the bottom and both sides to fit.
+  let [top, bottom, left, right] = [-Infinity, -Infinity, -Infinity, -Infinity];
+  const figures = [
     { radius: SURFACE_RADIUS * 0.6, y: room.height },
     { radius: room.reach, y: room.height / 2 },
-  ];
-  for (const { radius, y } of rings) {
-    for (let step = 0; step < 32; step++) {
-      const angle = (step * Math.PI) / 16;
-      const [x, z] = [Math.sin(angle) * radius, Math.cos(angle) * radius];
-      const [up, near] = [y * cos - z * sin, y * sin + z * cos];
-      top = Math.max(top, near + up / VIEW);
-      bottom = Math.max(bottom, near - up / VIEW);
-      sides = Math.max(sides, near + Math.abs(x) / (VIEW * aspect));
-    }
+  ].flatMap(({ radius, y }) =>
+    Array.from({ length: SIDES }, (_, side) => {
+      const angle = (side * 2 * Math.PI) / SIDES;
+      return [Math.sin(angle) * radius, y, Math.cos(angle) * radius];
+    }),
+  );
+  for (const [x, y, z] of [...portal, ...figures]) {
+    const [up, near] = [y * cos - z * sin, y * sin + z * cos];
+    top = Math.max(top, near + up / VIEW);
+    bottom = Math.max(bottom, near - up / VIEW);
+    left = Math.max(left, near - x / (VIEW * aspect));
+    right = Math.max(right, near + x / (VIEW * aspect));
   }
   const middle = ((top - bottom) * VIEW) / 2;
-  const away = Math.max((top + bottom) / 2, sides) * 1.03;
+  const side = ((right - left) * VIEW * aspect) / 2;
+  const away = Math.max((top + bottom) / 2, (left + right) / 2) * 1.03;
   const [close, far] = [away - 0.2, away + 0.2];
   const [flat, tall] = [1 / (VIEW * aspect), 1 / VIEW];
   const [a, b] = [(far + close) / (close - far), (2 * far * close) / (close - far)];
@@ -1112,9 +1309,9 @@ function look(tilt: number, aspect: number, room: { height: number; reach: numbe
     ...[flat, 0, 0, 0],
     ...[0, cos * tall, sin * a, -sin],
     ...[0, -sin * tall, cos * a, -cos],
-    ...[0, -middle * tall, -away * a + b, away],
+    ...[-side * flat, -middle * tall, -away * a + b, away],
   ];
-  const eye = [0, middle * cos + away * sin, away * cos - middle * sin];
+  const eye = [side, middle * cos + away * sin, away * cos - middle * sin];
   return { camera, eye };
 }
 

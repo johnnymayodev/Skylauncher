@@ -60,6 +60,8 @@ pub struct Part {
     pub texture: Texture,
     /// What the texture's colors are multiplied by.
     pub tint: [f32; 3],
+    /// From 0 to 1. Less than that is clear, like the crystal of a trap.
+    pub opacity: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -101,7 +103,10 @@ fn parts(scene: &Scene, looks: Vec<Look>, corners: impl Fn(&Shape) -> Vec<Corner
                 corners: corners(&shape),
                 triangles: shape.triangles,
                 texture: look.texture(scene)?,
-                tint: look.tint.unwrap_or([1.0; 3]),
+                tint: look
+                    .tint
+                    .map_or([1.0; 3], |[red, green, blue, _]| [red, green, blue]),
+                opacity: 1.0,
             })
         })
         .filter(|part| !part.triangles.is_empty())
@@ -192,25 +197,10 @@ impl Body {
     }
 
     fn looks(&self, scene: &Scene) -> Vec<Look> {
-        let Some(info) = self.info else {
-            return looks(scene, self.actor);
-        };
-        scene
-            .under(info, "Drawable")
-            .into_iter()
-            .filter_map(|part| {
-                let shape = scene.follow(part + 0x0C)?;
-                // The first is the color, and the others are shine on top of it.
-                scene
-                    .under(
-                        scene.follow(scene.follow(part + 8)? + 0x24)?,
-                        "igCachedAttrList",
-                    )
-                    .into_iter()
-                    .filter_map(|settings| Look::from_settings(scene, shape, settings))
-                    .find(|look| !look.pictures.is_empty())
-            })
-            .collect()
+        match self.info {
+            Some(info) => Look::all(scene, info),
+            None => looks(scene, self.actor),
+        }
     }
 
     /// Where something that's attached goes, from the name of a place or of a bone.
@@ -313,14 +303,35 @@ fn file_name(path: &str) -> &str {
 }
 
 /// A shape, and how its surface looks.
-struct Look {
-    shape: usize,
+pub struct Look {
+    pub shape: usize,
     /// The color comes first.
     pictures: Vec<usize>,
-    tint: Option<[f32; 3]>,
+    /// Red, green, blue and opacity.
+    pub tint: Option<[f32; 4]>,
 }
 
 impl Look {
+    /// The surfaces of something from Trap Team, from its `tfbBodyEntityInfo`.
+    pub fn all(scene: &Scene, info: usize) -> Vec<Self> {
+        scene
+            .under(info, "Drawable")
+            .into_iter()
+            .filter_map(|part| {
+                let shape = scene.follow(part + 0x0C)?;
+                // The first is the color, and the others are shine on top of it.
+                scene
+                    .under(
+                        scene.follow(scene.follow(part + 8)? + 0x24)?,
+                        "igCachedAttrList",
+                    )
+                    .into_iter()
+                    .filter_map(|settings| Self::from_settings(scene, shape, settings))
+                    .find(|look| !look.pictures.is_empty())
+            })
+            .collect()
+    }
+
     /// From Trap Team's list of settings for one shape.
     fn from_settings(scene: &Scene, shape: usize, settings: usize) -> Option<Self> {
         let settings: Vec<_> = scene.list(settings, 0x10)?.into_iter().flatten().collect();
@@ -347,7 +358,7 @@ impl Look {
         })
     }
 
-    fn texture(&self, scene: &Scene) -> Option<Texture> {
+    pub fn texture(&self, scene: &Scene) -> Option<Texture> {
         let (color, others) = self.pictures.split_first()?;
         let mut texture = picture(scene, *color)?;
         // The opacity is a picture of its own.

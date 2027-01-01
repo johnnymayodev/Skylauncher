@@ -8,6 +8,8 @@ const SECTOR: usize = 0x800;
 const STORED: u32 = u32::MAX;
 /// Marks a block that is.
 const PACKED: u16 = 0x8000;
+/// How a file is packed if it's so small that the list of its blocks has one byte for each.
+const SHORT_LIST: u32 = 2;
 
 /// What differs between the games.
 struct Layout {
@@ -69,10 +71,18 @@ pub fn unpack_largest(archive: &[u8]) -> Option<Vec<u8>> {
     }
 
     // The top four bits say how it's packed, and the rest where its list of blocks starts.
-    let blocks = blocks + (kind & 0x0FFF_FFFF) as usize * 2;
+    let is_short = kind >> 28 == SHORT_LIST;
+    let length = if is_short { 1 } else { 2 };
+    let blocks = blocks + (kind & 0x0FFF_FFFF) as usize * length;
     let mut file = Vec::new();
     for block in 0..size.div_ceil(BLOCK) {
-        let sector = u16::from_le_bytes(*archive.get(blocks + block * 2..)?.first_chunk()?);
+        let sector = archive.get(blocks + block * length..)?;
+        let sector = if is_short {
+            let sector = u16::from(*sector.first()?);
+            sector & 0x7F | (sector & 0x80) << 8
+        } else {
+            u16::from_le_bytes(*sector.first_chunk()?)
+        };
         let data = archive.get(start + usize::from(sector & !PACKED) * SECTOR..)?;
         let want = BLOCK.min(size - file.len());
         if sector & PACKED == 0 {
@@ -98,22 +108,36 @@ pub mod tests {
     /// An archive with a small file first, as in the games. Nothing in it is packed,
     /// because that's for `lzma` to test.
     pub fn archive(version: u8, file: &[u8]) -> Vec<u8> {
+        let blocks: Vec<_> = (0..blocks(file))
+            .flat_map(|block| (block * 16).to_le_bytes())
+            .collect();
+        // The list starts after that of another file.
+        archive_with(
+            version,
+            file,
+            0x1000_0001,
+            &[&[0xFF, 0xFF], &blocks[..]].concat(),
+        )
+    }
+
+    fn blocks(file: &[u8]) -> u16 {
+        file.len().div_ceil(BLOCK) as u16
+    }
+
+    fn archive_with(version: u8, file: &[u8], kind: u32, blocks: &[u8]) -> Vec<u8> {
         let mut archive = vec![b'I', b'G', b'A', 0x1A, version, 0, 0, 0];
         let layout = Layout::of(&archive).unwrap();
         archive.extend(0u32.to_le_bytes());
         archive.extend(2u32.to_le_bytes());
         archive.resize(layout.header + 2 * 4, 0);
-        for (start, size, kind) in [(0x800, 5, STORED), (0x1000, file.len() as u32, 0x1000_0001)] {
+        for (start, size, kind) in [(0x800, 5, STORED), (0x1000, file.len() as u32, kind)] {
             let mut entry = vec![0; layout.entry];
             for (at, part) in [(0, start), (layout.size, size), (layout.kind, kind)] {
                 entry[at..at + 4].copy_from_slice(&u32::to_le_bytes(part));
             }
             archive.extend(entry);
         }
-        archive.extend(0xFFFFu16.to_le_bytes());
-        for block in 0..file.len().div_ceil(BLOCK) as u16 {
-            archive.extend((block * 16).to_le_bytes());
-        }
+        archive.extend(blocks);
         archive.resize(0x800, 0);
         archive.extend(b"texts");
         archive.resize(0x1000, 0);
@@ -140,6 +164,11 @@ pub mod tests {
                 let _ = unpack_largest(&damaged);
             }
         }
+        // A short list of blocks, as small files have.
+        let list: Vec<_> = (0..blocks(&file)).map(|block| block as u8 * 16).collect();
+        let small = archive_with(11, &file, 0x2000_0001, &[&[0xFF], &list[..]].concat());
+        assert_eq!(unpack_largest(&small).unwrap(), file);
+
         let mut other = archive(4, &file);
         other[4] = 10;
         assert!(unpack_largest(&other).is_none());

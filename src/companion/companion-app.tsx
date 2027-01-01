@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { Dragged, preview, useFigureDrag, type Bounded } from "@/components/figure-drag";
-import { isOriginal, Portal } from "@/components/portal";
+import { Portal } from "@/components/portal";
 import { Portal3D } from "@/components/portal-3d";
+import { designFor } from "@/components/portal-design";
 import { Figures, Standing } from "@/components/portal-screen";
 import { Button } from "@/components/ui/button";
 import type { PortalState } from "@/lib/portal";
@@ -62,8 +63,7 @@ export function CompanionApp() {
   const shown = preview(placedFigures, drag, swapping?.slot);
   const locksFigures = busy || swapping !== undefined || drag !== null;
   const lit = state?.connection === "connected";
-  // The portal that came with the game that's running, as far as the PC can tell.
-  const playing = game?.id ?? null;
+  const design = designFor(game?.id ?? null);
 
   return (
     <div
@@ -92,9 +92,11 @@ export function CompanionApp() {
               isLow ? "min-h-0 flex-1" : "h-[min(19rem,40dvh)] shrink-0",
             )}
           >
-            {isOriginal(playing) && !only2D ? (
+            {/* Not before the game is known, or the wrong portal could show first. */}
+            {game === undefined ? null : !only2D ? (
               <Portal3D
                 ref={portalBox}
+                design={design}
                 lit={lit}
                 color={state.light}
                 figures={shown}
@@ -113,7 +115,7 @@ export function CompanionApp() {
                 ref={(element) => {
                   portalBox.current = element;
                 }}
-                game={playing}
+                design={design}
                 lit={lit}
                 color={state.light}
                 className="w-[min(100cqw,100cqh*var(--portal-aspect),56rem)]"
@@ -121,7 +123,6 @@ export function CompanionApp() {
                 <Standing
                   figures={shown}
                   pictures={pictures}
-                  fromAbove={isOriginal(playing)}
                   swappingSlot={swapping?.slot}
                   disabled={locksFigures}
                   searchBox={searchBox}

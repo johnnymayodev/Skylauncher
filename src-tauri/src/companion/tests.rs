@@ -72,7 +72,7 @@ fn the_page_is_free_to_read_but_everything_else_needs_the_key() {
     for request in [
         "GET /api/figures HTTP/1.1\r\n\r\n".to_owned(),
         "GET /api/figures?k= HTTP/1.1\r\n\r\n".to_owned(),
-        format!("GET /api/figures?k={}0 HTTP/1.1\r\n\r\n", &key[..31]),
+        format!("GET /api/figures?k={}x HTTP/1.1\r\n\r\n", &key[..31]),
         format!("GET /api/events?k={key}0 HTTP/1.1\r\n\r\n"),
         format!("POST /?k={}x HTTP/1.1\r\n\r\n", &key[..31]),
         // Only reading is free.
