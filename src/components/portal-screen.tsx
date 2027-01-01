@@ -678,6 +678,37 @@ function NoGame({
   );
 }
 
+/** The list that the figures are in. */
+function Shelf({ sideways, children }: { sideways: boolean; children: ReactNode }) {
+  // The padding leaves room for the outlines, which scrolling would cut off.
+  const list = "-mx-1.5 grid gap-x-2 gap-y-3 p-1.5";
+  if (!sideways) {
+    return (
+      <ul
+        className={cn(
+          list,
+          "mt-3 grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] content-start md:min-h-0 md:flex-1 md:overflow-y-auto md:[scrollbar-gutter:stable]",
+        )}
+      >
+        {children}
+      </ul>
+    );
+  }
+  return (
+    // The figures' size comes from how high this is.
+    <div className="@container-size mt-3 min-h-0 flex-1">
+      <ul
+        className={cn(
+          list,
+          "figure-shelf h-full overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none]",
+        )}
+      >
+        {children}
+      </ul>
+    </div>
+  );
+}
+
 /** Every figure in the folder, with a search box and a filter for the folders inside it. */
 export function Figures({
   figures,
@@ -686,6 +717,7 @@ export function Figures({
   swapping,
   busy,
   manageable,
+  sideways = false,
   searchBox,
   onChoose,
   onSwap,
@@ -702,6 +734,11 @@ export function Figures({
   swapping: boolean;
   busy: boolean;
   manageable: boolean;
+  /**
+   * Whether the figures scroll sideways, in as many rows as fit. That's for a portal above
+   * them on a touch screen: a finger that moves up drags a figure and doesn't scroll.
+   */
+  sideways?: boolean;
   searchBox: RefObject<HTMLInputElement | null>;
   onChoose: (id: string) => void;
   onSwap: (slot: number) => void;
@@ -757,8 +794,7 @@ export function Figures({
           {wanted ? `No figures match "${search.trim()}".` : "No figures here."}
         </p>
       ) : (
-        // The padding leaves room for the outlines, which scrolling would cut off.
-        <ul className="-mx-1.5 mt-3 grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] content-start gap-x-2 gap-y-3 p-1.5 md:min-h-0 md:flex-1 md:overflow-y-auto md:[scrollbar-gutter:stable]">
+        <Shelf sideways={sideways}>
           {found.map((figure) => {
             const { id, name, group, usable, character, model, base } = figure;
             const slot = placed.get(id);
@@ -779,13 +815,17 @@ export function Figures({
                     if (isPlaced || character === null || model === null) return;
                     onGrab(event, { slot: null, id, name, character, model, base }, onStart);
                   }}
-                  className="group flex touch-pan-y size-full flex-col items-center rounded-md p-2 text-center outline-none select-none hover:not-aria-disabled:bg-muted focus-visible:ring-3 focus-visible:ring-ring"
+                  className={cn(
+                    "group flex size-full flex-col items-center rounded-md p-2 text-center outline-none select-none hover:not-aria-disabled:bg-muted focus-visible:ring-3 focus-visible:ring-ring",
+                    // Where the row is higher than a figure can be wide, it goes in the middle.
+                    sideways ? "touch-pan-x justify-center" : "touch-pan-y",
+                  )}
                 >
                   <FigurePicture
                     name={name}
                     picture={usable ? pictures(figure) : undefined}
                     className={cn(
-                      "w-full max-w-28",
+                      sideways ? "w-full" : "w-full max-w-28",
                       isPlaced && "rounded-md outline-2 outline-offset-2 outline-primary",
                       !usable && "opacity-50",
                     )}
@@ -845,7 +885,7 @@ export function Figures({
               </li>
             );
           })}
-        </ul>
+        </Shelf>
       )}
     </>
   );

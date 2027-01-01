@@ -224,8 +224,18 @@ impl Remote {
         let Ok(state) = serde_json::to_string(state) else {
             return;
         };
-        for (_, phone) in &*lock(&shared.phones) {
-            let _ = phone.send(state.clone());
+        send_all(&shared, &format!("data: {state}\n\n"));
+    }
+
+    /// Tells every phone that's showing the page that something else has changed, such as
+    /// `figures`. It's for the phone to ask what.
+    pub fn announce(&self, event: &str) {
+        if let Some(running) = lock(&self.0).as_ref() {
+            // An event without data isn't one.
+            send_all(
+                &running.shared,
+                &format!("event: {event}\ndata: changed\n\n"),
+            );
         }
     }
 }
@@ -245,6 +255,13 @@ pub fn network_address() -> Result<IpAddr, String> {
         return Err(missing.into());
     }
     Ok(address)
+}
+
+/// Sends a server-sent event to every phone.
+fn send_all(shared: &Shared, event: &str) {
+    for (_, phone) in &*lock(&shared.phones) {
+        let _ = phone.send(event.to_owned());
+    }
 }
 
 fn accept(listener: &TcpListener, shared: &Arc<Shared>) {
@@ -371,15 +388,13 @@ fn send_news(shared: &Arc<Shared>, mut stream: TcpStream) -> io::Result<()> {
             path: "/api/state".into(),
             body: Vec::new(),
         });
-        let mut message = state.body;
+        let mut event = [b"data: ", &state.body[..], b"\n\n"].concat();
         loop {
-            stream.write_all(b"data: ")?;
-            stream.write_all(&message)?;
-            stream.write_all(b"\n\n")?;
+            stream.write_all(&event)?;
             stream.flush()?;
-            message = loop {
+            event = loop {
                 match news.recv_timeout(HEARTBEAT) {
-                    Ok(state) => break state.into_bytes(),
+                    Ok(event) => break event.into_bytes(),
                     Err(RecvTimeoutError::Timeout) => stream.write_all(b": still here\n\n")?,
                     // The remote was turned off.
                     Err(RecvTimeoutError::Disconnected) => return Ok(()),

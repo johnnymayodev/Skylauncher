@@ -51,6 +51,8 @@ export function usePhonePortal() {
   const [state, setState] = useState<PortalState | null>(null);
   /** Why the PC can't be heard from, if it can't. */
   const [trouble, setTrouble] = useState<string | null>(null);
+  /** Goes up whenever the figures in the folder on the PC change. */
+  const [figuresChange, setFiguresChange] = useState(0);
   const { busy, error, run } = useCommands();
 
   useEffect(() => {
@@ -59,6 +61,7 @@ export function usePhonePortal() {
       setState(JSON.parse(data));
       setTrouble(null);
     };
+    news.addEventListener("figures", () => setFiguresChange((count) => count + 1));
     news.onerror = () => {
       setTrouble("Looking for your PC…");
       ask("/api/state").catch((cause) => {
@@ -83,6 +86,7 @@ export function usePhonePortal() {
     trouble,
     busy,
     error,
+    figuresChange,
     place: (id: string) => change("/api/place", { id }),
     swap: (slot: number, id: string) => change("/api/swap", { slot, id }),
     remove: (slot: number) => change("/api/remove", { slot }),
@@ -106,14 +110,16 @@ export function useRunningGame(inGame: boolean | undefined) {
 
 /**
  * The figures in the folder on the PC. `null` until the first answer. `placed` are the IDs
- * of the figures on the portal, which may have been added since the last look.
+ * of the figures on the portal, which may have been added since the last look. `change` is
+ * the portal's `figuresChange`.
  */
-export function usePhoneFigures(placed: string[]) {
+export function usePhoneFigures(placed: string[], change: number) {
   const [figures, setFigures] = useState<FigureFile[] | null>(null);
   const look = useCallback(() => {
     ask<FigureFile[]>("/api/figures").then(setFigures, () => {});
   }, []);
   useLook(look);
+  useEffect(look, [look, change]);
   const isMissing =
     figures !== null && placed.some((id) => !figures.some((figure) => figure.id === id));
   useEffect(() => {

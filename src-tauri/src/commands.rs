@@ -257,6 +257,10 @@ pub fn start_portal(app: &AppHandle) {
             let _ = watched.emit("portal-changed", state);
         });
     });
+    // Phones show the figures too, and only hear of the portal's changes otherwise.
+    let watched = app.clone();
+    app.state::<KnownFigures>()
+        .watch(move || watched.state::<Remote>().announce("figures"));
     let app = app.clone();
     thread::spawn(move || {
         let wanted = config_dir(&app).is_ok_and(|dir| !Settings::load(&dir).portal_unplugged);

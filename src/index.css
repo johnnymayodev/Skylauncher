@@ -24,6 +24,15 @@
 /* The phone remote's page. Phones have their own idea of how big text should be. */
 :root[data-phone] {
   font-size: 100%;
+  /* Only the figures scroll, and a finger that rests on one picks it up. */
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-touch-callout: none;
+}
+
+/* Safari zooms in on a box with smaller text than this when it's typed in, and stays there. */
+:root[data-phone] input {
+  font-size: 16px;
 }
 
 @theme inline {
@@ -55,6 +64,25 @@
   filter: drop-shadow(1.5px 0 #000) drop-shadow(-1.5px 0 #000) drop-shadow(0 1.5px #000)
     drop-shadow(0 -1.5px #000) drop-shadow(2.5px 0 #fff) drop-shadow(-2.5px 0 #fff)
     drop-shadow(0 2.5px #fff) drop-shadow(0 -2.5px #fff);
+}
+
+/* Figures in rows that scroll sideways, for inside a `@container-size`. There are as many
+   rows as fit, and the figures are as big as the rows are high. */
+@utility figure-shelf {
+  --rows: 1;
+  /* A row's height, without the gap to the next one or the room for the outlines. */
+  --row: calc(100cqh / var(--rows) - 0.75rem);
+  grid-auto-flow: column;
+  grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
+  /* Under the picture go two lines for the name and one for where the figure is. Two
+     figures always fit side by side, so that it's clear there are more. */
+  grid-auto-columns: clamp(5.5rem, var(--row) - 4rem, 45cqw);
+  @container (min-height: 20.5rem) {
+    --rows: 2;
+  }
+  @container (min-height: 30.75rem) {
+    --rows: 3;
+  }
 }
 
 @layer base {

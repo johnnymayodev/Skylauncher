@@ -148,6 +148,11 @@ fn phones_get_the_state_first_and_then_every_change_until_it_stops() {
     assert_eq!(next(), r#"data: ["Spyro"]"#);
     assert_eq!(next(), "");
 
+    remote.announce("figures");
+    assert_eq!(next(), "event: figures");
+    assert_eq!(next(), "data: changed");
+    assert_eq!(next(), "");
+
     // A phone that left is forgotten at the next change.
     stream.shutdown(Shutdown::Both).unwrap();
     remote.publish(&"second");
