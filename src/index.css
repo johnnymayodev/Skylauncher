@@ -21,8 +21,8 @@
   --portal-light: light-dark(#1487ff, #45b8ff);
 }
 
-/* The phone remote's page. Phones have their own idea of how big text should be. */
-:root[data-phone] {
+/* The companion app. Phones have their own idea of how big text should be. */
+:root[data-companion] {
   font-size: 100%;
   /* Only the figures scroll, and a finger that rests on one picks it up. */
   overflow: hidden;
@@ -31,7 +31,7 @@
 }
 
 /* Safari zooms in on a box with smaller text than this when it's typed in, and stays there. */
-:root[data-phone] input {
+:root[data-companion] input {
   font-size: 16px;
 }
 

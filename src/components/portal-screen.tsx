@@ -13,7 +13,7 @@ import {
   type ShownFigure,
 } from "@/components/figure-drag";
 import { FigurePicture } from "@/components/figure-picture";
-import { PhoneRemote } from "@/components/phone-remote";
+import { CompanionDialog } from "@/components/companion-dialog";
 import { isOriginal, Portal } from "@/components/portal";
 import { Portal3D } from "@/components/portal-3d";
 import { Button } from "@/components/ui/button";
@@ -173,7 +173,7 @@ export function PortalScreen({
             Portal
           </h1>
           <div className="flex flex-wrap justify-end gap-2">
-            <PhoneRemote />
+            <CompanionDialog />
             {state.connection === "connected" ? (
               <Button variant="secondary" onClick={portal.unplug} disabled={busy}>
                 Unplug

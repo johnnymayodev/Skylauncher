@@ -1,4 +1,4 @@
-//! The phone remote: a small web server, so that a phone's browser can put figures on
+//! The companion app: a small web server, so that a phone's browser can put figures on
 //! the portal.
 //!
 //! Everyone on the network can reach it, so it only runs while the user wants it, and
@@ -110,10 +110,10 @@ const COMMON_HEADERS: &str = "Connection: close\r\nX-Content-Type-Options: nosni
      Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; \
      img-src 'self' data: blob:\r\n";
 
-/// What the app shows about the remote while it's on.
+/// What the app shows about the companion while it's on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RemoteStatus {
+pub struct CompanionStatus {
     /// The address for the phone, with the key.
     url: String,
     /// That address as a QR code, row by row. `true` is dark.
@@ -147,11 +147,11 @@ struct Running {
 }
 
 #[derive(Default)]
-pub struct Remote(Mutex<Option<Running>>);
+pub struct Companion(Mutex<Option<Running>>);
 
-impl Remote {
-    pub fn status(&self) -> Option<RemoteStatus> {
-        lock(&self.0).as_ref().map(|running| RemoteStatus {
+impl Companion {
+    pub fn status(&self) -> Option<CompanionStatus> {
+        lock(&self.0).as_ref().map(|running| CompanionStatus {
             url: running.url.clone(),
             code: running.code.clone(),
             phones: lock(&running.shared.phones).len(),
@@ -174,15 +174,15 @@ impl Remote {
         if running.is_some() {
             return Ok(());
         }
-        let failed = |error: io::Error| format!("The phone remote couldn't be started: {error}");
+        let failed = |error: io::Error| format!("The companion app couldn't be started: {error}");
         let listener = TcpListener::bind((host, 0)).map_err(failed)?;
         let address = listener.local_addr().map_err(failed)?;
         let mut key = [0; 16];
         getrandom::fill(&mut key)
-            .map_err(|error| format!("The phone remote couldn't be started: {error}"))?;
+            .map_err(|error| format!("The companion app couldn't be started: {error}"))?;
         let key: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
         let url = format!("http://{address}/?k={key}");
-        let code = qr::encode(&url).ok_or("The phone remote's address is too long.")?;
+        let code = qr::encode(&url).ok_or("The companion app's address is too long.")?;
         let shared = Arc::new(Shared {
             key,
             stopped: AtomicBool::new(false),
@@ -396,7 +396,7 @@ fn send_news(shared: &Arc<Shared>, mut stream: TcpStream) -> io::Result<()> {
                 match news.recv_timeout(HEARTBEAT) {
                     Ok(event) => break event.into_bytes(),
                     Err(RecvTimeoutError::Timeout) => stream.write_all(b": still here\n\n")?,
-                    // The remote was turned off.
+                    // The companion was turned off.
                     Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 }
             };

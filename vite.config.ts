@@ -6,8 +6,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { tsconfigPaths: true },
   build: {
-    // The app's window, and the page that the phone remote serves.
-    rollupOptions: { input: ["index.html", "phone.html"] },
+    // The app's window, and the companion app for phones.
+    rollupOptions: { input: ["index.html", "companion.html"] },
   },
   // Keep Rust compiler output visible in `tauri dev`.
   clearScreen: false,

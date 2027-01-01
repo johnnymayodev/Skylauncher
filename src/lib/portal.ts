@@ -179,8 +179,8 @@ export function useSkylauncherPortal() {
   };
 }
 
-/** Mirrors `RemoteStatus` in src-tauri/src/remote/mod.rs. */
-export type RemoteStatus = {
+/** Mirrors `CompanionStatus` in src-tauri/src/companion/mod.rs. */
+export type CompanionStatus = {
   /** The address for the phone, with the key. */
   url: string;
   /** That address as a QR code, row by row. `true` is dark. */
@@ -189,17 +189,17 @@ export type RemoteStatus = {
 };
 
 /** The page that a phone's browser controls the portal from. */
-export function usePhoneRemote() {
+export function useCompanion() {
   /** `null` while it's off. */
   const { value: status, error: loadError } =
-    useLive<RemoteStatus | null>("remote_status", "remote-changed");
+    useLive<CompanionStatus | null>("companion_status", "companion-changed");
   const { busy, error, run } = useCommands();
   return {
     status,
     busy,
     error: error ?? loadError,
-    start: () => run(() => invoke("start_remote")),
-    stop: () => run(() => invoke("stop_remote")),
+    start: () => run(() => invoke("start_companion")),
+    stop: () => run(() => invoke("stop_companion")),
   };
 }
 

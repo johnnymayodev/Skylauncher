@@ -1,22 +1,22 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { Button } from "@/components/ui/button";
-import { usePhoneRemote } from "@/lib/portal";
+import { useCompanion } from "@/lib/portal";
 
 /** Turns a phone's browser into the portal's controls, by a QR code to scan. */
-export function PhoneRemote() {
-  const { status, busy, error, start, stop } = usePhoneRemote();
+export function CompanionDialog() {
+  const { status, busy, error, start, stop } = useCompanion();
 
   return (
     <Dialog.Root>
       <Dialog.Trigger render={<Button variant="secondary" />}>
-        {status ? "Phone remote is on" : "Use your phone"}
+        {status ? "Companion app is on" : "Companion app"}
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 bg-black/60" />
         <Dialog.Viewport className="fixed inset-0 grid place-items-center p-4">
           <Dialog.Popup className="w-[min(26rem,calc(100vw-2rem))] rounded-xl border bg-background p-5 outline-none">
             <Dialog.Title className="text-xl font-semibold tracking-tight">
-              Use your phone
+              Companion app
             </Dialog.Title>
             {status ? (
               <>

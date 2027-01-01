@@ -11,7 +11,7 @@ import {
   usePhonePictures,
   usePhonePortal,
   useRunningGame,
-} from "@/phone/remote";
+} from "@/companion/pc";
 
 /** A phone on its side: too low for the figures to go under the portal. */
 const LOW = matchMedia("(orientation: landscape) and (max-height: 32rem)");
@@ -28,7 +28,7 @@ function watchLow(changed: () => void) {
  * The figures scroll across the way to the portal, so that a finger drags one there at once:
  * sideways under the portal, or up and down beside it when the phone is on its side.
  */
-export function PhoneApp() {
+export function CompanionApp() {
   const portal = usePhonePortal();
   const { state, trouble, busy, error } = portal;
   const pictures = usePhonePictures();

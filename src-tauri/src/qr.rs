@@ -1,4 +1,4 @@
-//! QR codes for short texts, such as the address of the phone remote.
+//! QR codes for short texts, such as the address of the companion app.
 //!
 //! Only what that needs: bytes, the lowest level of error correction, and the five
 //! smallest sizes, which take up to 106 bytes and keep their data in one block.
