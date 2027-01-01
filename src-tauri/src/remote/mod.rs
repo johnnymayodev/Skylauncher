@@ -2,7 +2,8 @@
 //! the portal.
 //!
 //! Everyone on the network can reach it, so it only runs while the user wants it, and
-//! every request needs the key from the QR code. Only the page itself is free to read.
+//! every request needs the key from the QR code. Only the page itself is free to read:
+//! it's the same for everyone, and part of an app that anyone can download.
 
 use std::{
     io::{self, Read, Write},
@@ -20,7 +21,6 @@ use serde::Serialize;
 
 use crate::{lock, qr};
 
-const PAGE: &str = include_str!("page.html");
 /// Phones on a home network, with room for pictures loading side by side.
 const MAX_CONNECTIONS: usize = 48;
 const MAX_HEAD: usize = 16 * 1024;
@@ -39,7 +39,7 @@ pub struct Request {
 
 pub struct Response {
     status: u16,
-    kind: &'static str,
+    kind: String,
     body: Vec<u8>,
     /// Whether the phone may keep it for a while.
     keeps: bool,
@@ -57,10 +57,12 @@ impl Response {
         Self::new(status, "application/json", body.into())
     }
 
-    pub fn picture(png: Vec<u8>) -> Self {
+    /// A file of this kind, such as `image/png`. `keeps` says whether the phone may keep
+    /// it for a while, which suits files whose address changes when they do.
+    pub fn file(kind: &str, body: Vec<u8>, keeps: bool) -> Self {
         Self {
-            keeps: true,
-            ..Self::new(200, "image/png", png)
+            keeps,
+            ..Self::new(200, kind, body)
         }
     }
 
@@ -68,10 +70,10 @@ impl Response {
         Self::error(404, "That's not here.")
     }
 
-    fn new(status: u16, kind: &'static str, body: Vec<u8>) -> Self {
+    fn new(status: u16, kind: &str, body: Vec<u8>) -> Self {
         Self {
             status,
-            kind,
+            kind: kind.into(),
             body,
             keeps: false,
         }
@@ -85,7 +87,7 @@ impl Response {
             _ => "Error",
         };
         let caching = if self.keeps {
-            "private, max-age=3600"
+            "private, max-age=86400, immutable"
         } else {
             "no-store"
         };
@@ -101,9 +103,12 @@ impl Response {
     }
 }
 
-/// The key is in the page's address, so that never goes to another site.
-const COMMON_HEADERS: &str =
-    "Connection: close\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
+/// The key is in the page's address, so that never goes to another site, and the page
+/// only loads what Skylauncher itself serves.
+const COMMON_HEADERS: &str = "Connection: close\r\nX-Content-Type-Options: nosniff\r\n\
+     Referrer-Policy: no-referrer\r\n\
+     Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; \
+     img-src 'self' data: blob:\r\n";
 
 /// What the app shows about the remote while it's on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -117,6 +122,7 @@ pub struct RemoteStatus {
     phones: usize,
 }
 
+type Files = dyn Fn(&str) -> Option<Response> + Send + Sync;
 type Handler = dyn Fn(&Request) -> Response + Send + Sync;
 type Notify = dyn Fn(usize) + Send + Sync;
 
@@ -127,6 +133,7 @@ struct Shared {
     /// Where to send news for each phone that's showing the page.
     phones: Mutex<Vec<(u64, Sender<String>)>>,
     next_phone: AtomicU64,
+    files: Box<Files>,
     handler: Box<Handler>,
     /// Told how many phones there are whenever that changes.
     notify: Box<Notify>,
@@ -153,11 +160,13 @@ impl Remote {
 
     /// Starts answering phones on `host`, with a new key. Does nothing if it's on already.
     ///
-    /// `handler` answers everything under `/api/` and `/picture/`, and `GET /api/state`
+    /// `files` gives the page and what it's made of, by path, to anyone who asks.
+    /// `handler` answers everything else, for those with the key, and `GET /api/state`
     /// must give what `publish` sends. `notify` gets the number of phones when it changes.
     pub fn start(
         &self,
         host: IpAddr,
+        files: impl Fn(&str) -> Option<Response> + Send + Sync + 'static,
         handler: impl Fn(&Request) -> Response + Send + Sync + 'static,
         notify: impl Fn(usize) + Send + Sync + 'static,
     ) -> Result<(), String> {
@@ -180,6 +189,7 @@ impl Remote {
             connections: AtomicUsize::new(0),
             phones: Mutex::default(),
             next_phone: AtomicU64::new(0),
+            files: Box::new(files),
             handler: Box::new(handler),
             notify: Box::new(notify),
         });
@@ -263,8 +273,10 @@ fn serve(shared: &Arc<Shared>, mut stream: TcpStream) -> io::Result<()> {
     let Some((request, query)) = read_request(&mut stream)? else {
         return Response::error(400, "That request can't be read.").send(&mut stream);
     };
-    if request.method == "GET" && request.path == "/" {
-        return Response::new(200, "text/html; charset=utf-8", PAGE.into()).send(&mut stream);
+    if request.method == "GET"
+        && let Some(file) = (shared.files)(&request.path)
+    {
+        return file.send(&mut stream);
     }
     let key = query
         .split('&')

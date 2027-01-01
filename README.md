@@ -59,14 +59,15 @@ The Skylauncher portal is a virtual Portal of Power. Users place, swap and remov
 
 ### Phone remote
 
-An early version, to try the idea. **Use your phone** on the Portal screen starts a small web server and shows a QR code. The page it leads to places, swaps and removes figures from the phone's browser, and follows what happens on the PC.
+**Use your phone** on the Portal screen starts a small web server and shows a QR code. The page it leads to is the Portal screen for a phone's browser: the same portal and figures, in 3D where the app shows them in 3D. It places, swaps and removes figures, and follows what happens on the PC. Adding figures and plugging in the portal stay on the PC.
 
 - It's off until the user turns it on, and stops with **Turn off** or when Skylauncher closes.
-- Everyone on the network can reach it, so the address has a random key, new each time it's turned on. Only the page itself can be read without the key. A phone gets what the Portal screen gets: figures by ID and the portal's state, never paths.
+- Everyone on the network can reach it, so the address has a random key, new each time it's turned on. Only the page and the files it's made of can be read without the key: they're the same for everyone. A phone gets what the Portal screen gets: figures by ID and the portal's state, never paths.
 - It's plain HTTP on the PC's address on the local network, at whatever port is free. The phone has to be on the same network. The first time, Windows asks whether Skylauncher may be reached from the network.
 - Set `SKYLAUNCHER_REMOTE_HOST=127.0.0.1` to try it in a browser on the same PC, without that question.
-- Pictures are the ones Skylauncher has: the made ones, or the portraits once the Portal screen has read them.
-- `src-tauri/src/remote/` has the server and the page (`page.html`, with no build step), `qr.rs` makes the code, and `commands.rs` answers the phone's requests.
+- Pictures and 3D models are the ones Skylauncher has: the made ones, or the portraits once the Portal screen has read them.
+- The page is `phone.html` and `src/phone/`, a second page in the same Vite build. It uses the Portal screen's own components, so a change to those shows on the phone too. Skylauncher serves it from the files that are built into the app. With `bun run tauri dev` those come from `dist`, so run `bun run build` first, and again after changing the page.
+- `src-tauri/src/remote/` has the server, `qr.rs` makes the code, and `commands.rs` answers the phone's requests.
 
 ### Pictures
 

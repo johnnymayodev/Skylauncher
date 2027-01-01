@@ -92,7 +92,10 @@ export function SwapOrRemove({
   return (
     <Popover.Positioner anchor={anchor} sideOffset={6} collisionPadding={8}>
       <Popover.Popup
-        finalFocus={() => (searchNext.current ? searchBox.current : true)}
+        // Not on a phone, where the keyboard would cover the figures to choose from.
+        finalFocus={() =>
+          searchNext.current && !matchMedia("(pointer: coarse)").matches ? searchBox.current : true
+        }
         className="max-w-64 rounded-lg border bg-background p-3 text-sm shadow-lg outline-none"
       >
         <Popover.Arrow className="data-[side=bottom]:-top-[5px] data-[side=top]:-bottom-[5px] data-[side=top]:rotate-180">

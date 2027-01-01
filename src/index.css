@@ -21,6 +21,11 @@
   --portal-light: light-dark(#1487ff, #45b8ff);
 }
 
+/* The phone remote's page. Phones have their own idea of how big text should be. */
+:root[data-phone] {
+  font-size: 100%;
+}
+
 @theme inline {
   --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 

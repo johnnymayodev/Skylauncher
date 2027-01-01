@@ -798,9 +798,10 @@ pub fn start_remote(app: AppHandle, remote: State<Remote>) -> Result<(), String>
             .map_err(|_| "SKYLAUNCHER_REMOTE_HOST isn't an address.")?,
         Err(_) => remote::network_address()?,
     };
-    let (answering, counting) = (app.clone(), app.clone());
+    let (serving, answering, counting) = (app.clone(), app.clone(), app.clone());
     remote.start(
         host,
+        move |path| remote_file(&serving, path),
         move |request| remote_answer(&answering, request),
         move |_| remote_changed(&counting),
     )?;
@@ -825,6 +826,34 @@ struct RemoteChange {
     id: Option<String>,
 }
 
+/// The phone's page and what it's made of, from the same files as the app's window.
+fn remote_file(app: &AppHandle, path: &str) -> Option<RemoteResponse> {
+    let name = match path {
+        "/" => "phone.html",
+        path if path.starts_with("/assets/") => path,
+        _ => return None,
+    };
+    let file = app.asset_resolver().get(name.into())?;
+    // Everything but the page has a name that changes with what's in it.
+    Some(RemoteResponse::file(
+        &file.mime_type,
+        file.bytes,
+        path != "/",
+    ))
+}
+
+/// Which pictures a phone can ask for.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemotePictures {
+    /// The names of the pictures of whole figures, and of those with a 3D model too.
+    pictures: serde_json::Value,
+    models: serde_json::Value,
+    made_at: serde_json::Value,
+    /// The characters that the game has a portrait of.
+    portraits: Vec<u16>,
+}
+
 /// Answers a phone. It gets no more than the Portal screen does: figures by ID, never
 /// paths, and nothing about the PC.
 fn remote_answer(app: &AppHandle, request: &RemoteRequest) -> RemoteResponse {
@@ -843,6 +872,31 @@ fn remote_answer(app: &AppHandle, request: &RemoteRequest) -> RemoteResponse {
                 Err(error) => RemoteResponse::error(500, &error),
             };
         }
+        // The game whose portal to show, if a Skylanders game is running.
+        ("GET", "/api/game") => {
+            let game = match app.state::<GameLauncher>().running_game() {
+                Some(RunningGame::Skylanders(id)) => games::game(id).ok(),
+                _ => None,
+            };
+            return RemoteResponse::json(
+                &game.map(|(id, name)| serde_json::json!({ "id": id, "name": name })),
+            );
+        }
+        ("GET", "/api/pictures") => {
+            let mut made = figure_models(app.clone(), app.state())
+                .and_then(|status| serde_json::to_value(status).map_err(|error| error.to_string()))
+                .unwrap_or_default();
+            let mut portraits: Vec<u16> = figure_pictures(app.clone(), app.state())
+                .map(|pictures| pictures.into_keys().collect())
+                .unwrap_or_default();
+            portraits.sort_unstable();
+            return RemoteResponse::json(&RemotePictures {
+                pictures: made["pictures"].take(),
+                models: made["models"].take(),
+                made_at: made["madeAt"].take(),
+                portraits,
+            });
+        }
         ("POST", "/api/place") => change().and_then(|change| {
             let id = change.id.ok_or("That request can't be read.")?;
             portal.place(&known.path(&id)?)
@@ -856,10 +910,7 @@ fn remote_answer(app: &AppHandle, request: &RemoteRequest) -> RemoteResponse {
         ("POST", "/api/remove") => change()
             .and_then(|change| portal.remove(change.slot.ok_or("That request can't be read.")?)),
         ("GET", path) => {
-            return path
-                .strip_prefix("/picture/")
-                .and_then(|name| remote_picture(app, name))
-                .map_or_else(RemoteResponse::not_found, RemoteResponse::picture);
+            return remote_picture(app, path).unwrap_or_else(RemoteResponse::not_found);
         }
         _ => return RemoteResponse::not_found(),
     };
@@ -869,19 +920,19 @@ fn remote_answer(app: &AppHandle, request: &RemoteRequest) -> RemoteResponse {
     }
 }
 
-/// The picture for `<character>/<model>`: of the whole figure if the user has made those,
-/// or else the portrait from the game.
-fn remote_picture(app: &AppHandle, name: &str) -> Option<Vec<u8>> {
-    let (character, model) = name.split_once('/')?;
-    let folder = models_folder(app).ok()?;
-    // A version that has no picture of its own looks like the usual one.
-    [model, model.split('-').next()?]
-        .into_iter()
-        .filter_map(|name| models::made_file(&folder, name))
-        .filter(|(_, kind)| *kind == models::Kind::Picture)
-        .find_map(|(file, _)| fs::read(file).ok())
-        .or_else(|| {
-            app.state::<FigurePictures>()
-                .portrait(character.parse().ok()?)
-        })
+/// A picture or 3D model that the user has made, at `/made/<name>`, or a portrait from the
+/// game, at `/portrait/<character>`.
+fn remote_picture(app: &AppHandle, path: &str) -> Option<RemoteResponse> {
+    if let Some(name) = path.strip_prefix("/made/") {
+        let (file, kind) = models::made_file(&models_folder(app).ok()?, name)?;
+        let kind = match kind {
+            models::Kind::Picture => "image/png",
+            models::Kind::Model => "model/gltf-binary",
+        };
+        // Its address has the time it was made.
+        return Some(RemoteResponse::file(kind, fs::read(file).ok()?, true));
+    }
+    let character = path.strip_prefix("/portrait/")?.parse().ok()?;
+    let portrait = app.state::<FigurePictures>().portrait(character)?;
+    Some(RemoteResponse::file("image/png", portrait, false))
 }

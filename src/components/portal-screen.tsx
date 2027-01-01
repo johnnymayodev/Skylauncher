@@ -473,7 +473,7 @@ const SIZES_FROM_ABOVE = [
 ];
 
 /** The figures on the portal, in rows. They get smaller as it fills up. */
-function Standing({
+export function Standing({
   figures,
   pictures,
   fromAbove,
@@ -679,7 +679,7 @@ function NoGame({
 }
 
 /** Every figure in the folder, with a search box and a filter for the folders inside it. */
-function Figures({
+export function Figures({
   figures,
   pictures,
   placed,

@@ -13,6 +13,15 @@ fn started() -> (Remote, Receiver<usize>) {
     remote
         .start(
             Ipv4Addr::LOCALHOST.into(),
+            |path| match path {
+                "/" => Some(Response::file(
+                    "text/html",
+                    b"<p>the page</p>".into(),
+                    false,
+                )),
+                "/assets/app.js" => Some(Response::file("text/javascript", b"run()".into(), true)),
+                _ => None,
+            },
             |request| match request.path.as_str() {
                 "/api/state" => Response::json(&"first"),
                 "/api/refuse" => Response::error(409, "The portal is full."),
@@ -50,10 +59,15 @@ fn the_page_is_free_to_read_but_everything_else_needs_the_key() {
 
     let page = send(&remote, "GET / HTTP/1.1\r\nHost: pc\r\n\r\n");
     assert!(page.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(page.contains("Content-Type: text/html\r\n"));
+    assert!(page.contains("Cache-Control: no-store\r\n"));
     assert!(page.contains("Referrer-Policy: no-referrer\r\n"));
-    assert!(page.ends_with("</html>\n"));
-    // The key isn't in it: the phone has it from the QR code.
-    assert!(!page.contains(&key));
+    assert!(page.contains("Content-Security-Policy: default-src 'self'; "));
+    assert!(page.ends_with("\r\n\r\n<p>the page</p>"));
+    // What the page is made of has a new address whenever it changes.
+    let script = send(&remote, "GET /assets/app.js HTTP/1.1\r\n\r\n");
+    assert!(script.contains("Cache-Control: private, max-age=86400, immutable\r\n"));
+    assert!(script.ends_with("\r\n\r\nrun()"));
 
     for request in [
         "GET /api/figures HTTP/1.1\r\n\r\n".to_owned(),
@@ -61,6 +75,8 @@ fn the_page_is_free_to_read_but_everything_else_needs_the_key() {
         format!("GET /api/figures?k={}0 HTTP/1.1\r\n\r\n", &key[..31]),
         format!("GET /api/events?k={key}0 HTTP/1.1\r\n\r\n"),
         format!("POST /?k={}x HTTP/1.1\r\n\r\n", &key[..31]),
+        // Only reading is free.
+        "POST / HTTP/1.1\r\n\r\n".to_owned(),
     ] {
         let answer = send(&remote, &request);
         assert!(
@@ -162,6 +178,7 @@ fn stopping_ends_every_connection_and_a_new_start_has_a_new_key() {
     remote
         .start(
             Ipv4Addr::LOCALHOST.into(),
+            |_| None,
             |_| Response::not_found(),
             |_| {},
         )
