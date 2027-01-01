@@ -7,7 +7,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 use serde::Serialize;
@@ -131,16 +131,37 @@ pub struct ExportedFigures {
 
 /// Remembers which file each ID from the last look stands for.
 #[derive(Default)]
-pub struct KnownFigures(Mutex<HashMap<String, PathBuf>>);
+pub struct KnownFigures(Mutex<HashMap<String, PathBuf>>, OnceLock<Box<Report>>);
+
+type Report = dyn Fn() + Send + Sync;
 
 impl KnownFigures {
+    /// Calls `report` after every look that finds other files than the one before it.
+    /// There's only one report: later calls do nothing.
+    pub fn watch(&self, report: impl Fn() + Send + Sync + 'static) {
+        let _ = self.1.set(Box::new(report));
+    }
+
+    /// Remembers what a look found.
+    fn know(&self, found: HashMap<String, PathBuf>) {
+        let is_other = {
+            let mut known = lock(&self.0);
+            let is_other = *known != found;
+            *known = found;
+            is_other
+        };
+        if let (true, Some(report)) = (is_other, self.1.get()) {
+            report();
+        }
+    }
+
     pub fn look(&self, target: FiguresFolder) -> FigureLibrary {
         let is_default = target.is_default();
         let folder = target.into_path();
         let mut paths = Vec::new();
         if let Err(error) = files::find(&folder, MAX_DEPTH, &["sky"], &mut paths) {
             if is_default && error.kind() == io::ErrorKind::NotFound {
-                lock(&self.0).clear();
+                self.know(HashMap::new());
                 return FigureLibrary::Ready {
                     folder,
                     is_default: true,
@@ -165,10 +186,12 @@ impl KnownFigures {
                 }
             })
             .collect();
-        *lock(&self.0) = paths
-            .into_iter()
-            .map(|path| (figure_id(&path), path))
-            .collect();
+        self.know(
+            paths
+                .into_iter()
+                .map(|path| (figure_id(&path), path))
+                .collect(),
+        );
         FigureLibrary::Ready {
             folder,
             is_default,
@@ -445,6 +468,30 @@ fn group(folder: &Path, figure: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use crate::test_support::{TempDir, write_figure};
+
+    #[test]
+    fn reports_when_a_look_finds_other_files() {
+        let dir = TempDir::new();
+        let spyro = write_figure(dir.path(), "Spyro", 0x10);
+        let known = KnownFigures::default();
+        let reports = std::sync::Arc::new(Mutex::new(0));
+        let counted = reports.clone();
+        known.watch(move || *lock(&counted) += 1);
+        let look = || {
+            let _ = known.look(FiguresFolder::Custom(dir.path().into()));
+            *lock(&reports)
+        };
+
+        assert_eq!(look(), 1);
+        assert_eq!(look(), 1);
+        write_figure(dir.path(), "Hot Dog", 0x68);
+        assert_eq!(look(), 2);
+        fs::rename(&spyro, dir.path().join("Dark Spyro.sky")).unwrap();
+        assert_eq!(look(), 3);
+        fs::remove_file(dir.path().join("Hot Dog.sky")).unwrap();
+        assert_eq!(look(), 4);
+        assert_eq!(look(), 4);
+    }
 
     #[test]
     fn lists_figures_in_folders_and_marks_damaged_ones() {

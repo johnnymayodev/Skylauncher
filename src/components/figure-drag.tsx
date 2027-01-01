@@ -11,6 +11,12 @@ import type { FigurePictures, PlacedFigure } from "@/lib/portal";
 /** How many pixels the pointer can move in a click. Anything more is a drag. */
 export const CLICK = 4;
 
+/** How long a finger has to rest on a figure to pick it up, in milliseconds. */
+const HOLD = 250;
+
+/** How many pixels a finger can move before it's clear whether it scrolls or drags. */
+const REST = 10;
+
 /** How many pixels around the portal still count as on it. */
 const MARGIN = 24;
 
@@ -49,6 +55,11 @@ export type Grab = (
 /**
  * Lets users drag figures onto the portal and off it. Nothing changes until they let go, and
  * then `onDrop` tells whether it worked. Clicks do the same, so the keyboard can too.
+ *
+ * A finger also scrolls. Where the page can scroll, moving the way it scrolls is scrolling
+ * and moving across that is dragging, so figures that scroll sideways can be dragged up. A
+ * finger that rests on a figure for a moment picks it up too, to drag it anywhere. The page
+ * stays still until the figure is let go.
  */
 export function useFigureDrag({
   portal,
@@ -68,6 +79,17 @@ export function useFigureDrag({
   });
   useEffect(() => () => stop.current?.(), []);
 
+  /** Whether a finger is dragging a figure, and so mustn't scroll the page. */
+  const holdsPage = useRef(false);
+  useEffect(() => {
+    const keep = (event: TouchEvent) => {
+      if (holdsPage.current && event.cancelable) event.preventDefault();
+    };
+    // Safari only lets a listener stop the scrolling if it was there before the touch.
+    window.addEventListener("touchmove", keep, { passive: false });
+    return () => window.removeEventListener("touchmove", keep);
+  }, []);
+
   // The portal's news can come a moment after the answer, so the preview stays until then.
   const isDone =
     drag?.isDropped &&
@@ -85,19 +107,38 @@ export function useFigureDrag({
     let region: DOMRect | null = null;
     let state: "pressed" | "dragging" | "cancelled" = "pressed";
     let isNear = false;
+    // Where the browser leaves touches alone, a finger drags like a mouse does.
+    const isFinger = event.pointerType === "touch";
+    const scrolls = isFinger ? scrollingAt(event.currentTarget) : null;
+
+    const start = (clientX: number, clientY: number) => {
+      state = "dragging";
+      holdsPage.current = isFinger;
+      region = portal.current?.getBoundingClientRect() ?? null;
+      // Tall figures can stick out above the portal.
+      if (region && figure.slot !== null) region = around(region, from);
+      onStart?.();
+      isNear = isIn(region, clientX, clientY);
+      setDrag({ figure, x: clientX, y: clientY, isNear, isDropped: false });
+    };
+    const rest = scrolls
+      ? setTimeout(() => {
+          if (state !== "pressed") return;
+          navigator.vibrate?.(8);
+          start(x, y);
+        }, HOLD)
+      : undefined;
 
     const move = (event: PointerEvent) => {
       if (event.pointerId !== pointerId || state === "cancelled") return;
       const { clientX, clientY } = event;
       if (state === "pressed") {
-        if (Math.hypot(clientX - x, clientY - y) <= CLICK) return;
-        state = "dragging";
-        region = portal.current?.getBoundingClientRect() ?? null;
-        // Tall figures can stick out above the portal.
-        if (region && figure.slot !== null) region = around(region, from);
-        onStart?.();
-        isNear = isIn(region, clientX, clientY);
-        setDrag({ figure, x: clientX, y: clientY, isNear, isDropped: false });
+        const [movedX, movedY] = [Math.abs(clientX - x), Math.abs(clientY - y)];
+        if (Math.hypot(movedX, movedY) <= (scrolls ? REST : CLICK)) return;
+        const along = (scrolls?.x ? movedX : 0) + (scrolls?.y ? movedY : 0);
+        // Scrolling is the browser's to do.
+        if (along > movedX + movedY - along) stop.current?.();
+        else start(clientX, clientY);
         return;
       }
       if (picture.current) picture.current.style.translate = `${clientX}px ${clientY}px`;
@@ -138,13 +179,21 @@ export function useFigureDrag({
     const scroll = () => {
       if (state === "dragging") region = portal.current?.getBoundingClientRect() ?? null;
     };
+    // A resting finger also asks for a menu, on Android and Windows.
+    const menu = (event: MouseEvent) => {
+      if (isFinger) event.preventDefault();
+    };
     // The window gets these wherever the pointer goes, even outside of it.
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", lost);
     window.addEventListener("keydown", key, true);
     window.addEventListener("scroll", scroll, true);
+    window.addEventListener("contextmenu", menu, true);
     stop.current = () => {
+      clearTimeout(rest);
+      holdsPage.current = false;
+      window.removeEventListener("contextmenu", menu, true);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", lost);
@@ -203,6 +252,19 @@ export function Dragged({
       </div>
     </div>
   );
+}
+
+/** The ways a finger scrolls the page from this element, or `null` if it doesn't. */
+function scrollingAt(element: Element) {
+  const scrolls = { x: true, y: true };
+  // As the browser does it: every element around it can rule a direction out.
+  for (let inner: Element | null = element; inner; inner = inner.parentElement) {
+    const allowed = getComputedStyle(inner).touchAction;
+    if (allowed === "none") return null;
+    if (allowed === "pan-x") scrolls.y = false;
+    if (allowed === "pan-y") scrolls.x = false;
+  }
+  return scrolls.x || scrolls.y ? scrolls : null;
 }
 
 function around(a: DOMRect, b: DOMRect) {

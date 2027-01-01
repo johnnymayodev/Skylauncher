@@ -13,7 +13,7 @@ use std::{
     thread,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, Runtime, State, UriSchemeContext, UriSchemeResponder,
     WebviewWindow,
@@ -23,6 +23,10 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::{
     catalog::{self, CatalogFigure},
+    companion::{
+        self, Companion, CompanionStatus, Request as CompanionRequest,
+        Response as CompanionResponse,
+    },
     covers::{self, OwnCovers},
     dolphin::{
         self, DolphinStatus, GameLauncher, Platform, RunningDolphin, RunningGame, SearchLocations,
@@ -252,9 +256,14 @@ pub fn start_portal(app: &AppHandle) {
     let watched = app.clone();
     thread::spawn(move || {
         watched.state::<PortalService>().watch(|state| {
+            watched.state::<Companion>().publish(&state);
             let _ = watched.emit("portal-changed", state);
         });
     });
+    // Phones show the figures too, and only hear of the portal's changes otherwise.
+    let watched = app.clone();
+    app.state::<KnownFigures>()
+        .watch(move || watched.state::<Companion>().announce("figures"));
     let app = app.clone();
     thread::spawn(move || {
         let wanted = config_dir(&app).is_ok_and(|dir| !Settings::load(&dir).portal_unplugged);
@@ -777,4 +786,160 @@ pub fn swap_figure(
 #[tauri::command(async)]
 pub fn remove_figure(portal: State<PortalService>, slot: usize) -> Result<(), String> {
     portal.remove(slot)
+}
+
+/// The companion app's address and QR code, or `None` while it's off.
+#[tauri::command]
+pub fn companion_status(companion: State<Companion>) -> Option<CompanionStatus> {
+    companion.status()
+}
+
+/// Lets phones on the network use the portal, from the page that the QR code leads to.
+/// Changes are sent as `companion-changed` events.
+#[tauri::command(async)]
+pub fn start_companion(app: AppHandle, companion: State<Companion>) -> Result<(), String> {
+    // For trying it without a network, or without Windows asking about its firewall.
+    let host = match std::env::var("SKYLAUNCHER_COMPANION_HOST") {
+        Ok(host) => host
+            .parse()
+            .map_err(|_| "SKYLAUNCHER_COMPANION_HOST isn't an address.")?,
+        Err(_) => companion::network_address()?,
+    };
+    let (serving, answering, counting) = (app.clone(), app.clone(), app.clone());
+    companion.start(
+        host,
+        move |path| companion_file(&serving, path),
+        move |request| companion_answer(&answering, request),
+        move |_| companion_changed(&counting),
+    )?;
+    companion_changed(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn stop_companion(app: AppHandle, companion: State<Companion>) {
+    companion.stop();
+    companion_changed(&app);
+}
+
+fn companion_changed(app: &AppHandle) {
+    let _ = app.emit("companion-changed", app.state::<Companion>().status());
+}
+
+/// What a phone sends to change the portal.
+#[derive(Deserialize)]
+struct CompanionChange {
+    slot: Option<usize>,
+    id: Option<String>,
+}
+
+/// The phone's page and what it's made of, from the same files as the app's window.
+fn companion_file(app: &AppHandle, path: &str) -> Option<CompanionResponse> {
+    let name = match path {
+        "/" => "companion.html",
+        path if path.starts_with("/assets/") => path,
+        _ => return None,
+    };
+    let file = app.asset_resolver().get(name.into())?;
+    // Everything but the page has a name that changes with what's in it.
+    Some(CompanionResponse::file(
+        &file.mime_type,
+        file.bytes,
+        path != "/",
+    ))
+}
+
+/// Which pictures a phone can ask for.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CompanionPictures {
+    /// The names of the pictures of whole figures, and of those with a 3D model too.
+    pictures: serde_json::Value,
+    models: serde_json::Value,
+    made_at: serde_json::Value,
+    /// The characters that the game has a portrait of.
+    portraits: Vec<u16>,
+}
+
+/// Answers a phone. It gets no more than the Portal screen does: figures by ID, never
+/// paths, and nothing about the PC.
+fn companion_answer(app: &AppHandle, request: &CompanionRequest) -> CompanionResponse {
+    let portal = app.state::<PortalService>();
+    let known = app.state::<KnownFigures>();
+    let change = || {
+        serde_json::from_slice::<CompanionChange>(&request.body)
+            .map_err(|_| String::from("That request can't be read."))
+    };
+    let result = match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/api/state") => Ok(()),
+        ("GET", "/api/figures") => {
+            return match figures_folder(app).map(|folder| known.look(folder)) {
+                Ok(FigureLibrary::Ready { figures, .. }) => CompanionResponse::json(&figures),
+                Ok(FigureLibrary::Unavailable { .. }) => CompanionResponse::json(&[(); 0]),
+                Err(error) => CompanionResponse::error(500, &error),
+            };
+        }
+        // The game whose portal to show, if a Skylanders game is running.
+        ("GET", "/api/game") => {
+            let game = match app.state::<GameLauncher>().running_game() {
+                Some(RunningGame::Skylanders(id)) => games::game(id).ok(),
+                _ => None,
+            };
+            return CompanionResponse::json(
+                &game.map(|(id, name)| serde_json::json!({ "id": id, "name": name })),
+            );
+        }
+        ("GET", "/api/pictures") => {
+            let mut made = figure_models(app.clone(), app.state())
+                .and_then(|status| serde_json::to_value(status).map_err(|error| error.to_string()))
+                .unwrap_or_default();
+            let mut portraits: Vec<u16> = figure_pictures(app.clone(), app.state())
+                .map(|pictures| pictures.into_keys().collect())
+                .unwrap_or_default();
+            portraits.sort_unstable();
+            return CompanionResponse::json(&CompanionPictures {
+                pictures: made["pictures"].take(),
+                models: made["models"].take(),
+                made_at: made["madeAt"].take(),
+                portraits,
+            });
+        }
+        ("POST", "/api/place") => change().and_then(|change| {
+            let id = change.id.ok_or("That request can't be read.")?;
+            portal.place(&known.path(&id)?)
+        }),
+        ("POST", "/api/swap") => change().and_then(|change| {
+            let (Some(slot), Some(id)) = (change.slot, change.id) else {
+                return Err("That request can't be read.".into());
+            };
+            portal.swap(slot, &known.path(&id)?)
+        }),
+        ("POST", "/api/remove") => change()
+            .and_then(|change| portal.remove(change.slot.ok_or("That request can't be read.")?)),
+        ("GET", path) => {
+            return companion_picture(app, path).unwrap_or_else(CompanionResponse::not_found);
+        }
+        _ => return CompanionResponse::not_found(),
+    };
+    match result {
+        Ok(()) => CompanionResponse::json(&portal.state()),
+        Err(error) => CompanionResponse::error(409, &error),
+    }
+}
+
+/// A picture or 3D model that the user has made, at `/made/<name>`, or a portrait from the
+/// game, at `/portrait/<character>`.
+fn companion_picture(app: &AppHandle, path: &str) -> Option<CompanionResponse> {
+    if let Some(name) = path.strip_prefix("/made/") {
+        let (file, kind) = models::made_file(&models_folder(app).ok()?, name)?;
+        let kind = match kind {
+            models::Kind::Picture => "image/png",
+            models::Kind::Model => "model/gltf-binary",
+        };
+        // Its address has the time it was made.
+        return Some(CompanionResponse::file(kind, fs::read(file).ok()?, true));
+    }
+    let character = path.strip_prefix("/portrait/")?.parse().ok()?;
+    let portrait = app.state::<FigurePictures>().portrait(character)?;
+    Some(CompanionResponse::file("image/png", portrait, false))
 }

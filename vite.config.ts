@@ -5,6 +5,10 @@ import { defineConfig } from "vite";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { tsconfigPaths: true },
+  build: {
+    // The app's window, and the companion app for phones.
+    rollupOptions: { input: ["index.html", "companion.html"] },
+  },
   // Keep Rust compiler output visible in `tauri dev`.
   clearScreen: false,
   server: {
