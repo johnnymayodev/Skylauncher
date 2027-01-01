@@ -14,7 +14,7 @@ import {
 } from "@/components/figure-drag";
 import { FigurePicture } from "@/components/figure-picture";
 import { CompanionDialog } from "@/components/companion-dialog";
-import { isOriginal, Portal } from "@/components/portal";
+import { Portal } from "@/components/portal";
 import { Portal3D } from "@/components/portal-3d";
 import { Button } from "@/components/ui/button";
 import type { Dolphin, RunningDolphin } from "@/lib/dolphin";
@@ -37,7 +37,6 @@ export function PortalScreen({
   pictures,
   dolphin,
   running,
-  playing,
   games,
   onChooseGames,
   locked,
@@ -46,8 +45,6 @@ export function PortalScreen({
   pictures: FigurePictures;
   dolphin: Dolphin;
   running: RunningDolphin | null;
-  /** The game whose portal to show. */
-  playing: string | null;
   games: PortalGames;
   onChooseGames: () => void;
   /** Whether Windows asks for permission each time the portal is plugged in. */
@@ -196,7 +193,7 @@ export function PortalScreen({
 
         {/* As big as fits, whichever of the width and the height runs out first. */}
         <div className="@container-size my-4 grid min-h-56 flex-1 place-items-center max-md:h-72 max-md:flex-none">
-          {isOriginal(playing) && !only2D ? (
+          {!only2D ? (
             <Portal3D
               ref={portalBox}
               lit={state.connection === "connected"}
@@ -217,7 +214,6 @@ export function PortalScreen({
               ref={(element) => {
                 portalBox.current = element;
               }}
-              game={playing}
               lit={state.connection === "connected"}
               color={state.light}
               className="w-[min(100cqw,100cqh*var(--portal-aspect),56rem)]"
@@ -225,7 +221,6 @@ export function PortalScreen({
               <Standing
                 figures={shown}
                 pictures={pictures}
-                fromAbove={isOriginal(playing)}
                 swappingSlot={swapping?.slot}
                 disabled={locksFigures}
                 searchBox={searchBox}
@@ -450,20 +445,11 @@ export function PortalScreen({
   );
 }
 
-/** Up to how many figures, and how wide the whole ones and the round ones are then. */
-const SIZES = [
-  { count: 1, whole: "w-[78%]", round: "w-[29%]" },
-  { count: 2, whole: "w-[48%]", round: "w-[29%]" },
-  { count: 3, whole: "w-[32%]", round: "w-[24%]" },
-  { count: 8, whole: "w-[23%]", round: "w-[20%]" },
-  { count: Infinity, whole: "w-[13%]", round: "w-[11%]" },
-];
-
 /**
- * The same for a portal that's seen from above, which has room for more rows. Most pictures
- * of whole figures have empty space at the top, so those go up a bit.
+ * Up to how many figures, and how wide the whole ones and the round ones are then. Most
+ * pictures of whole figures have empty space at the top, so those go up a bit.
  */
-const SIZES_FROM_ABOVE = [
+const SIZES = [
   { count: 1, whole: "-mt-[30%] w-[78%]", round: "w-[50%]" },
   { count: 2, whole: "-mt-[6%] w-[48%]", round: "w-[44%]" },
   { count: 4, whole: "-mt-[6%] w-[44%]", round: "w-[35%]" },
@@ -472,11 +458,10 @@ const SIZES_FROM_ABOVE = [
   { count: Infinity, whole: "-mt-[6%] w-[22%]", round: "w-[19%]" },
 ];
 
-/** The figures on the portal, in rows. They get smaller as it fills up. */
+/** The figures on the flat picture of the portal, in rows. They get smaller as it fills up. */
 export function Standing({
   figures,
   pictures,
-  fromAbove,
   swappingSlot,
   disabled,
   searchBox,
@@ -486,8 +471,6 @@ export function Standing({
 }: {
   figures: ShownFigure[];
   pictures: FigurePictures;
-  /** Whether the portal is seen from above, so they go all over it. */
-  fromAbove: boolean;
   /** The slot of the figure that's being swapped, which stays outlined. */
   swappingSlot: number | undefined;
   disabled: boolean;
@@ -496,16 +479,9 @@ export function Standing({
   onTakeOff: (slot: number) => void;
   onGrab: Grab;
 }) {
-  const size = (fromAbove ? SIZES_FROM_ABOVE : SIZES).find(
-    ({ count }) => figures.length <= count,
-  );
+  const size = SIZES.find(({ count }) => figures.length <= count);
   return (
-    <div
-      className={cn(
-        "flex size-full flex-wrap items-end justify-center gap-[1.5%] *:shrink-0",
-        fromAbove ? "content-center" : "content-end",
-      )}
-    >
+    <div className="flex size-full flex-wrap content-center items-end justify-center gap-[1.5%] *:shrink-0">
       <SpotFilter />
       {figures.map(({ isPreview, ...figure }) => {
         const { slot, id, name } = figure;
