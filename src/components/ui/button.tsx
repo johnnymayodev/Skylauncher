@@ -18,6 +18,8 @@ const buttonVariants = cva(
       size: {
         default: "h-10 px-4",
         sm: "h-8 px-3",
+        // As wide as its longest label, so that it stays in place when that changes.
+        lg: "h-12 min-w-40 px-5 text-base",
       },
     },
     defaultVariants: { variant: "default", size: "default" },

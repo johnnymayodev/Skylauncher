@@ -179,6 +179,30 @@ export function useSkylauncherPortal() {
   };
 }
 
+export type PlayPortal = ReturnType<typeof usePlayPortal>;
+
+/** Whether Play gets the portal ready too, or only starts the game. */
+export function usePlayPortal() {
+  /** `null` until the first answer. */
+  const [on, setOn] = useState<boolean | null>(null);
+  const { busy, error, run } = useCommands();
+
+  useEffect(() => {
+    void run(async () => setOn(await invoke<boolean>("play_uses_portal")));
+  }, [run]);
+
+  return {
+    on,
+    busy,
+    error,
+    set: (usesPortal: boolean) =>
+      run(async () => {
+        await invoke("set_play_uses_portal", { usesPortal });
+        setOn(usesPortal);
+      }),
+  };
+}
+
 export type PortalGames = ReturnType<typeof usePortalGames>;
 
 /**
