@@ -8,24 +8,24 @@ export function DolphinSetup({ dolphin }: { dolphin: Dolphin }) {
   const { status, pending, error, opened } = dolphin;
   const busy = pending !== null;
 
-  const accept = (
-    <Button onClick={dolphin.acceptDetected} disabled={busy}>
-      Use this copy
-    </Button>
-  );
-  const open = (
-    <Button variant="secondary" onClick={dolphin.open} disabled={busy}>
-      {pending === "open" ? "Opening Dolphin…" : "Open Dolphin"}
-    </Button>
-  );
-  const choose = (variant: "default" | "secondary", label = "Choose Dolphin") => (
-    <Button variant={variant} onClick={dolphin.choose} disabled={busy}>
-      {label}
-    </Button>
+  const useDetected = (
+    <>
+      <Button onClick={dolphin.acceptDetected} disabled={busy}>
+        Use this copy
+      </Button>
+      <Button variant="secondary" onClick={dolphin.choose} disabled={busy}>
+        Choose another
+      </Button>
+      <Button variant="secondary" onClick={dolphin.open} disabled={busy}>
+        {pending === "open" ? "Opening Dolphin…" : "Open Dolphin"}
+      </Button>
+    </>
   );
   const recover = (
     <>
-      {choose("default")}
+      <Button onClick={dolphin.choose} disabled={busy}>
+        Choose Dolphin
+      </Button>
       <Button variant="secondary" onClick={dolphin.getDolphin} disabled={busy}>
         Get Dolphin
       </Button>
@@ -55,13 +55,7 @@ export function DolphinSetup({ dolphin }: { dolphin: Dolphin }) {
           <FilePath path={status.path} />
         </>
       );
-      actions = (
-        <>
-          {accept}
-          {choose("secondary", "Choose another")}
-          {open}
-        </>
-      );
+      actions = useDetected;
       break;
     case "missing":
       title = "Dolphin has moved";
@@ -79,15 +73,7 @@ export function DolphinSetup({ dolphin }: { dolphin: Dolphin }) {
           )}
         </>
       );
-      actions = status.detected ? (
-        <>
-          {accept}
-          {choose("secondary", "Choose another")}
-          {open}
-        </>
-      ) : (
-        recover
-      );
+      actions = status.detected ? useDetected : recover;
       break;
     case "notFound":
       title = "Set up Dolphin";

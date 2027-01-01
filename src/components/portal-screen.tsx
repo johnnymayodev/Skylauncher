@@ -110,54 +110,38 @@ export function PortalScreen({
     }
   }
 
-  const importDirect = async () => {
+  const figureAction = async (work: () => Promise<void>) => {
     setFigureActionBusy(true);
     setFigureNotice(null);
     setFigureError(null);
     try {
+      await work();
+    } catch (cause) {
+      setFigureError(String(cause));
+    } finally {
+      setFigureActionBusy(false);
+    }
+  };
+  const importDirect = () =>
+    figureAction(async () => {
       const result = await figures.importFigures();
       if (!result) return;
       const summary = describeImport(result);
       setFigureNotice(summary.notice);
       setFigureError(summary.warning);
-    } catch (cause) {
-      setFigureError(String(cause));
-    } finally {
-      setFigureActionBusy(false);
-    }
-  };
-
-  const exportOne = async (id: string) => {
-    setFigureActionBusy(true);
-    setFigureNotice(null);
-    setFigureError(null);
-    try {
+    });
+  const exportOne = (id: string) =>
+    figureAction(async () => {
       const fileName = await figures.exportFigure(id);
       if (fileName) setFigureNotice(`Exported ${fileName}.`);
-    } catch (cause) {
-      setFigureError(String(cause));
-    } finally {
-      setFigureActionBusy(false);
-    }
-  };
-
-  const exportAll = async () => {
-    setFigureActionBusy(true);
-    setFigureNotice(null);
-    setFigureError(null);
-    try {
-      const result = await figures.exportAllFigures();
-      if (result) {
-        setFigureNotice(
-          `Exported ${result.exported} ${result.exported === 1 ? "figure" : "figures"}.`,
-        );
+    });
+  const exportAll = () =>
+    figureAction(async () => {
+      const exported = await figures.exportAllFigures();
+      if (exported !== null) {
+        setFigureNotice(`Exported ${exported} ${exported === 1 ? "figure" : "figures"}.`);
       }
-    } catch (cause) {
-      setFigureError(String(cause));
-    } finally {
-      setFigureActionBusy(false);
-    }
-  };
+    });
 
   return (
     <div className="grid gap-x-10 gap-y-10 md:h-full md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] md:grid-rows-[minmax(0,1fr)]">

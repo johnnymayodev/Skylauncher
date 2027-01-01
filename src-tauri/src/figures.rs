@@ -2,7 +2,6 @@
 
 use std::{
     collections::HashMap,
-    ffi::OsString,
     fs::{self, File, OpenOptions},
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Read, Write},
@@ -15,7 +14,7 @@ use serde::Serialize;
 use crate::{
     catalog, files, lock,
     models::{Base, picture_name},
-    portal::{CHARACTER_AT, FIGURE_SIZE, VERSION_AT},
+    portal::{CHARACTER_AT, FIGURE_SIZE, VERSION_AT, replace_file},
 };
 
 /// How many folders deep to look. Collections are often sorted by game and element.
@@ -123,12 +122,6 @@ pub struct ImportedFigures {
     pub skipped: Vec<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportedFigures {
-    pub exported: usize,
-}
-
 /// Remembers which file each ID from the last look stands for.
 #[derive(Default)]
 pub struct KnownFigures(Mutex<HashMap<String, PathBuf>>, OnceLock<Box<Report>>);
@@ -229,15 +222,11 @@ impl KnownFigures {
                 continue;
             }
             let Some(bytes) = read_figure_file(source) else {
-                let name = source
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "a file".into());
-                skipped.push(name);
+                let name = source.file_name().unwrap_or_default();
+                skipped.push(name.to_string_lossy().into_owned());
                 continue;
             };
-            let stem = sanitize_stem(&files::stem(source));
-            write_unique(folder, &stem, &bytes)?;
+            write_unique(folder, &files::stem(source), &bytes)?;
             added += 1;
         }
 
@@ -272,21 +261,19 @@ impl KnownFigures {
 pub fn export_file(source: &Path, destination: &Path) -> Result<String, String> {
     let bytes =
         fs::read(source).map_err(|error| format!("That figure couldn't be read: {error}"))?;
-    let name = destination
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| format!("{}.sky", files::stem(source)));
+    let name = destination.file_name().unwrap_or_default();
+    let name = name.to_string_lossy().into_owned();
     if same_path(source, destination) {
         return Ok(name);
     }
-    write_atomic(destination, &bytes)
+    replace_file(destination, &bytes)
         .map_err(|error| format!("The figure couldn't be exported: {error}"))?;
     Ok(name)
 }
 
 /// Copies every usable `.sky` file from `target` into `destination`, keeping subfolders
-/// and never overwriting existing files in `destination`.
-pub fn export_all(target: &FiguresFolder, destination: &Path) -> Result<ExportedFigures, String> {
+/// and never overwriting existing files in `destination`. Returns how many it copied.
+pub fn export_all(target: &FiguresFolder, destination: &Path) -> Result<usize, String> {
     let source_folder = target.path();
     let mut paths = Vec::new();
     if let Err(error) = files::find(source_folder, MAX_DEPTH, &["sky"], &mut paths) {
@@ -320,8 +307,7 @@ pub fn export_all(target: &FiguresFolder, destination: &Path) -> Result<Exported
         let dest_dir = destination.join(relative_parent);
         fs::create_dir_all(&dest_dir)
             .map_err(|error| format!("The figures couldn't be exported: {error}"))?;
-        let stem = sanitize_stem(&files::stem(&path));
-        write_unique(&dest_dir, &stem, &bytes)
+        write_unique(&dest_dir, &files::stem(&path), &bytes)
             .map_err(|error| error.replace("saved", "exported"))?;
         exported += 1;
     }
@@ -329,7 +315,7 @@ pub fn export_all(target: &FiguresFolder, destination: &Path) -> Result<Exported
     if exported == 0 {
         return Err("There are no figures to export.".into());
     }
-    Ok(ExportedFigures { exported })
+    Ok(exported)
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -339,25 +325,6 @@ fn same_path(a: &Path, b: &Path) -> bool {
     )
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut temporary = OsString::from(path);
-    temporary.push(".tmp");
-    let result = (|| {
-        let mut file = File::create(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
-}
-
 pub fn figure_id(path: &Path) -> String {
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
@@ -365,10 +332,6 @@ pub fn figure_id(path: &Path) -> String {
 }
 
 fn read_figure_file(path: &Path) -> Option<Vec<u8>> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() != FIGURE_SIZE as u64 {
-        return None;
-    }
     let bytes = fs::read(path).ok()?;
     (bytes.len() == FIGURE_SIZE).then_some(bytes)
 }
@@ -413,35 +376,6 @@ fn write_unique(folder: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf, Stri
         }
     }
     Err("Too many figures with that name already exist.".into())
-}
-
-fn sanitize_stem(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|ch| {
-            if matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control()
-            {
-                ' '
-            } else {
-                ch
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim().trim_end_matches('.').trim();
-    if trimmed.is_empty() || is_windows_reserved(trimmed) {
-        "Figure".into()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-fn is_windows_reserved(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || matches!(
-            upper.as_bytes(),
-            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
-        )
 }
 
 /// The character and its version. Reads only the start of the file, because a collection
@@ -688,7 +622,7 @@ mod tests {
         fs::write(collection.join("Broken.sky"), "too short").unwrap();
 
         // Single export copies bytes and tolerates exporting onto itself.
-        let single = dir.path().join("backup").join("My Spyro.sky");
+        let single = dir.path().join("My Spyro.sky");
         assert_eq!(export_file(&spyro, &single), Ok("My Spyro.sky".into()));
         assert_eq!(fs::read(&single).unwrap(), fs::read(&spyro).unwrap());
         assert_eq!(export_file(&spyro, &spyro), Ok("Spyro.sky".into()));
@@ -706,7 +640,7 @@ mod tests {
         fs::write(dest.join("Spyro.sky"), "keep existing").unwrap();
 
         let result = export_all(&target, &dest).unwrap();
-        assert_eq!(result, ExportedFigures { exported: 2 });
+        assert_eq!(result, 2);
         assert_eq!(fs::read(dest.join("Spyro.sky")).unwrap(), b"keep existing");
         assert_eq!(
             fs::read(dest.join("Spyro 2.sky")).unwrap(),

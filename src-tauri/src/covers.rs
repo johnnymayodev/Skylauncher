@@ -10,7 +10,7 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 use crate::{
-    games::{GAMES, known_game},
+    games::{GAMES, game},
     lock,
 };
 
@@ -38,7 +38,7 @@ impl OwnCovers {
 
     /// Copies the user's picture, so that it doesn't matter what happens to the original.
     pub fn choose(&self, id: &str, path: &Path) -> Result<String, String> {
-        let id = known_game(id)?;
+        let id = game(id)?.0;
         let bytes = read(path)?;
         let picture = picture(&bytes)?;
         save(&self.0.join(id), &bytes)
@@ -48,7 +48,7 @@ impl OwnCovers {
 
     /// Goes back to the cover in the app.
     pub fn reset(&self, id: &str) -> Result<(), String> {
-        match fs::remove_file(self.0.join(known_game(id)?)) {
+        match fs::remove_file(self.0.join(game(id)?.0)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 Err(format!("Your cover couldn't be removed: {error}"))
             }
