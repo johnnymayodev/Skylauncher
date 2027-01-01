@@ -1,10 +1,6 @@
 import type { CSSProperties, ReactNode, Ref } from "react";
-import original from "@/assets/portals/original.webp";
-import originalLight from "@/assets/portals/original-light.webp";
+import type { PortalDesign } from "@/components/portal-design";
 import { cn } from "@/lib/utils";
-
-/** The picture's width divided by its height. */
-const ASPECT = 1000 / 937;
 
 /**
  * A flat picture of the portal, for when the PC or phone can't show the 3D one. It's made
@@ -12,34 +8,36 @@ const ASPECT = 1000 / 937;
  * same. `children` stand on top of it.
  */
 export function Portal({
+  design,
   lit,
   color,
   className,
   ref,
   children,
 }: {
+  design: PortalDesign;
   lit: boolean;
   /** The light's color, if a game has set one. */
   color?: [red: number, green: number, blue: number] | null;
-  /** Can use `--portal-aspect`, which is `ASPECT`. */
+  /** Can use `--portal-aspect`, which is the design's `aspect`. */
   className?: string;
   ref?: Ref<HTMLDivElement>;
   children?: ReactNode;
 }) {
-  const shape = `url("${originalLight}")`;
+  const shape = `url("${design.light}")`;
   return (
     <div
       ref={ref}
       className={cn("relative aspect-(--portal-aspect)", className)}
       style={
         {
-          "--portal-aspect": ASPECT,
+          "--portal-aspect": design.aspect,
           ...(color && { "--portal-light": glow(color) }),
         } as CSSProperties
       }
     >
       <img
-        src={original}
+        src={design.picture}
         alt=""
         draggable={false}
         className="absolute inset-0 size-full"
@@ -52,12 +50,12 @@ export function Portal({
         )}
         style={{
           maskImage: shape,
-          backgroundImage: `${shape}, radial-gradient(ellipse 44% 34% at 50% 36%, color-mix(in oklab, var(--portal-light), white 60%), var(--portal-light))`,
+          backgroundImage: `${shape}, radial-gradient(${design.lamp ?? "circle"}, color-mix(in oklab, var(--portal-light), white ${design.lamp ? 60 : 0}%), var(--portal-light))`,
         }}
       />
       {/* It's seen from above, so figures are spread over the whole surface. */}
       {children && (
-        <div className="absolute inset-x-[12%] top-[10%] bottom-[22%]">{children}</div>
+        <div className={cn("absolute", design.stand)}>{children}</div>
       )}
     </div>
   );

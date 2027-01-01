@@ -20,6 +20,9 @@ const ELEMENTS: { id: Element; label: string }[] = [
   { id: "tech", label: "Tech" },
   { id: "life", label: "Life" },
   { id: "undead", label: "Undead" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+  { id: "kaos", label: "Kaos" },
 ];
 
 const ELEMENT_LABELS = Object.fromEntries(ELEMENTS.map(({ id, label }) => [id, label])) as Record<
@@ -51,7 +54,7 @@ export function describeImport({ added, alreadyHere, skipped }: ImportedFigures)
   return { notice, warning };
 }
 
-/** Lets the user create Spyro's Adventure figures from the catalog or import `.sky` files. */
+/** Lets the user create figures and traps from the catalog or import `.sky` files. */
 export function AddFigures({
   open,
   onOpenChange,
@@ -69,7 +72,7 @@ export function AddFigures({
   /** Number of usable figures already in the collection, by picture/model name. */
   owned: Map<string, number>;
   pictures: FigurePictures;
-  onCreate: (character: number) => Promise<CreatedFigure>;
+  onCreate: (model: string) => Promise<CreatedFigure>;
   onImport: () => Promise<ImportedFigures | null>;
 }) {
   const [search, setSearch] = useState("");
@@ -97,11 +100,11 @@ export function AddFigures({
     });
   };
 
-  const add = async (character: number) => {
+  const add = async (model: string) => {
     setBusy(true);
     setError(null);
     try {
-      const created = await onCreate(character);
+      const created = await onCreate(model);
       setNotice(`Added ${created.name}.`);
     } catch (cause) {
       setError(String(cause));
@@ -145,7 +148,8 @@ export function AddFigures({
                 Add figures
               </Dialog.Title>
               <Dialog.Description className="mt-1 text-sm text-muted-foreground">
-                Add Spyro's Adventure figures to your collection, or import .sky files.
+                Add Spyro's Adventure figures and Trap Team traps to your collection, or import
+                .sky files.
               </Dialog.Description>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -168,7 +172,7 @@ export function AddFigures({
               placeholder="Search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              className="h-9 min-w-0 flex-[1_1_12rem] rounded-md border bg-transparent px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring"
+              className="h-9 w-full rounded-md border bg-transparent px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring"
             />
             {ELEMENTS.map(({ id, label }) => (
               <Button
@@ -197,7 +201,7 @@ export function AddFigures({
                 const picture = pictures(figure);
                 if (count > 0) {
                   return (
-                    <li key={figure.character} className="min-w-0">
+                    <li key={figure.model} className="min-w-0">
                       <div className="flex h-full w-full flex-col items-center justify-start rounded-md p-2 text-center select-none">
                         <FigurePicture
                           name={figure.name}
@@ -216,7 +220,7 @@ export function AddFigures({
                           size="sm"
                           aria-label={`Add another ${figure.name}`}
                           disabled={busy}
-                          onClick={() => void add(figure.character)}
+                          onClick={() => void add(figure.model)}
                           className="mt-1 h-7 px-2 text-xs"
                         >
                           Add another
@@ -226,12 +230,12 @@ export function AddFigures({
                   );
                 }
                 return (
-                  <li key={figure.character} className="min-w-0">
+                  <li key={figure.model} className="min-w-0">
                     <ButtonPrimitive
                       focusableWhenDisabled
                       aria-label={`Add ${figure.name}`}
                       disabled={busy}
-                      onClick={() => void add(figure.character)}
+                      onClick={() => void add(figure.model)}
                       className="group flex h-full w-full flex-col items-center justify-start rounded-md p-2 text-center outline-none select-none hover:not-aria-disabled:bg-muted focus-visible:ring-3 focus-visible:ring-ring"
                     >
                       <FigurePicture

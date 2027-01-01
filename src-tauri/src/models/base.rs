@@ -22,6 +22,10 @@ pub enum Element {
     Tech,
     Life,
     Undead,
+    Light,
+    Dark,
+    /// Only his traps have this.
+    Kaos,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -94,7 +98,7 @@ mod tests {
     #[test]
     fn every_character_of_spyros_adventure_has_one_and_others_do_not() {
         assert!((0..=32).all(|character| Base::of_figure(character, 0).is_some()));
-        for character in [33, 104, 505, 1010, 3220] {
+        for character in [33, 104, 211, 505, 1010, 3220] {
             assert_eq!(Base::of_figure(character, 0), None);
         }
     }

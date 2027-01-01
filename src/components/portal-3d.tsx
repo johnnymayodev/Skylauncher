@@ -10,11 +10,11 @@ import {
   type Ref,
   type RefObject,
 } from "react";
-import spyrosAdventure from "@/assets/portals/spyros-adventure.glb?url";
 import { SwapOrRemove } from "@/components/figure-button";
 import { CLICK, type Bounded, type Grab, type ShownFigure } from "@/components/figure-drag";
 import { initials } from "@/components/figure-picture";
-import type { FigureBase, FigurePictures, Picture } from "@/lib/portal";
+import type { PortalDesign } from "@/components/portal-design";
+import { isTrap, type FigureBase, type FigurePictures, type Picture } from "@/lib/portal";
 import { PortalScene } from "@/lib/portal-scene";
 import { cn } from "@/lib/utils";
 
@@ -36,12 +36,13 @@ const PLASTIC: Record<FigureBase["plastic"], number[]> = {
 const PICTURE = 512;
 
 /**
- * The portal from Spyro's Adventure in 3D, with the figures on it. Users can turn it, click a
+ * The portal in 3D, with the figures on it. Users can turn it, click a
  * figure to swap or remove it, and drag figures off it. The keyboard's way to do that is the
  * list of figures.
  * `onFail` is called when this PC can't show it.
  */
 export function Portal3D({
+  design,
   lit,
   color,
   figures,
@@ -56,6 +57,7 @@ export function Portal3D({
   className,
   ref,
 }: {
+  design: PortalDesign;
   lit: boolean;
   /** The light's color, if a game has set one. */
   color: [red: number, green: number, blue: number] | null;
@@ -95,10 +97,10 @@ export function Portal3D({
       onFail();
       return;
     }
-    void scene.load(spyrosAdventure);
+    void scene.load(design.model, design.trapSlot);
     setScene(scene);
     return () => scene.close();
-  }, [onFail]);
+  }, [design, onFail]);
 
   useImperativeHandle(
     ref,
@@ -134,6 +136,7 @@ export function Portal3D({
         color: PLASTIC[figure.base.plastic],
       },
       picture: () => flat(figure.name, picture),
+      isTrap: isTrap(figure.character),
       isPreview,
       placed,
     };

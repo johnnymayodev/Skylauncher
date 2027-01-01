@@ -95,6 +95,7 @@ export function App() {
               pictures={pictures}
               dolphin={dolphin}
               running={running}
+              playing={lastGame ?? games.list?.find((game) => game.usesPortal)?.id ?? null}
               games={games}
               onChooseGames={() => {
                 setChoosingGames(true);

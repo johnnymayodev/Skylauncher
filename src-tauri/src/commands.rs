@@ -480,14 +480,15 @@ pub fn figure_catalog() -> Vec<CatalogFigure> {
     catalog::all()
 }
 
-/// Creates a new figure from the built-in catalog in the user's figures folder.
+/// Creates a new figure from the built-in catalog in the user's figures folder. `model` is
+/// the name of its picture.
 #[tauri::command(async)]
 pub fn create_figure(
     app: AppHandle,
     known: State<KnownFigures>,
-    character: u16,
+    model: String,
 ) -> Result<CreatedFigure, String> {
-    known.create(figures_folder(&app)?, character)
+    known.create(figures_folder(&app)?, &model)
 }
 
 /// Lets the user pick `.sky` files to copy into their figures folder. Returns `None` if

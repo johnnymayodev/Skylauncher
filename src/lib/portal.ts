@@ -31,7 +31,15 @@ export type Element =
   | "magic"
   | "tech"
   | "life"
-  | "undead";
+  | "undead"
+  | "light"
+  | "dark"
+  | "kaos";
+
+/** Whether it's one of Trap Team's traps, from the number that games know it by. */
+export function isTrap(character: number | null) {
+  return character !== null && character >= 210 && character <= 220;
+}
 
 /** Mirrors `Base` in src-tauri/src/models/base.rs. */
 export type FigureBase = {
@@ -309,7 +317,7 @@ export function useFigurePictures(models: FigureModels, dolphinPath: string | nu
   return ({ character, model }: Pick<FigureFile, "character" | "model">): Picture => {
     if (status === null && error === null) return null;
     // A version that has no picture of its own looks like the usual one here.
-    const name = [model, model?.split("-")[0]].find(
+    const name = [model, model?.replace(/-(special|legendary)$/, "")].find(
       (name) => name != null && status?.pictures.includes(name),
     );
     if (status && name) {
@@ -388,8 +396,9 @@ export function useFigureLibrary() {
       run(async () => {
         setLibrary(await invoke<FigureLibrary>("reset_figures_folder"));
       }),
-    createFigure: async (character: number) => {
-      const created = await invoke<CreatedFigure>("create_figure", { character });
+    /** `model` is the one that it has in the catalog. */
+    createFigure: async (model: string) => {
+      const created = await invoke<CreatedFigure>("create_figure", { model });
       setLibrary(created.library);
       return created;
     },

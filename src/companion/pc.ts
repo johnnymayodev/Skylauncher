@@ -96,12 +96,17 @@ export function usePhonePortal() {
 /** A Skylanders game, by its ID as in src-tauri/src/games.rs. */
 type RunningGame = { id: string; name: string };
 
-/** The game that's running on the PC, looked up again when `inGame` changes. */
+/**
+ * The game that's running on the PC, looked up again when `inGame` changes. `undefined` until
+ * the first answer.
+ */
 export function useRunningGame(inGame: boolean | undefined) {
-  const [game, setGame] = useState<RunningGame | null>(null);
+  const [game, setGame] = useState<RunningGame | null>();
   const look = useCallback(() => {
     // The portal's state says whether it's in use, so the name can be missing.
-    ask<RunningGame | null>("/api/game").then(setGame, () => {});
+    ask<RunningGame | null>("/api/game").then(setGame, () =>
+      setGame((known) => known ?? null),
+    );
   }, []);
   useLook(look);
   useEffect(look, [look, inGame]);
@@ -149,7 +154,7 @@ export function usePhonePictures(): FigurePictures {
   return ({ character, model }) => {
     if (!known) return failed ? undefined : null;
     // A version that has no picture of its own looks like the usual one here.
-    const name = [model, model?.split("-")[0]].find(
+    const name = [model, model?.replace(/-(special|legendary)$/, "")].find(
       (name) => name != null && known.pictures.includes(name),
     );
     if (name) {

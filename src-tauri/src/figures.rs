@@ -200,8 +200,8 @@ impl KnownFigures {
     }
 
     /// Creates a new figure from the built-in catalog in `target`.
-    pub fn create(&self, target: FiguresFolder, character: u16) -> Result<CreatedFigure, String> {
-        let entry = catalog::find(character).ok_or("That Skylander isn't recognized.")?;
+    pub fn create(&self, target: FiguresFolder, model: &str) -> Result<CreatedFigure, String> {
+        let entry = catalog::find(model).ok_or("That Skylander isn't recognized.")?;
         let folder = target.ensure()?;
         let data = catalog::new_figure(entry);
         let path = write_unique(folder, entry.name, &data)?;
@@ -565,13 +565,13 @@ mod tests {
         let folder = dir.path().join("collection");
 
         let first = known
-            .create(FiguresFolder::Default(folder.clone()), 16)
+            .create(FiguresFolder::Default(folder.clone()), "16")
             .unwrap();
         assert_eq!(first.name, "Spyro");
         assert!(folder.join("Spyro.sky").is_file());
 
         let second = known
-            .create(FiguresFolder::Default(folder.clone()), 16)
+            .create(FiguresFolder::Default(folder.clone()), "16")
             .unwrap();
         assert_eq!(second.name, "Spyro 2");
         assert_ne!(first.id, second.id);
@@ -594,13 +594,16 @@ mod tests {
         let known = KnownFigures::default();
         assert!(
             known
-                .create(FiguresFolder::Default(dir.path().join("collection")), 9999)
+                .create(
+                    FiguresFolder::Default(dir.path().join("collection")),
+                    "9999"
+                )
                 .is_err()
         );
         let missing = dir.path().join("gone");
         assert!(
             known
-                .create(FiguresFolder::Custom(missing.clone()), 16)
+                .create(FiguresFolder::Custom(missing.clone()), "16")
                 .is_err()
         );
         assert!(!missing.exists());
@@ -615,7 +618,7 @@ mod tests {
 
         let known = KnownFigures::default();
         let existing = known
-            .create(FiguresFolder::Default(collection.clone()), 16)
+            .create(FiguresFolder::Default(collection.clone()), "16")
             .unwrap();
         let existing_bytes = fs::read(collection.join("Spyro.sky")).unwrap();
 
@@ -654,10 +657,10 @@ mod tests {
         let collection = dir.path().join("collection");
         let known = KnownFigures::default();
         let spyro = known
-            .create(FiguresFolder::Default(collection.clone()), 16)
+            .create(FiguresFolder::Default(collection.clone()), "16")
             .unwrap();
         let gill = known
-            .create(FiguresFolder::Default(collection.clone()), 14)
+            .create(FiguresFolder::Default(collection.clone()), "14")
             .unwrap();
         let spyro_path = known.path(&spyro.id).unwrap();
 

@@ -1,5 +1,5 @@
-//! Built-in catalog of Skylanders: Spyro's Adventure figures, and creating new `.sky` files
-//! for them.
+//! Built-in catalog of the figures of Skylanders: Spyro's Adventure and the traps of Trap
+//! Team, and creating new `.sky` files for them.
 
 use std::{
     collections::hash_map::RandomState,
@@ -31,7 +31,7 @@ pub struct Entry {
 }
 
 /// What the frontend needs to show each catalog entry.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogFigure {
     pub character: u16,
@@ -266,25 +266,103 @@ pub const SPYROS_ADVENTURE: &[Entry] = &[
     },
 ];
 
-pub fn all() -> Vec<CatalogFigure> {
-    let mut figures: Vec<_> = SPYROS_ADVENTURE
-        .iter()
-        .map(|entry| CatalogFigure {
-            character: entry.character,
-            name: entry.name,
-            element: entry.element,
-            model: picture_name(entry.character, entry.version),
-        })
-        .collect();
-    figures.sort_by_cached_key(|figure| figure.name.to_lowercase());
-    figures
+/// The traps of Trap Team, which go into the slot of its portal.
+pub const TRAPS: &[Entry] = &[
+    trap(210, 0x3002, "Magic Log Holder Trap", Element::Magic),
+    trap(210, 0x3008, "Magic Skull Trap", Element::Magic),
+    trap(210, 0x300B, "Magic Axe Trap", Element::Magic),
+    trap(210, 0x300E, "Magic Hourglass Trap", Element::Magic),
+    trap(210, 0x3012, "Magic Totem Trap", Element::Magic),
+    trap(210, 0x3015, "Magic Rocket Trap", Element::Magic),
+    trap(211, 0x3001, "Water Tiki Trap", Element::Water),
+    trap(211, 0x3002, "Water Log Holder Trap", Element::Water),
+    trap(211, 0x3006, "Water Jughead Trap", Element::Water),
+    trap(211, 0x3007, "Water Angel Trap", Element::Water),
+    trap(211, 0x300B, "Water Axe Trap", Element::Water),
+    trap(211, 0x3016, "Water Flying Helmet Trap", Element::Water),
+    trap(211, 0x3406, "Legendary Water Jughead Trap", Element::Water),
+    trap(212, 0x3003, "Air Toucan Trap", Element::Air),
+    trap(212, 0x3006, "Air Jughead Trap", Element::Air),
+    trap(212, 0x300E, "Air Hourglass Trap", Element::Air),
+    trap(212, 0x3010, "Air Snake Trap", Element::Air),
+    trap(212, 0x3011, "Air Screamer Trap", Element::Air),
+    trap(212, 0x3018, "Air Sword Trap", Element::Air),
+    trap(213, 0x3004, "Undead Orb Trap", Element::Undead),
+    trap(213, 0x3008, "Undead Skull Trap", Element::Undead),
+    trap(213, 0x300B, "Undead Axe Trap", Element::Undead),
+    trap(213, 0x300C, "Undead Hand Trap", Element::Undead),
+    trap(213, 0x3010, "Undead Snake Trap", Element::Undead),
+    trap(213, 0x3017, "Undead Captain's Hat Trap", Element::Undead),
+    trap(213, 0x3404, "Legendary Undead Orb Trap", Element::Undead),
+    trap(213, 0x3408, "Legendary Undead Skull Trap", Element::Undead),
+    trap(214, 0x3001, "Tech Tiki Trap", Element::Tech),
+    trap(214, 0x3007, "Tech Angel Trap", Element::Tech),
+    trap(214, 0x3009, "Tech Scepter Trap", Element::Tech),
+    trap(214, 0x300C, "Tech Hand Trap", Element::Tech),
+    trap(214, 0x3016, "Tech Flying Helmet Trap", Element::Tech),
+    trap(214, 0x301A, "Tech Handstand Trap", Element::Tech),
+    trap(215, 0x3005, "Fire Torch Trap", Element::Fire),
+    trap(215, 0x3009, "Fire Scepter Trap", Element::Fire),
+    trap(215, 0x3011, "Fire Screamer Trap", Element::Fire),
+    trap(215, 0x3012, "Fire Totem Trap", Element::Fire),
+    trap(215, 0x3017, "Fire Captain's Hat Trap", Element::Fire),
+    trap(215, 0x301B, "Fire Yawn Trap", Element::Fire),
+    trap(216, 0x3003, "Earth Toucan Trap", Element::Earth),
+    trap(216, 0x3004, "Earth Orb Trap", Element::Earth),
+    trap(216, 0x300A, "Earth Hammer Trap", Element::Earth),
+    trap(216, 0x300E, "Earth Hourglass Trap", Element::Earth),
+    trap(216, 0x3012, "Earth Totem Trap", Element::Earth),
+    trap(216, 0x301A, "Earth Handstand Trap", Element::Earth),
+    trap(217, 0x3003, "Life Toucan Trap", Element::Life),
+    trap(217, 0x3005, "Life Torch Trap", Element::Life),
+    trap(217, 0x300A, "Life Hammer Trap", Element::Life),
+    trap(217, 0x3010, "Life Snake Trap", Element::Life),
+    trap(217, 0x3018, "Life Sword Trap", Element::Life),
+    trap(217, 0x301B, "Life Yawn Trap", Element::Life),
+    trap(218, 0x3014, "Dark Spider Trap", Element::Dark),
+    trap(218, 0x3018, "Dark Sword Trap", Element::Dark),
+    trap(218, 0x301A, "Dark Handstand Trap", Element::Dark),
+    trap(219, 0x300F, "Light Owl Trap", Element::Light),
+    trap(219, 0x3015, "Light Rocket Trap", Element::Light),
+    trap(219, 0x301B, "Light Yawn Trap", Element::Light),
+    trap(220, 0x301E, "Kaos Trap", Element::Kaos),
+    trap(220, 0x351F, "Ultimate Kaos Trap", Element::Kaos),
+];
+
+const fn trap(character: u16, version: u16, name: &'static str, element: Element) -> Entry {
+    Entry {
+        character,
+        version,
+        name,
+        element,
+    }
 }
 
-pub fn find(character: u16) -> Option<Entry> {
+/// The figures come first, and then the traps.
+pub fn all() -> Vec<CatalogFigure> {
+    let sorted = |entries: &'static [Entry]| {
+        let mut figures: Vec<_> = entries
+            .iter()
+            .map(|entry| CatalogFigure {
+                character: entry.character,
+                name: entry.name,
+                element: entry.element,
+                model: picture_name(entry.character, entry.version),
+            })
+            .collect();
+        figures.sort_by_cached_key(|figure| figure.name.to_lowercase());
+        figures
+    };
+    [sorted(SPYROS_ADVENTURE), sorted(TRAPS)].concat()
+}
+
+/// By the name of its picture, because several traps are the same character.
+pub fn find(model: &str) -> Option<Entry> {
     SPYROS_ADVENTURE
         .iter()
+        .chain(TRAPS)
         .copied()
-        .find(|entry| entry.character == character)
+        .find(|entry| picture_name(entry.character, entry.version) == model)
 }
 
 /// Builds a fresh, unplayed `.sky` figure with a random UID.
@@ -387,8 +465,6 @@ mod tests {
         assert_eq!(ids.len(), SPYROS_ADVENTURE.len());
         let names: HashSet<&str> = SPYROS_ADVENTURE.iter().map(|e| e.name).collect();
         assert_eq!(names.len(), SPYROS_ADVENTURE.len());
-        let models: HashSet<String> = all().into_iter().map(|f| f.model).collect();
-        assert_eq!(models.len(), SPYROS_ADVENTURE.len());
 
         for entry in SPYROS_ADVENTURE {
             let base = Base::of_figure(entry.character, entry.version)
@@ -396,6 +472,45 @@ mod tests {
             assert_eq!(base.element(), entry.element, "{}", entry.name);
         }
         assert_eq!(ids, pictures::CHARACTERS.into_iter().collect());
+    }
+
+    #[test]
+    fn traps_come_after_the_figures_and_every_one_can_be_found() {
+        assert_eq!(TRAPS.len(), 59);
+        let all = all();
+        assert_eq!(all.len(), SPYROS_ADVENTURE.len() + TRAPS.len());
+        assert_eq!(all[0].name, "Bash");
+        assert_eq!(all[SPYROS_ADVENTURE.len()].name, "Air Hourglass Trap");
+        let names: HashSet<_> = all.iter().map(|it| it.name).collect();
+        assert_eq!(names.len(), all.len());
+        for figure in all {
+            let entry = find(&figure.model).unwrap();
+            assert_eq!(entry.name, figure.name);
+            assert_eq!(entry.character, figure.character);
+        }
+        assert_eq!(find("211-6-legendary").unwrap().version, 0x3406);
+        assert_eq!(find("211"), None);
+    }
+
+    #[test]
+    fn a_trap_has_the_element_of_its_number() {
+        for entry in TRAPS {
+            let element = match entry.character {
+                210 => Element::Magic,
+                211 => Element::Water,
+                212 => Element::Air,
+                213 => Element::Undead,
+                214 => Element::Tech,
+                215 => Element::Fire,
+                216 => Element::Earth,
+                217 => Element::Life,
+                218 => Element::Dark,
+                219 => Element::Light,
+                _ => Element::Kaos,
+            };
+            assert_eq!(entry.element, element, "{}", entry.name);
+            assert!(Base::of_figure(entry.character, entry.version).is_none());
+        }
     }
 
     #[test]

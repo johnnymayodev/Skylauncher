@@ -138,13 +138,17 @@ impl Canvas {
                     continue;
                 }
                 let facing = std::array::from_fn(|at| mix(|corner, at| corner.facing[at], at));
-                let light = light(facing);
                 self.depth[at] = depth;
-                self.colors[at] = Some([
-                    red * part.tint[0] * light,
-                    green * part.tint[1] * light,
-                    blue * part.tint[2] * light,
-                ]);
+                self.colors[at] = Some(if part.opacity < 1.0 {
+                    crystal(part.tint, facing)
+                } else {
+                    let light = light(facing);
+                    [
+                        red * part.tint[0] * light,
+                        green * part.tint[1] * light,
+                        blue * part.tint[2] * light,
+                    ]
+                });
             }
         }
     }
@@ -179,16 +183,46 @@ impl Canvas {
     }
 }
 
-/// How bright a surface is. The light comes from the upper left, and edges shine a bit.
-fn light(facing: Point) -> f32 {
-    let mut facing = normal(facing);
-    // The inside of a cape or a hat.
+/// Where the light comes from: the upper left.
+const SUN: Point = [-0.45, 0.8, 0.65];
+
+/// To the eye, also for the inside of a cape or a hat.
+fn to_eye(facing: Point) -> Point {
+    let facing = normal(facing);
     if facing[2] < 0.0 {
-        facing = facing.map(|it| -it);
+        facing.map(|it| -it)
+    } else {
+        facing
     }
-    let from_light = dot(facing, normal([-0.45, 0.8, 0.65])).max(0.0);
+}
+
+/// How bright a surface is. Edges shine a bit.
+fn light(facing: Point) -> f32 {
+    let facing = to_eye(facing);
+    let from_light = dot(facing, normal(SUN)).max(0.0);
     let edge = (1.0 - facing[2]).powi(3);
     (0.6 + 0.6 * from_light + 0.25 * edge) * 1.1
+}
+
+/// What the crystal of a trap looks like, as in `src/lib/portal-scene.ts`: light that comes
+/// in at the upper left comes out at the other side. Its texture is only gray.
+fn crystal(color: [f32; 3], facing: Point) -> [f32; 3] {
+    let facing = to_eye(facing);
+    let sun = normal(SUN);
+    let from_light = dot(facing, sun).max(0.0);
+    let leaving = dot(facing, normal([0.5, -0.55, 0.5])).max(0.0);
+    let edge = (1.0 - facing[2]).powi(2);
+    let gleam = dot(facing, normal([sun[0], sun[1], sun[2] + 1.0]))
+        .max(0.0)
+        .powi(70);
+    let most = color.into_iter().fold(0.01, f32::max);
+    color.map(|part| {
+        let deep = part * (part / most * 0.55 + 0.45);
+        let pale = part * 0.65 + 0.35;
+        deep * (0.42 + 0.62 * from_light + 0.9 * leaving * leaving)
+            + pale * edge * 0.4
+            + gleam * 0.8
+    })
 }
 
 #[cfg(test)]
@@ -214,6 +248,7 @@ mod tests {
             triangles: vec![[0, 1, 2], [0, 3, 2]],
             texture: Texture::new(&part.repeat(4), 8, 8).unwrap(),
             tint,
+            opacity: 1.0,
         }
     }
 
@@ -236,6 +271,24 @@ mod tests {
         assert!(red == 0 && green > 100 && blue > green && opacity == 255);
         // The smaller square is closer, so from above it sticks out at the bottom.
         assert_eq!(pixel(2, picture.height - 1)[3], 0);
+    }
+
+    #[test]
+    fn crystal_has_its_own_color_and_shines_toward_the_light() {
+        let glass = Part {
+            opacity: 0.5,
+            ..square(0x0000, 1.0, 0.0, [0.1, 0.2, 0.9])
+        };
+        let picture = draw(&[glass]).unwrap();
+        let at = (picture.height / 2 * picture.width + picture.width / 2) * 4;
+        let [red, green, blue, opacity] = picture.pixels[at..at + 4] else {
+            panic!("a pixel has four parts");
+        };
+        assert!(red < green && green < blue && blue > 120 && opacity == 255);
+
+        let sun = normal(SUN);
+        let shine = crystal([0.1, 0.2, 0.9], [sun[0], sun[1], sun[2] + 1.0]);
+        assert!(shine.iter().all(|part| *part > 0.8), "{shine:?}");
     }
 
     #[test]

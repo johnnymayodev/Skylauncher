@@ -8,12 +8,16 @@ export type Shape = {
   colors: Uint8Array<ArrayBuffer> | null;
   triangles: Uint16Array<ArrayBuffer> | Uint32Array<ArrayBuffer>;
   color: number[];
+  /** Less than one if the whole shape is clear. */
+  opacity: number;
   texture: ImageBitmap | null;
   /** How much each place glows, if only some do. */
   glow: ImageBitmap | null;
   glows: boolean;
   /** Anything less opaque than this is a hole. */
   cutoff: number;
+  /** Whether you can see through it, as much as its texture says. */
+  isClear: boolean;
 };
 
 type TextureUse = { index: number };
@@ -98,10 +102,12 @@ export async function loadModel(url: string): Promise<Shape[]> {
             : null,
         triangles: numbers(indices) as Shape["triangles"],
         color: baseColorFactor?.slice(0, 3) ?? [1, 1, 1],
+        opacity: baseColorFactor?.[3] ?? 1,
         texture: picture(baseColorTexture),
         glow: picture(material.emissiveTexture),
         glows: material.emissiveFactor?.some((part) => part > 0) ?? false,
         cutoff: material.alphaMode === "MASK" ? (material.alphaCutoff ?? 0.5) : 0,
+        isClear: material.alphaMode === "BLEND",
       };
     }),
   );

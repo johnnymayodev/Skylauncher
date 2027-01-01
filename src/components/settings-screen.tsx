@@ -237,18 +237,22 @@ function FigurePictures({ models }: { models: FigureModels }) {
   const making = status?.making ?? null;
   const made = status !== null && status.pictures.length > 0;
   const hasGame = status?.games.some(({ found }) => found) ?? false;
+  const hasNewGame = status?.games.some(({ found, used }) => found && !used) ?? false;
   const busy = models.busy || making !== null;
 
   let state: string | null = null;
   if (status && !making) {
     if (made) {
-      state = status.outdated
-        ? "Make them again to get the 3D models that this version of Skylauncher can show."
-        : `${status.pictures.length} figures are ready.`;
+      state = `${status.pictures.length} pictures are ready.`;
+      if (status.outdated) {
+        state = "Make them again to get the 3D models that this version of Skylauncher can show.";
+      } else if (hasNewGame) {
+        state += " Make them again to add the ones from your other game.";
+      }
     }
     if (!hasGame) {
       const missing =
-        "Spyro's Adventure isn't in Dolphin's game folders. Add its folder in Dolphin first.";
+        "Neither game is in Dolphin's game folders. Add the folder with your games in Dolphin first.";
       state = made && !status.outdated ? state : missing;
     }
   }
@@ -256,7 +260,7 @@ function FigurePictures({ models }: { models: FigureModels }) {
   return (
     <SettingsRow
       title="Figure pictures and 3D models"
-      description="Made from your copy of Spyro's Adventure."
+      description="Made from your own games: figures from Spyro's Adventure, and traps from Trap Team."
       status={state}
       error={error}
       control={

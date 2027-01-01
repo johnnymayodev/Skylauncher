@@ -16,6 +16,7 @@ import { FigurePicture } from "@/components/figure-picture";
 import { CompanionDialog } from "@/components/companion-dialog";
 import { Portal } from "@/components/portal";
 import { Portal3D } from "@/components/portal-3d";
+import { designFor } from "@/components/portal-design";
 import { Button } from "@/components/ui/button";
 import type { Dolphin, RunningDolphin } from "@/lib/dolphin";
 import {
@@ -37,6 +38,7 @@ export function PortalScreen({
   pictures,
   dolphin,
   running,
+  playing,
   games,
   onChooseGames,
   locked,
@@ -45,6 +47,8 @@ export function PortalScreen({
   pictures: FigurePictures;
   dolphin: Dolphin;
   running: RunningDolphin | null;
+  /** The game whose portal to show. */
+  playing: string | null;
   games: PortalGames;
   onChooseGames: () => void;
   /** Whether Windows asks for permission each time the portal is plugged in. */
@@ -60,6 +64,7 @@ export function PortalScreen({
   const [figureNotice, setFigureNotice] = useState<string | null>(null);
   const [figureError, setFigureError] = useState<string | null>(null);
   const [only2D, setOnly2D] = useState(false);
+  const design = designFor(playing);
   const use2D = useCallback(() => setOnly2D(true), []);
   const heading = useRef<HTMLHeadingElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
@@ -196,6 +201,7 @@ export function PortalScreen({
           {!only2D ? (
             <Portal3D
               ref={portalBox}
+              design={design}
               lit={state.connection === "connected"}
               color={state.light}
               figures={shown}
@@ -214,6 +220,7 @@ export function PortalScreen({
               ref={(element) => {
                 portalBox.current = element;
               }}
+              design={design}
               lit={state.connection === "connected"}
               color={state.light}
               className="w-[min(100cqw,100cqh*var(--portal-aspect),56rem)]"
@@ -371,8 +378,8 @@ export function PortalScreen({
                   <span className="text-foreground wrap-anywhere select-text">
                     {figures.library.folder}
                   </span>{" "}
-                  yet. Add Spyro's Adventure figures, import .sky files you already have, or
-                  choose another folder. Games save progress to these files, so keep a backup.
+                  yet. Add Spyro's Adventure figures or Trap Team traps, import .sky files you
+                  already have, or choose another folder. Games save progress to these files, so keep a backup.
                 </p>
                 <div className="mt-6 flex flex-wrap gap-3">
                   <Button onClick={() => setAdding(true)}>Add figures</Button>
