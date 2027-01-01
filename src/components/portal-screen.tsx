@@ -379,7 +379,8 @@ export function PortalScreen({
                     {figures.library.folder}
                   </span>{" "}
                   yet. Add Spyro's Adventure figures or Trap Team traps, import .sky files you
-                  already have, or choose another folder. Games save progress to these files, so keep a backup.
+                  already have, or choose another folder. Games save progress to these files, so
+                  keep a backup.
                 </p>
                 <div className="mt-6 flex flex-wrap gap-3">
                   <Button onClick={() => setAdding(true)}>Add figures</Button>
